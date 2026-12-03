@@ -150,4 +150,8 @@ func TestBundlePreservesReadOnlySourceDirectories(t *testing.T){
     info,err:=os.Stat(filepath.Join(snapshot,"deploy","config"))
     if err!=nil{t.Fatal(err)}
     if info.Mode().Perm()!=0555{t.Fatalf("lost source permissions: %o",info.Mode().Perm())}
+    // TempDir cleanup requires traversal/write access even when the copied
+    // fixture intentionally models a read-only source directory.
+    if err:=os.Chmod(dir,0755);err!=nil{t.Fatal(err)}
+    if err:=os.Chmod(filepath.Join(snapshot,"deploy","config"),0755);err!=nil{t.Fatal(err)}
 }
