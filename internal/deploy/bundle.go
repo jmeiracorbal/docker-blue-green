@@ -5,7 +5,7 @@ import (
     "encoding/hex"
     "errors"
     "fmt"
-    "hash"
+    stdhash "hash"
     "io"
     "os"
     "path/filepath"
@@ -121,7 +121,7 @@ func hashBundleTree(src string)(string,error){
     return hex.EncodeToString(h.Sum(nil)),nil
 }
 
-func writeBundleHeader(h hash.Hash,kind,path string,mode os.FileMode,size int64){
+func writeBundleHeader(h stdhash.Hash,kind,path string,mode os.FileMode,size int64){
     fmt.Fprintf(h,"%d:%s:%d:%s:%o:%d:",len(kind),kind,len(path),path,mode,size)
 }
 
