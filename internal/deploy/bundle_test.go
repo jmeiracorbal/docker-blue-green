@@ -138,3 +138,16 @@ func TestSameVersionCannotReplaceImmutableOCIImageDigests(t *testing.T){
         t.Fatalf("same version accepted a different OCI image: %v",err)
     }
 }
+
+func TestBundlePreservesReadOnlySourceDirectories(t *testing.T){
+    root:=t.TempDir()
+    dir:=filepath.Join(root,"deploy","config")
+    if err:=os.MkdirAll(dir,0755);err!=nil{t.Fatal(err)}
+    if err:=os.WriteFile(filepath.Join(dir,"settings.json"),[]byte("{}"),0444);err!=nil{t.Fatal(err)}
+    if err:=os.Chmod(dir,0555);err!=nil{t.Fatal(err)}
+    snapshot,_,err:=stageDeploymentBundle(root)
+    if err!=nil{t.Fatal(err)}
+    info,err:=os.Stat(filepath.Join(snapshot,"deploy","config"))
+    if err!=nil{t.Fatal(err)}
+    if info.Mode().Perm()!=0555{t.Fatalf("lost source permissions: %o",info.Mode().Perm())}
+}

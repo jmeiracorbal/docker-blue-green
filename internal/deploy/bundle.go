@@ -60,7 +60,7 @@ func stageDeploymentBundle(root string) (string,string,error) {
 }
 
 func copyBundleTree(src,dest string) error {
-    var dirs []string
+    var dirs []struct{path string; mode os.FileMode}
     err:=filepath.WalkDir(src,func(path string,d os.DirEntry,err error)error{
         if err!=nil{return err}
         info,err:=os.Lstat(path)
@@ -71,8 +71,7 @@ func copyBundleTree(src,dest string) error {
         target:=filepath.Join(dest,rel)
         if info.IsDir(){
             if err:=os.Mkdir(target,0700);err!=nil{return err}
-            if err:=os.Chmod(target,info.Mode().Perm());err!=nil{return err}
-            dirs=append(dirs,target)
+            dirs=append(dirs,struct{path string; mode os.FileMode}{path:target,mode:info.Mode().Perm()})
             return nil
         }
         if !info.Mode().IsRegular(){return fmt.Errorf("unsupported deployment bundle entry: %s",path)}
@@ -90,7 +89,8 @@ func copyBundleTree(src,dest string) error {
     })
     if err!=nil{return err}
     for i:=len(dirs)-1;i>=0;i--{
-        if err:=syncDirectory(dirs[i]);err!=nil{return err}
+        if err:=os.Chmod(dirs[i].path,dirs[i].mode);err!=nil{return err}
+        if err:=syncDirectory(dirs[i].path);err!=nil{return err}
     }
     return nil
 }
