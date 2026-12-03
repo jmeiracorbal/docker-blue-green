@@ -33,10 +33,14 @@ jobs:
           from pathlib import Path
           import sys
           path = Path(sys.argv[1])
-          original = path.read_text()
-          anchor = '    image: "${APPLICATION_IMAGE}"\n'
-          assert original.count(anchor) == 1
-          path.write_text(original.replace(anchor, anchor + '    healthcheck:\n      test: ["CMD", "true"]\n'))
+          lines = path.read_text().splitlines(keepends=True)
+          matches = [i for i, line in enumerate(lines) if line.strip() == 'image: "${APPLICATION_IMAGE}"']
+          assert len(matches) == 1
+          index = matches[0]
+          line = lines[index]
+          indent = line[:len(line) - len(line.lstrip())]
+          lines.insert(index + 1, indent + 'healthcheck:\n' + indent + '  test: ["CMD", "true"]\n')
+          path.write_text(''.join(lines))
           PY
           ./bluegreen config check --dir "$RUNNER_TEMP/bluegreen-smoke"
           ./bluegreen config export --dir "$RUNNER_TEMP/bluegreen-smoke" | jq -e '.project == "smoke" and .routes[0].service == "app"'
