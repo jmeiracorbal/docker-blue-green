@@ -24,6 +24,11 @@ func bundleDirectory(root, id string) (string,error) {
     info,err:=os.Lstat(path)
     if err!=nil{return "",fmt.Errorf("deployment bundle %s unavailable: %w",id,err)}
     if !info.IsDir() || info.Mode()&os.ModeSymlink!=0 {return "",errors.New("deployment bundle must be a real directory")}
+    // A retained release must be verified before it can be used for rollback
+    // or automatic reconciliation, not only when the bundle was created.
+    actual,err:=hashBundleTree(filepath.Join(path,"deploy"))
+    if err!=nil{return "",err}
+    if actual!=id{return "",errors.New("immutable deployment bundle contents do not match its identity")}
     return path,nil
 }
 
