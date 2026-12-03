@@ -95,3 +95,34 @@ func TestChangingActiveComposeRequiresNewReleaseVersion(t *testing.T){
         t.Fatalf("changing the active release was allowed: %v",err)
     }
 }
+
+func TestAutomaticReconciliationUsesActiveBundleWhenIncomingFilesAreAbsent(t *testing.T){
+    root:=testRoot(t)
+    openbaoFixture(t,root)
+    c:=Controller{Root:root,Runner:&fakeRunner{},SecretResolver:secretResolver(1)}
+    ctx:=context.Background()
+    if err:=c.Deploy(ctx,release("v1"));err!=nil{t.Fatal(err)}
+    first,err:=readState(filepath.Join(root,".bluegreen"))
+    if err!=nil{t.Fatal(err)}
+    if err:=os.RemoveAll(filepath.Join(root,"deploy"));err!=nil{t.Fatal(err)}
+    c.SecretResolver=secretResolver(2)
+    if err:=c.ReconcileSecrets(ctx,"demo");err!=nil{t.Fatal(err)}
+    after,err:=readState(filepath.Join(root,".bluegreen"))
+    if err!=nil{t.Fatal(err)}
+    if after.ActiveBundle!=first.ActiveBundle || after.ActiveSecretRevision==first.ActiveSecretRevision {
+        t.Fatalf("automatic reconciliation lost release identity: before=%+v, after=%+v",first,after)
+    }
+}
+
+func TestLegacyActiveReleaseWithoutBundleFailsClosed(t *testing.T){
+    root:=testRoot(t)
+    previous:=release("v1")
+    state:=State{ActiveVersion:"v1",ActiveSlot:"blue",ActiveHash:"previous",ActiveImages:previous.Images,ActiveRoutes:previous.Routes}
+    if err:=saveState(filepath.Join(root,".bluegreen"),state);err!=nil{t.Fatal(err)}
+    runner:=&fakeRunner{}
+    c:=Controller{Root:root,Runner:runner}
+    if err:=c.Deploy(context.Background(),release("v2"));err==nil || !strings.Contains(err.Error(),"migration"){
+        t.Fatalf("accepted replacement of legacy unversioned state: %v",err)
+    }
+    if len(runner.calls)!=0{t.Fatal("performed external operations before rejecting unversioned state")}
+}
