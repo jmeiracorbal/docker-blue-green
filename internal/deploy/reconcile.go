@@ -12,7 +12,7 @@ import (
 // release intentionally rolled back by the operator.
 func (c Controller) ReconcileSecrets(ctx context.Context, project string) error {
     if !projectPattern.MatchString(project) { return errors.New("invalid project name") }
-    root, _, _, stateDir, err := c.paths()
+    root, stateDir, err := c.rootAndState()
     if err != nil { return err }
     state, err := readState(stateDir)
     if err != nil { return err }
@@ -20,7 +20,9 @@ func (c Controller) ReconcileSecrets(ctx context.Context, project string) error 
     if state.ActiveVersion == "" || len(state.ActiveImages)==0 || len(state.ActiveRoutes)==0 {
         return errors.New("cannot reconcile before an initial deployment")
     }
-    cfg, err := config.Load(root)
+    bundleRoot,err:=bundleDirectory(root,state.ActiveBundle)
+    if err!=nil{return err}
+    cfg, err := config.Load(bundleRoot)
     if err != nil { return err }
     if cfg.Project != project { return errors.New("reconciliation project differs from deploy/bluegreen.yml") }
     if _, ok := cfg.Secrets(); !ok { return errors.New("OpenBao project has no secret references") }
