@@ -179,16 +179,12 @@ func (c Controller) defaults() Controller {
 	}
 	return c
 }
-func (c Controller) paths() (root, app, infra, stateDir string, err error) {
-	root, err = filepath.Abs(c.Root)
-	if err != nil {
-		return "", "", "", "", err
-	}
-	app = filepath.Join(root, "deploy", "compose.yml")
-	infra = filepath.Join(root, "deploy", "infrastructure", "compose.yml")
-	if _,err=os.Stat(app);err!=nil{return "","","","",fmt.Errorf("missing application Compose: %w",err)}
-    if _,err=os.Stat(infra);errors.Is(err,os.ErrNotExist){infra=""}else if err!=nil{return "","","","",err}
-	return root, app, infra, filepath.Join(root, ".bluegreen"), nil
+// rootAndState never inspects the mutable incoming deployment directory.
+// Recovery and automatic reconciliation operate on immutable bundles.
+func (c Controller) rootAndState() (root, stateDir string, err error) {
+    root,err=filepath.Abs(c.Root)
+    if err!=nil{return "","",err}
+    return root,filepath.Join(root,".bluegreen"),nil
 }
 func (c Controller) environment(r Release, slot string) []string {
 	env := append([]string{}, os.Environ()...)
@@ -353,7 +349,7 @@ func (c Controller) Deploy(ctx context.Context, r Release) error {
 	if err := Validate(r); err != nil {
 		return err
 	}
-    root, _, _, dir, err := c.paths()
+    root, dir, err := c.rootAndState()
     if err != nil { return err }
     unlock, err := c.lock(dir)
     if err != nil { return err }
@@ -483,7 +479,7 @@ func (c Controller) Rollback(ctx context.Context, project string) error {
 	if !projectPattern.MatchString(project) {
 		return fmt.Errorf("invalid project %q", project)
 	}
-	root, _, _, dir, err := c.paths()
+	root, dir, err := c.rootAndState()
 	if err != nil {
 		return err
 	}

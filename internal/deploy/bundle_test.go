@@ -64,6 +64,8 @@ func TestRollbackUsesRetainedComposeAfterApplicationContractChange(t *testing.T)
     if updated.ActiveBundle==previousState.ActiveBundle || updated.PreviousBundle!=previousState.ActiveBundle {
         t.Fatalf("bundle history incorrect: %+v",updated)
     }
+    // Simulate an interrupted incoming upload removing mutable deploy files.
+    if err:=os.RemoveAll(filepath.Join(root,"deploy"));err!=nil{t.Fatal(err)}
     before:=len(runner.calls)
     if err:=c.Rollback(context.Background(),"demo");err!=nil{t.Fatal(err)}
     calls:=strings.Join(runner.calls[before:],"\n")

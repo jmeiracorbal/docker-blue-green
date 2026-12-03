@@ -12,7 +12,7 @@ import (
 // release intentionally rolled back by the operator.
 func (c Controller) ReconcileSecrets(ctx context.Context, project string) error {
     if !projectPattern.MatchString(project) { return errors.New("invalid project name") }
-    root, _, _, stateDir, err := c.paths()
+    root, stateDir, err := c.rootAndState()
     if err != nil { return err }
     state, err := readState(stateDir)
     if err != nil { return err }
