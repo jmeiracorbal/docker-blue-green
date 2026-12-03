@@ -1,0 +1,147 @@
+package deploy
+
+import (
+    "crypto/sha256"
+    "encoding/hex"
+    "errors"
+    "fmt"
+    "hash"
+    "io"
+    "os"
+    "path/filepath"
+    "regexp"
+    "sort"
+)
+
+var bundleIDPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// Deployment bundles are stored outside the mutable incoming deploy directory.
+// Both active and previous releases must resolve their Compose from an exact
+// retained bundle, never from whichever files were most recently uploaded.
+func bundleDirectory(root, id string) (string,error) {
+    if !bundleIDPattern.MatchString(id) { return "",errors.New("invalid immutable deployment bundle identifier") }
+    path:=filepath.Join(root,".bluegreen","bundles",id)
+    info,err:=os.Lstat(path)
+    if err!=nil{return "",fmt.Errorf("deployment bundle %s unavailable: %w",id,err)}
+    if !info.IsDir() || info.Mode()&os.ModeSymlink!=0 {return "",errors.New("deployment bundle must be a real directory")}
+    return path,nil
+}
+
+func stageDeploymentBundle(root string) (string,string,error) {
+    source:=filepath.Join(root,"deploy")
+    info,err:=os.Lstat(source)
+    if err!=nil{return "","",err}
+    if !info.IsDir() || info.Mode()&os.ModeSymlink!=0{return "","",errors.New("deploy must be a real directory")}
+    base:=filepath.Join(root,".bluegreen","bundles")
+    if err:=os.MkdirAll(base,0700);err!=nil{return "","",err}
+    if err:=os.Chmod(base,0700);err!=nil{return "","",err}
+    temp,err:=os.MkdirTemp(base,".bundle-")
+    if err!=nil{return "","",err}
+    defer os.RemoveAll(temp)
+    if err:=copyBundleTree(source,filepath.Join(temp,"deploy"));err!=nil{return "","",err}
+    id,err:=hashBundleTree(filepath.Join(temp,"deploy"))
+    if err!=nil{return "","",err}
+    dest:=filepath.Join(base,id)
+    if stat,err:=os.Lstat(dest);err==nil{
+        if !stat.IsDir() || stat.Mode()&os.ModeSymlink!=0{return "","",errors.New("immutable bundle path is not a directory")}
+        existing,err:=hashBundleTree(filepath.Join(dest,"deploy"))
+        if err!=nil{return "","",err}
+        if existing!=id {return "","",errors.New("retained deployment bundle differs from its immutable identity")}
+        return dest,id,nil
+    }else if !errors.Is(err,os.ErrNotExist){return "","",err}
+    if err:=os.Rename(temp,dest);err!=nil{return "","",err}
+    if err:=syncDirectory(base);err!=nil{return "","",err}
+    return dest,id,nil
+}
+
+func copyBundleTree(src,dest string) error {
+    var dirs []string
+    err:=filepath.WalkDir(src,func(path string,d os.DirEntry,err error)error{
+        if err!=nil{return err}
+        info,err:=os.Lstat(path)
+        if err!=nil{return err}
+        if info.Mode()&os.ModeSymlink!=0{return fmt.Errorf("symbolic links are forbidden in immutable deployment bundles: %s",path)}
+        rel,err:=filepath.Rel(src,path)
+        if err!=nil{return err}
+        target:=filepath.Join(dest,rel)
+        if info.IsDir(){
+            if err:=os.Mkdir(target,0700);err!=nil{return err}
+            if err:=os.Chmod(target,info.Mode().Perm());err!=nil{return err}
+            dirs=append(dirs,target)
+            return nil
+        }
+        if !info.Mode().IsRegular(){return fmt.Errorf("unsupported deployment bundle entry: %s",path)}
+        sourceFile,err:=os.Open(path)
+        if err!=nil{return err}
+        targetFile,err:=os.OpenFile(target,os.O_CREATE|os.O_EXCL|os.O_WRONLY,0600)
+        if err!=nil{sourceFile.Close();return err}
+        _,copyErr:=io.Copy(targetFile,sourceFile)
+        closeSrcErr:=sourceFile.Close()
+        if copyErr!=nil{targetFile.Close();return copyErr}
+        if closeSrcErr!=nil{targetFile.Close();return closeSrcErr}
+        if err:=targetFile.Chmod(info.Mode().Perm());err!=nil{targetFile.Close();return err}
+        if err:=targetFile.Sync();err!=nil{targetFile.Close();return err}
+        return targetFile.Close()
+    })
+    if err!=nil{return err}
+    for i:=len(dirs)-1;i>=0;i--{
+        if err:=syncDirectory(dirs[i]);err!=nil{return err}
+    }
+    return nil
+}
+
+func hashBundleTree(src string)(string,error){
+    h:=sha256.New()
+    err:=filepath.WalkDir(src,func(path string,d os.DirEntry,err error)error{
+        if err!=nil{return err}
+        info,err:=os.Lstat(path)
+        if err!=nil{return err}
+        if info.Mode()&os.ModeSymlink!=0{return fmt.Errorf("symbolic link in deployment bundle: %s",path)}
+        rel,err:=filepath.Rel(src,path)
+        if err!=nil{return err}
+        if info.IsDir(){
+            writeBundleHeader(h,"dir",rel,info.Mode().Perm(),0)
+            return nil
+        }
+        if !info.Mode().IsRegular(){return fmt.Errorf("nonregular deployment bundle entry: %s",path)}
+        writeBundleHeader(h,"file",rel,info.Mode().Perm(),info.Size())
+        f,err:=os.Open(path)
+        if err!=nil{return err}
+        _,err=io.Copy(h,f)
+        closeErr:=f.Close()
+        if err!=nil{return err}
+        return closeErr
+    })
+    if err!=nil{return "",err}
+    return hex.EncodeToString(h.Sum(nil)),nil
+}
+
+func writeBundleHeader(h hash.Hash,kind,path string,mode os.FileMode,size int64){
+    fmt.Fprintf(h,"%d:%s:%d:%s:%o:%d:",len(kind),kind,len(path),path,mode,size)
+}
+
+func syncDirectory(path string)error{
+    f,err:=os.Open(path)
+    if err!=nil{return err}
+    if err:=f.Sync();err!=nil{f.Close();return err}
+    return f.Close()
+}
+
+func pruneDeploymentBundles(root string,s State)error{
+    base:=filepath.Join(root,".bluegreen","bundles")
+    entries,err:=os.ReadDir(base)
+    if errors.Is(err,os.ErrNotExist){return nil}
+    if err!=nil{return err}
+    keep:=map[string]bool{s.ActiveBundle:true,s.PreviousBundle:true}
+    var obsolete []string
+    for _,entry:=range entries{
+        if !bundleIDPattern.MatchString(entry.Name()){continue}
+        if !entry.IsDir(){return fmt.Errorf("unsafe deployment bundle entry %s",entry.Name())}
+        if !keep[entry.Name()]{obsolete=append(obsolete,entry.Name())}
+    }
+    sort.Strings(obsolete)
+    for _,id:=range obsolete{
+        if err:=os.RemoveAll(filepath.Join(base,id));err!=nil{return err}
+    }
+    return syncDirectory(base)
+}
