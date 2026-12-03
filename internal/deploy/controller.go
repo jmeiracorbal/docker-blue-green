@@ -398,9 +398,13 @@ func (c Controller) Deploy(ctx context.Context, r Release) error {
     s := state
     lifecycleHash,err:=lifecycleFingerprint(cfg.Lifecycle)
     if err!=nil{return err}
-    if s.ActiveVersion==r.Version && maps.Equal(s.ActiveImages,r.Images) &&
-        (s.ActiveLifecycleHash!=lifecycleHash || s.ActiveBundle!=bundleID) {
-        return errors.New("active release contract changed; publish a new version before deployment")
+    if s.ActiveVersion==r.Version && maps.Equal(s.ActiveImages,r.Images) {
+        if s.ActiveLifecycleHash!=lifecycleHash {
+            return errors.New("lifecycle changed for the active release; publish a new version before deployment")
+        }
+        if s.ActiveBundle!=bundleID {
+            return errors.New("active release Compose changed; publish a new version before deployment")
+        }
     }
 	snapshot, err := c.loadSecrets(ctx, sourceRoot, r)
 	if err != nil { return fmt.Errorf("resolve OpenBao secrets: %w", err) }
