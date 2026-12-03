@@ -156,6 +156,8 @@ func Config(args []string, out io.Writer) error {
     if err!=nil{return err}
     if err:=cfg.Validate(true);err!=nil{return err}
     if err:=cfg.ValidateApplicationServices(*dir);err!=nil{return err}
+    if err:=cfg.ValidateInfrastructureServices(*dir);err!=nil{return err}
+    if err:=cfg.ValidateSlotIsolation(*dir);err!=nil{return err}
     if _,err:=cfg.Export();err!=nil{return err}
     if action=="export" {
         b,err:=cfg.Export()
