@@ -126,3 +126,15 @@ func TestLegacyActiveReleaseWithoutBundleFailsClosed(t *testing.T){
     }
     if len(runner.calls)!=0{t.Fatal("performed external operations before rejecting unversioned state")}
 }
+
+func TestSameVersionCannotReplaceImmutableOCIImageDigests(t *testing.T){
+    root:=testRoot(t)
+    runner:=&fakeRunner{}
+    c:=Controller{Root:root,Runner:runner}
+    if err:=c.Deploy(context.Background(),release("v1"));err!=nil{t.Fatal(err)}
+    altered:=release("v1")
+    altered.Images["api"]="ghcr.io/example/api@sha256:"+strings.Repeat("b",64)
+    if err:=c.Deploy(context.Background(),altered);err==nil || !strings.Contains(err.Error(),"different OCI digests"){
+        t.Fatalf("same version accepted a different OCI image: %v",err)
+    }
+}
