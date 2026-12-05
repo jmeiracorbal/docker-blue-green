@@ -300,7 +300,7 @@ func (c Controller) verifyHistoricalContainers(ctx context.Context, root, source
 		services = append(services, service)
 	}
 	sort.Strings(services)
-	const inspection = "{{.Config.Image}}\t{{index .Config.Labels \"com.docker.compose.project\"}}\t{{index .Config.Labels \"com.docker.compose.service\"}}\t{{.State.Running}}\t{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}"
+	const inspection = "{{.Image}}\t{{index .Config.Labels \"com.docker.compose.project\"}}\t{{index .Config.Labels \"com.docker.compose.service\"}}\t{{.State.Running}}\t{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}"
 	for _, service := range services {
 		ids, err := c.output(ctx, root, compose, slot.release, slot.slot, "ps", "-q", service)
 		if err != nil {
@@ -309,7 +309,14 @@ func (c Controller) verifyHistoricalContainers(ctx context.Context, root, source
 		if strings.TrimSpace(ids) == "" {
 			return fmt.Errorf("historical service %s is not running", service)
 		}
-		want := strings.Join([]string{slot.release.Images[service], slot.release.Project + "-" + slot.slot, service, "true", "healthy"}, "\t")
+		imageID, err := c.Runner.Output(ctx, root, c.environment(slot.release, slot.slot), "docker", "image", "inspect", "--format", "{{.Id}}", slot.release.Images[service])
+		if err != nil {
+			return err
+		}
+		if !strings.HasPrefix(imageID, "sha256:") || !bundleIDPattern.MatchString(strings.TrimPrefix(imageID, "sha256:")) {
+			return errors.New("historical OCI digest did not resolve to a local immutable image ID")
+		}
+		want := strings.Join([]string{imageID, slot.release.Project + "-" + slot.slot, service, "true", "healthy"}, "\t")
 		for _, id := range strings.Fields(ids) {
 			actual, err := c.Runner.Output(ctx, root, c.environment(slot.release, slot.slot), "docker", "inspect", "--format", inspection, id)
 			if err != nil {
