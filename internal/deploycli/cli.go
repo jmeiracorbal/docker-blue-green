@@ -23,6 +23,8 @@ func Run(args []string, out io.Writer) error {
         return Config(args[1:],out)
 	case "secrets":
 		return checkSecrets(args[1:], out)
+	case "migrate":
+        return migrate(args[1:], out)
 	case "deploy":
 		flags := flag.NewFlagSet("deploy", flag.ContinueOnError)
 		flags.SetOutput(io.Discard)
