@@ -32,31 +32,61 @@ func bundleDirectory(root, id string) (string,error) {
     return path,nil
 }
 
-func stageDeploymentBundle(root string) (string,string,error) {
-    source:=filepath.Join(root,"deploy")
-    info,err:=os.Lstat(source)
-    if err!=nil{return "","",err}
-    if !info.IsDir() || info.Mode()&os.ModeSymlink!=0{return "","",errors.New("deploy must be a real directory")}
-    base:=filepath.Join(root,".bluegreen","bundles")
-    if err:=os.MkdirAll(base,0700);err!=nil{return "","",err}
-    if err:=os.Chmod(base,0700);err!=nil{return "","",err}
-    temp,err:=os.MkdirTemp(base,".bundle-")
-    if err!=nil{return "","",err}
+// BundleDigest computes the content identity of a separately authenticated
+// historical deployment directory. A digest alone does not prove provenance.
+func BundleDigest(sourceRoot string) (string, error) {
+    return hashBundleTree(filepath.Join(sourceRoot, "deploy"))
+}
+
+func stageDeploymentBundle(root string) (string, string, error) {
+    temp, id, err := prepareDeploymentBundle(root, root, "")
+    if err != nil { return "", "", err }
     defer os.RemoveAll(temp)
-    if err:=copyBundleTree(source,filepath.Join(temp,"deploy"));err!=nil{return "","",err}
-    id,err:=hashBundleTree(filepath.Join(temp,"deploy"))
-    if err!=nil{return "","",err}
-    dest:=filepath.Join(base,id)
-    if stat,err:=os.Lstat(dest);err==nil{
-        if !stat.IsDir() || stat.Mode()&os.ModeSymlink!=0{return "","",errors.New("immutable bundle path is not a directory")}
-        existing,err:=hashBundleTree(filepath.Join(dest,"deploy"))
-        if err!=nil{return "","",err}
-        if existing!=id {return "","",errors.New("retained deployment bundle differs from its immutable identity")}
-        return dest,id,nil
-    }else if !errors.Is(err,os.ErrNotExist){return "","",err}
-    if err:=os.Rename(temp,dest);err!=nil{return "","",err}
-    if err:=syncDirectory(base);err!=nil{return "","",err}
-    return dest,id,nil
+    dest, _, err := publishDeploymentBundle(root, temp, id)
+    if err != nil { return "", "", err }
+    return dest, id, nil
+}
+
+// prepareDeploymentBundle copies and verifies a bundle before publishing it.
+// Migration uses the same storage path and hash algorithm as normal deploys.
+func prepareDeploymentBundle(root, sourceRoot, expected string) (string, string, error) {
+    source := filepath.Join(sourceRoot, "deploy")
+    info, err := os.Lstat(source)
+    if err != nil { return "", "", err }
+    if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+        return "", "", errors.New("deploy must be a real directory")
+    }
+    base := filepath.Join(root, ".bluegreen", "bundles")
+    if err := os.MkdirAll(base, 0700); err != nil { return "", "", err }
+    if err := os.Chmod(base, 0700); err != nil { return "", "", err }
+    temp, err := os.MkdirTemp(base, ".bundle-")
+    if err != nil { return "", "", err }
+    complete := false
+    defer func() { if !complete { _ = os.RemoveAll(temp) } }()
+    if err := copyBundleTree(source, filepath.Join(temp, "deploy")); err != nil { return "", "", err }
+    id, err := BundleDigest(temp)
+    if err != nil { return "", "", err }
+    if expected != "" && id != expected {
+        return "", "", errors.New("historical deployment bundle does not match the expected SHA-256")
+    }
+    complete = true
+    return temp, id, nil
+}
+
+// publishDeploymentBundle returns whether this invocation created the bundle.
+// A caller may remove a newly published but unreferenced bundle before writing
+// state; existing content-addressed bundles must never be removed on failure.
+func publishDeploymentBundle(root, temp, id string) (string, bool, error) {
+    base := filepath.Join(root, ".bluegreen", "bundles")
+    dest := filepath.Join(base, id)
+    if _, err := os.Lstat(dest); err == nil {
+        path, err := bundleDirectory(root, id)
+        if err != nil { return "", false, fmt.Errorf("retained deployment bundle differs from its immutable identity: %w", err) }
+        return path, false, nil
+    } else if !errors.Is(err, os.ErrNotExist) { return "", false, err }
+    if err := os.Rename(temp, dest); err != nil { return "", false, err }
+    if err := syncDirectory(base); err != nil { return dest, true, err }
+    return dest, true, nil
 }
 
 func copyBundleTree(src,dest string) error {
