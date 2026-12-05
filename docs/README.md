@@ -194,9 +194,33 @@ The previous application slot is retained so a controlled rollback can restore i
 bluegreen rollback --dir . --project myapi --env-file .env
 ```
 
-Run this on the authorized deployment host, not in the PR validator. A rollback switches application routes; it does **not** undo database migrations, external side effects, persistent storage writes or OpenBao secret rotations. Database changes must remain compatible across both slots.\n\n**Immutable deployment contracts and slot isolation:** Validation now requires the application Compose project name `${PROJECT_NAME}-${DEPLOYMENT_SLOT}`, a digest-injected image variable for every versioned service, an enabled healthcheck, and no published host ports, fixed container names, host network mode, writable host bind mounts or externally shared named volumes in those services. The initializer does not invent framework-specific healthchecks: each project must declare its own probe. Release image digests must cover every application service. The engine retains an immutable, content-addressed copy of the complete `deploy/` directory for each active and rollback-ready release and uses that copy for subsequent Compose operations and health checks. Manual changes to Compose require a new release version; OpenBao-only reconciliation remains pinned to the active contract. These snapshots do **not** version host volumes, external side effects, or files outside `deploy/`. A host running an earlier engine with active state but no retained bundle cannot safely be upgraded in-place by this revision; deployment fails closed until the existing installation has an explicit, verified migration.\n
+Run this on the authorized deployment host, not in the PR validator. A rollback switches application routes; it does **not** undo database migrations, external side effects, persistent storage writes or OpenBao secret rotations. Database changes must remain compatible across both slots.
+
+**Immutable deployment contracts and slot isolation:** Validation now requires the application Compose project name `${PROJECT_NAME}-${DEPLOYMENT_SLOT}`, a digest-injected image variable for every versioned service, an enabled healthcheck, and no published host ports, fixed container names, host network mode, writable host bind mounts or externally shared named volumes in those services. The initializer does not invent framework-specific healthchecks: each project must declare its own probe. Release image digests must cover every application service. The engine retains an immutable, content-addressed copy of the complete `deploy/` directory for each active and rollback-ready release and uses that copy for subsequent Compose operations and health checks. Manual changes to Compose require a new release version; OpenBao-only reconciliation remains pinned to the active contract. These snapshots do **not** version host volumes, external side effects, or files outside `deploy/`. A host with legacy active state and no retained bundle must be explicitly migrated before deploying a replacement.
 
 Use `bluegreen config check` for the local contract and `bluegreen secrets plan` to list non-sensitive requirements. Real SSH credentials, OpenBao provisioning, server networking, TLS and production migration must be verified in their own trusted environment.
+
+### Migrate a legacy installation
+
+Run the migration on the deployment host before enabling the new engine in its deployment workflows. Stop concurrent administrative operations. Preserve the deployment state, local environment and existing secret snapshots. Obtain independently authenticated archives of the exact deployed `deploy/` trees for the active release and, if recorded, the previous release. Preserve file permissions and relative paths; place the archives outside the deployment root.
+
+The following command computes the bundle identity from the **authenticated archive**, not from the mutable incoming directory:
+
+```bash
+bluegreen migrate digest --dir /trusted/archive/v1
+```
+
+Verify the release version and SHA-256 against the trusted archive or release inventory before transferring it to the host. A freshly computed digest of an unverified copy does not prove historical provenance. The engine cannot reconstruct lost files or authenticate an archive's association with a historical deployment on its own.
+
+```bash
+bluegreen migrate --dir /srv/myapi --project myapi --env-file .env \
+  --active-dir /trusted/archive/v2 --active-version v2 --active-sha256 "$ACTIVE_SHA256" \
+  --previous-dir /trusted/archive/v1 --previous-version v1 --previous-sha256 "$PREVIOUS_SHA256"
+```
+
+Supply the three previous-release arguments whenever state records a previous release; omit them only for an installation with no previous release. The migration locks the existing state, checks the historical release identities, lifecycle, routes, image inventory and retained secret snapshot files, verifies the archive content and checks the running containers in each recorded slot against the local immutable OCI image IDs and health. It publishes the bundles before replacing state in one durable write. It does not pull images, recreate containers, rotate secrets, run lifecycle hooks or change Edge routing. Retrying with the same evidence is safe while the recorded versions remain unchanged.
+
+If a historical contract cannot be authenticated, a recorded slot is missing or unhealthy, an old contract fails the current isolation checks, or a required secret snapshot is missing, migration fails closed. Restore the verified prerequisites before retrying; there is no implicit adoption of the mutable `deploy/` directory or invented rollback history. If a host loses power after bundle publication but before state replacement, verified content-addressed bundles may be reused on retry. This procedure does not restore external volumes, host-local files or secret values.
 
 ## Related references
 
