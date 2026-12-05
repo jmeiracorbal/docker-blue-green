@@ -194,9 +194,33 @@ El slot anterior se conserva para poder restaurar sus rutas mediante una operaci
 bluegreen rollback --dir . --project miapi --env-file .env
 ```
 
-Este comando se ejecuta en el servidor autorizado, no en el validador de PR. El rollback conmuta las rutas de la aplicación: **no revierte migraciones de base de datos**, efectos en servicios externos, escrituras en volúmenes persistentes ni rotaciones de OpenBao. El esquema de la base de datos debe mantener compatibilidad temporal entre ambos slots.\n\n**Contratos de despliegue inmutables y aislamiento:** La validación exige que el proyecto Compose de aplicación se denomine `${PROJECT_NAME}-${DEPLOYMENT_SLOT}`, que cada servicio versionado use la variable de imagen inyectada desde su digest, que disponga de un healthcheck activo y que no publique puertos del host, fije nombres de contenedor, use la red del host ni comparta volúmenes externos o montajes de host escribibles. El inicializador no inventa healthchecks específicos de un framework; cada proyecto debe declararlos. El release tiene que proporcionar la imagen de todos los servicios de aplicación. El motor conserva una copia inmutable del directorio completo `deploy/`, identificada por su contenido, para las versiones activa y anterior, y consulta dicha copia durante los comandos Compose y el rollback. Modificar Compose requiere una versión nueva; la reconciliación de secretos se limita al contrato activo. Estas copias **no** versionan volúmenes, efectos externos ni archivos ajenos a `deploy/`. Una instalación previa con estado activo, pero sin una copia conservada, no puede actualizarse de manera implícita: esta revisión rechaza el despliegue hasta que exista una migración explícita y verificada.\n
+Este comando se ejecuta en el servidor autorizado, no en el validador de PR. El rollback conmuta las rutas de la aplicación: **no revierte migraciones de base de datos**, efectos en servicios externos, escrituras en volúmenes persistentes ni rotaciones de OpenBao. El esquema de la base de datos debe mantener compatibilidad temporal entre ambos slots.
+
+**Contratos de despliegue inmutables y aislamiento:** La validación exige que el proyecto Compose de aplicación se denomine `${PROJECT_NAME}-${DEPLOYMENT_SLOT}`, que cada servicio versionado use la variable de imagen inyectada desde su digest, que disponga de un healthcheck activo y que no publique puertos del host, fije nombres de contenedor, use la red del host ni comparta volúmenes externos o montajes de host escribibles. El inicializador no inventa healthchecks específicos de un framework; cada proyecto debe declararlos. El release tiene que proporcionar la imagen de todos los servicios de aplicación. El motor conserva una copia inmutable del directorio completo `deploy/`, identificada por su contenido, para las versiones activa y anterior, y consulta dicha copia durante los comandos Compose y el rollback. Modificar Compose requiere una versión nueva; la reconciliación de secretos se limita al contrato activo. Estas copias **no** versionan volúmenes, efectos externos ni archivos ajenos a `deploy/`. Una instalación previa con estado activo, pero sin una copia conservada, debe migrarse expresamente antes de desplegar una versión nueva.
 
 `bluegreen config check` valida el contrato local y `bluegreen secrets plan` enumera los requisitos no sensibles. La autenticación SSH, los valores reales OpenBao, las redes, TLS y la migración de producción requieren comprobaciones específicas del entorno de destino.
+
+### Migración de una instalación heredada
+
+La migración se ejecuta en el servidor de despliegue antes de habilitar el nuevo motor en los workflows. No deben concurrir operaciones administrativas. Se conserva el estado del despliegue, el entorno local y los snapshots de secretos existentes. Se necesitan archivos históricos autenticados de forma independiente que contengan el directorio `deploy/` exacto de la versión activa y, si está registrada, de la anterior. Se mantienen sus permisos y rutas relativas y se sitúan fuera del directorio de despliegue.
+
+El comando siguiente calcula la identidad del bundle desde el **archivo histórico autenticado**, nunca desde el directorio mutable de entrada:
+
+```bash
+bluegreen migrate digest --dir /archivo/fiable/v1
+```
+
+La versión y el SHA-256 se contrastan con el archivo autenticado o el inventario de releases antes de trasladarlo al servidor. Calcular un digest de una copia no verificada no demuestra su procedencia histórica. El motor no puede reconstruir los archivos perdidos ni acreditar por sí solo que un archivo corresponda a un despliegue pasado.
+
+```bash
+bluegreen migrate --dir /srv/miapi --project miapi --env-file .env \
+  --active-dir /archivo/fiable/v2 --active-version v2 --active-sha256 "$ACTIVE_SHA256" \
+  --previous-dir /archivo/fiable/v1 --previous-version v1 --previous-sha256 "$PREVIOUS_SHA256"
+```
+
+Los tres argumentos de la versión anterior son obligatorios cuando el estado registra una versión anterior; únicamente se omiten si nunca existió. La migración bloquea el estado existente, comprueba la identidad de las versiones históricas, lifecycle, rutas, inventario de imágenes y archivos de snapshots de secretos, verifica el contenido del archivo y contrasta los contenedores en ejecución de cada slot con los identificadores OCI inmutables locales y su salud. Publica los bundles antes de sustituir el estado mediante una única escritura durable. No descarga imágenes, recrea contenedores, rota secretos, ejecuta hooks ni cambia las rutas de Edge. Repetir la operación con las mismas evidencias es seguro mientras las versiones registradas no cambien.
+
+Si no se acredita un contrato histórico, falta un slot registrado o no está saludable, el contrato antiguo incumple las restricciones actuales de aislamiento o falta un snapshot de secretos, la migración se rechaza. Deben recuperarse los requisitos verificables antes de repetirla; no existe adopción implícita del directorio mutable `deploy/` ni se inventa historial de rollback. Si se interrumpe el servidor tras publicar los bundles pero antes de persistir el estado, los bundles verificados pueden reutilizarse al repetir la operación. El procedimiento no restaura volúmenes externos, archivos locales del servidor ni valores de secretos.
 
 ## Referencias
 
