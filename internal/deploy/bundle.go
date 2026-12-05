@@ -35,13 +35,17 @@ func bundleDirectory(root, id string) (string,error) {
 // BundleDigest computes the content identity of a separately authenticated
 // historical deployment directory. A digest alone does not prove provenance.
 func BundleDigest(sourceRoot string) (string, error) {
-    return hashBundleTree(filepath.Join(sourceRoot, "deploy"))
+    path := filepath.Join(sourceRoot, "deploy")
+    info, err := os.Lstat(path)
+    if err != nil { return "", err }
+    if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 { return "", errors.New("deploy must be a real directory") }
+    return hashBundleTree(path)
 }
 
 func stageDeploymentBundle(root string) (string, string, error) {
     temp, id, err := prepareDeploymentBundle(root, root, "")
     if err != nil { return "", "", err }
-    defer os.RemoveAll(temp)
+    defer removePreparedBundle(temp)
     dest, _, err := publishDeploymentBundle(root, temp, id)
     if err != nil { return "", "", err }
     return dest, id, nil
@@ -62,7 +66,7 @@ func prepareDeploymentBundle(root, sourceRoot, expected string) (string, string,
     temp, err := os.MkdirTemp(base, ".bundle-")
     if err != nil { return "", "", err }
     complete := false
-    defer func() { if !complete { _ = os.RemoveAll(temp) } }()
+    defer func() { if !complete { _ = removePreparedBundle(temp) } }()
     if err := copyBundleTree(source, filepath.Join(temp, "deploy")); err != nil { return "", "", err }
     id, err := BundleDigest(temp)
     if err != nil { return "", "", err }
@@ -179,4 +183,16 @@ func pruneDeploymentBundles(root string,s State)error{
         if err:=os.RemoveAll(filepath.Join(base,id));err!=nil{return err}
     }
     return syncDirectory(base)
+}
+
+// removePreparedBundle only operates on an engine-owned temporary or newly
+// published, unreferenced tree. Source directory permissions may be read-only.
+func removePreparedBundle(path string) error {
+    if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) { return nil } else if err != nil { return err }
+    if err := filepath.WalkDir(path, func(p string, d os.DirEntry, err error) error {
+        if err != nil { return err }
+        if d.IsDir() { return os.Chmod(p, 0700) }
+        return nil
+    }); err != nil { return err }
+    return os.RemoveAll(path)
 }
