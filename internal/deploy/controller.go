@@ -222,6 +222,7 @@ func (c Controller) lock(stateDir string) (func(), error) {
 	if err := os.MkdirAll(stateDir, 0700); err != nil {
 		return nil, err
 	}
+	if err := syncDirectory(filepath.Dir(stateDir)); err != nil { return nil, err }
 	f, err := os.OpenFile(filepath.Join(stateDir, "lock"), os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return nil, err
@@ -341,7 +342,7 @@ func validateReleaseContract(sourceRoot string, r Release) (config.Document, err
     return cfg, nil
 }
 
-func (c Controller) Deploy(ctx context.Context, r Release) error {
+func (c Controller) Deploy(ctx context.Context, r Release) (result error) {
 	c = c.defaults()
 	if err := Validate(r); err != nil {
 		return err
@@ -367,6 +368,16 @@ func (c Controller) Deploy(ctx context.Context, r Release) error {
 	if s.PreviousVersion != "" {
 		if _, err := retainedSlotRoot(root, s.previous(r.Project)); err != nil { return err }
 	}
+    // A pre-journal error may leave staged artifacts. Use persisted state,
+    // never the in-memory state, to decide whether pruning is safe.
+    defer func() {
+        if result == nil { return }
+        persisted, err := readState(dir)
+        if err != nil { result = errors.Join(result, err); return }
+        if persisted.Pending == nil && persisted.Phase == "" {
+            result = errors.Join(result, pruneRetainedState(root, persisted))
+        }
+    }()
 	sourceRoot := root
 	bundleID := ""
 	if c.Automatic {
