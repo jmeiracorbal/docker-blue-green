@@ -241,17 +241,18 @@ func readState(dir string) (State, error) {
 	if err != nil {
 		return State{}, err
 	}
-	var s State
+	var s *State
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&s); err != nil {
 		return State{}, fmt.Errorf("invalid or incompatible persisted deployment state: %w", err)
 	}
+	if s == nil { return State{}, errors.New("persisted deployment state must be an object") }
 	var extra any
 	if err := dec.Decode(&extra); err != io.EOF {
 		return State{}, errors.New("persisted deployment state has trailing content")
 	}
-	return s, nil
+	return *s, nil
 }
 func atomicWrite(path string, content []byte, perm os.FileMode) error {
 	dir := filepath.Dir(path)
