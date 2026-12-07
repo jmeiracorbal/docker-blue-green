@@ -181,8 +181,8 @@ x-bluegreen:
 		Active: archiveForMigration(t, activeRoot, historical.ActiveVersion),
 		Previous: archiveForMigration(t, previousRoot, historical.PreviousVersion),
 	}
-	historical.ActiveHash = legacyReleaseHash(Release{Project:name, Version:historical.ActiveVersion, Images:historical.ActiveImages, Routes:historical.ActiveRoutes}, historical.ActiveSecretRevision)
-	historical.PreviousHash = legacyReleaseHash(Release{Project:name, Version:historical.PreviousVersion, Images:historical.PreviousImages, Routes:historical.PreviousRoutes}, historical.PreviousSecretRevision)
+	historical.ActiveHash = releaseHashForRevision(Release{Project:name, Version:historical.ActiveVersion, Images:historical.ActiveImages, Routes:historical.ActiveRoutes}, historical.ActiveSecretRevision)
+	historical.PreviousHash = releaseHashForRevision(Release{Project:name, Version:historical.PreviousVersion, Images:historical.PreviousImages, Routes:historical.PreviousRoutes}, historical.PreviousSecretRevision)
 	historical.ActiveBundle, historical.PreviousBundle = "", ""
 	if err := saveState(stateDir, historical); err != nil { t.Fatal(err) }
 	if err := removePreparedBundle(filepath.Join(stateDir, "bundles")); err != nil { t.Fatal(err) }
