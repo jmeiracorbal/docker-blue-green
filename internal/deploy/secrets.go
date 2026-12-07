@@ -72,9 +72,9 @@ func (c Controller) loadSecrets(ctx context.Context, root string, r Release) (*s
     return &secretSnapshot{manifest:manifest,values:values,revision:hex.EncodeToString(digest[:])},nil
 }
 
-func releaseHashWithSecrets(r Release, snapshot *secretSnapshot) string {
-    if snapshot==nil{return hash(r)}
-    h:=sha256.Sum256([]byte(hash(r)+":"+snapshot.revision))
+func releaseHashForRevision(r Release, revision string) string {
+    if revision==""{return hash(r)}
+    h:=sha256.Sum256([]byte(hash(r)+":"+revision))
     return hex.EncodeToString(h[:])
 }
 
@@ -112,7 +112,7 @@ func stageSecretOverlay(root,slot string,snapshot *secretSnapshot) (string,error
     if err:=writeSnapshotOnce(path,append(data,'\n'),0600);err!=nil{return "",err}
     // Sync every newly created directory entry before the transaction can
     // reference this snapshot. No secret values enter the persisted journal.
-    for p:=dir; p!=root; p=filepath.Dir(p) {
+    for _,p:=range []string{dir,filepath.Dir(dir),filepath.Join(root,".bluegreen","secrets"),filepath.Join(root,".bluegreen")} {
         if err:=syncDirectory(p);err!=nil{return "",err}
     }
     return path,nil
