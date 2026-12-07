@@ -235,7 +235,7 @@ Los snapshots quedan en el **host Docker**, bajo `.bluegreen/secrets/`, para per
 
 Un temporizador systemd específico del proyecto comprueba versiones KV v2 **cada cinco minutos**. Cuando cambia un secreto necesario, el motor puede preparar el slot inactivo con **las mismas imágenes inmutables**, montar el nuevo snapshot, verificar healthchecks y conmutar el tráfico. **No publica ni despliega automáticamente la última imagen OCI disponible.**
 
-El slot anterior conserva su snapshot para rollback. Después de ejecutar `bluegreen rollback` explícitamente, la reconciliación automática queda suspendida hasta un nuevo despliegue manual correcto.
+Tras una conmutación correcta, el antiguo slot activo conserva su snapshot para rollback hasta que una operación posterior lo invalida antes de reutilizarlo. Las operaciones interrumpidas recuperan el último release confirmado; véase [recuperación de transacciones](README.es.md#recuperación-de-transacciones). Después de ejecutar `bluegreen rollback` explícitamente, la reconciliación automática queda suspendida hasta un nuevo despliegue manual correcto.
 
 El rollback no deshace migraciones de base de datos, efectos externos ni revoca claves en proveedores. La revocación o rotación de emergencia sigue siendo responsabilidad administrativa.
 
