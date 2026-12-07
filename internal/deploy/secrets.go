@@ -95,6 +95,7 @@ func stageSecretOverlay(root,slot string,snapshot *secretSnapshot) (string,error
         if err:=os.Chmod(serviceDir,0700);err!=nil{return "",err}
         secretFile:=filepath.Join(serviceDir,v.Reference.Name)
         if err:=writeSecretOnce(secretFile,v.Data);err!=nil{return "",err}
+        if err:=syncDirectory(serviceDir);err!=nil{return "",err}
         source:=v.Reference.Service+"_"+v.Reference.Name
         topSecrets[source]=map[string]any{"file":secretFile}
         item,ok:=services[v.Reference.Service]
@@ -109,6 +110,11 @@ func stageSecretOverlay(root,slot string,snapshot *secretSnapshot) (string,error
     if err!=nil{return "",err}
     path:=filepath.Join(dir,"compose.json")
     if err:=writeSnapshotOnce(path,append(data,'\n'),0600);err!=nil{return "",err}
+    // Sync every newly created directory entry before the transaction can
+    // reference this snapshot. No secret values enter the persisted journal.
+    for p:=dir; p!=root; p=filepath.Dir(p) {
+        if err:=syncDirectory(p);err!=nil{return "",err}
+    }
     return path,nil
 }
 
@@ -155,6 +161,7 @@ func pruneSnapshots(root string,s State) error {
             if !entry.IsDir() || entry.Name()==keep[slot] {continue}
             if err:=os.RemoveAll(filepath.Join(base,entry.Name()));err!=nil{return err}
         }
+        if err:=syncDirectory(base);err!=nil{return err}
     }
     return nil
 }
