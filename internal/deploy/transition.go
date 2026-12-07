@@ -105,6 +105,23 @@ func retainedSlotRoot(root string, record slotRecord) (string, error) {
 }
 
 func validateTransition(s State, project string) error {
+    active, previous := s.active(project), s.previous(project)
+    empty := (State{}).active(project)
+    for _, record := range []slotRecord{active, previous} {
+        if record.Release.Version == "" {
+            if !reflect.DeepEqual(record, empty) {
+                return errors.New("incomplete persisted release identity")
+            }
+            continue
+        }
+        if record.Slot != "blue" && record.Slot != "green" {
+            return errors.New("invalid persisted slot")
+        }
+        if err := Validate(record.Release); err != nil { return err }
+    }
+    if previous.Release.Version != "" && (active.Release.Version == "" || previous.Slot == active.Slot) {
+        return errors.New("previous release must occupy a distinct inactive slot")
+    }
 	if s.Pending == nil {
 		if s.Phase != "" {
 			return errors.New("incomplete transaction journal; refusing recovery")
@@ -230,12 +247,13 @@ func (c Controller) Recover(ctx context.Context, project string) error {
 	if err != nil {
 		return err
 	}
-	if s.Pending != nil || s.Phase != "" {
+	if err := validateTransition(s, project); err != nil { return err }
+    if s.Pending != nil {
         return c.recoverTransition(ctx, root, dir, project, &s)
     }
-	if s.ActiveVersion != "" {
-        if _, err := retainedSlotRoot(root, s.active(project)); err != nil {
-            return err
+	for _, record := range []slotRecord{s.active(project),s.previous(project)} {
+        if record.Release.Version != "" {
+            if _, err := retainedSlotRoot(root,record); err != nil { return err }
         }
     }
 	return pruneRetainedState(root, s)
@@ -246,6 +264,12 @@ func pruneRetainedState(root string, s State) error {
 	if s.Pending != nil || s.Phase != "" {
 		return errors.New("cannot prune an incomplete transaction")
 	}
+	// A failed state write may have renamed state.json but not durably
+    // synced its parent. Do not remove referenced artifacts until the
+    // visible stable state is durable across a second interruption.
+    if err := syncDirectory(filepath.Join(root,".bluegreen")); err != nil {
+        return fmt.Errorf("confirm durable state before pruning: %w",err)
+    }
 	if err := pruneSnapshots(root, s); err != nil {
 		return fmt.Errorf("prune stale secret snapshots: %w", err)
 	}
