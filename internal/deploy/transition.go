@@ -230,15 +230,14 @@ func (c Controller) Recover(ctx context.Context, project string) error {
 	if err != nil {
 		return err
 	}
-	if err := c.recoverTransition(ctx, root, dir, project, &s); err != nil {
-		return err
-	}
-	if s.ActiveVersion == "" {
-		return nil
-	}
-	if _, err := retainedSlotRoot(root, s.active(project)); err != nil {
-		return err
-	}
+	if s.Pending != nil || s.Phase != "" {
+        return c.recoverTransition(ctx, root, dir, project, &s)
+    }
+	if s.ActiveVersion != "" {
+        if _, err := retainedSlotRoot(root, s.active(project)); err != nil {
+            return err
+        }
+    }
 	return pruneRetainedState(root, s)
 }
 
