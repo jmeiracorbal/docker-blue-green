@@ -165,6 +165,44 @@ x-bluegreen:
 	}
 	probe()
 	checkSlotSecret("green", "password-v2")
+
+	// Model a host upgraded from the pre-bundle engine: the old state
+	// recorded the release and secret revision hashes, but no bundle IDs.
+	// Export exact, independently held archives before removing those bundles.
+	stateDir := filepath.Join(root, ".bluegreen")
+	historical, err := readState(stateDir)
+	if err != nil { t.Fatal(err) }
+	activeRoot, err := bundleDirectory(root, historical.ActiveBundle)
+	if err != nil { t.Fatal(err) }
+	previousRoot, err := bundleDirectory(root, historical.PreviousBundle)
+	if err != nil { t.Fatal(err) }
+	migration := Migration{
+		Project: name,
+		Active: archiveForMigration(t, activeRoot, historical.ActiveVersion),
+		Previous: archiveForMigration(t, previousRoot, historical.PreviousVersion),
+	}
+	historical.ActiveHash = legacyReleaseHash(Release{Project:name, Version:historical.ActiveVersion, Images:historical.ActiveImages, Routes:historical.ActiveRoutes}, historical.ActiveSecretRevision)
+	historical.PreviousHash = legacyReleaseHash(Release{Project:name, Version:historical.PreviousVersion, Images:historical.PreviousImages, Routes:historical.PreviousRoutes}, historical.PreviousSecretRevision)
+	historical.ActiveBundle, historical.PreviousBundle = "", ""
+	if err := saveState(stateDir, historical); err != nil { t.Fatal(err) }
+	if err := removePreparedBundle(filepath.Join(stateDir, "bundles")); err != nil { t.Fatal(err) }
+	containerIDs := func() string {
+		t.Helper()
+		out, err := exec.CommandContext(ctx, "docker", "ps", "-q", "--filter", "label=com.docker.compose.service=app").Output()
+		if err != nil { t.Fatal(err) }
+		return string(out)
+	}
+	beforeIDs := containerIDs()
+	beforeRoute, err := os.ReadFile(routeFile(root, name))
+	if err != nil { t.Fatal(err) }
+	if err := c.Migrate(ctx, migration); err != nil { t.Fatalf("migrate live legacy slots: %v", err) }
+	if err := c.Migrate(ctx, migration); err != nil { t.Fatalf("retry live migration: %v", err) }
+	if beforeIDs != containerIDs() { t.Fatal("migration recreated running containers") }
+	afterRoute, err := os.ReadFile(routeFile(root, name))
+	if err != nil || string(beforeRoute) != string(afterRoute) { t.Fatal("migration changed Edge routing") }
+	probe()
+	checkSlotSecret("blue", "password-v1")
+	checkSlotSecret("green", "password-v2")
 	secretVersion=3
 	if err := c.ReconcileSecrets(ctx, name); err != nil {
 		t.Fatalf("reconcile changed credentials: %v", err)

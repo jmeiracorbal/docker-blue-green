@@ -273,7 +273,8 @@ func atomicWrite(path string, content []byte, perm os.FileMode) error {
 	if err = f.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	if err := os.Rename(tmp, path); err != nil { return err }
+	return syncDirectory(dir)
 }
 func saveState(dir string, s State) error {
 	b, err := json.MarshalIndent(s, "", "  ")
@@ -301,6 +302,10 @@ func hash(r Release) string {
 	}{r.Version, r.Images, r.Routes})
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
+}
+func bundleReleaseHash(releaseHash, bundleID string) string {
+    digest := sha256.Sum256([]byte(releaseHash + ":" + bundleID))
+    return hex.EncodeToString(digest[:])
 }
 func otherSlot(active string) string {
 	if active == "blue" {
@@ -344,6 +349,29 @@ func (c Controller) reconcile(ctx context.Context, root, stateDir string, r Rele
 	s.PendingVersion = ""
 	return saveState(stateDir, *s)
 }
+// validateReleaseContract is shared by deployment and explicit historical adoption.
+func validateReleaseContract(sourceRoot string, r Release) (config.Document, error) {
+    cfg, err := config.Load(sourceRoot)
+    if err != nil { return config.Document{}, err }
+    if err := cfg.Validate(true); err != nil { return config.Document{}, err }
+    if err := cfg.ValidateApplicationServices(sourceRoot); err != nil { return config.Document{}, err }
+    if err := cfg.ValidateInfrastructureServices(sourceRoot);err!=nil{return config.Document{}, err}
+    if err := cfg.ValidateSlotIsolation(sourceRoot);err!=nil{return config.Document{}, err}
+    if err := cfg.ValidateReleaseImages(sourceRoot,r.Images);err!=nil{return config.Document{}, err}
+    if err := cfg.ValidateLifecycleServices(r.Images);err!=nil{return config.Document{}, err}
+    if cfg.Project != r.Project { return config.Document{}, errors.New("release project differs from deploy/bluegreen.yml") }
+    if len(cfg.Routes) != len(r.Routes) { return config.Document{}, errors.New("release routes differ from deploy/bluegreen.yml") }
+    permitted := make(map[string]config.Route,len(cfg.Routes))
+    for _, route := range cfg.Routes { permitted[strings.ToLower(route.Host)] = route }
+    for _, route := range r.Routes {
+        want, ok := permitted[strings.ToLower(route.Host)]
+        if !ok || route.Service != want.Service || route.Port != want.Port || route.Shared != want.Shared {
+            return config.Document{}, errors.New("release routes differ from deploy/bluegreen.yml")
+        }
+    }
+    return cfg, nil
+}
+
 func (c Controller) Deploy(ctx context.Context, r Release) error {
 	c = c.defaults()
 	if err := Validate(r); err != nil {
@@ -373,24 +401,8 @@ func (c Controller) Deploy(ctx context.Context, r Release) error {
     app := filepath.Join(sourceRoot,"deploy","compose.yml")
     infra := filepath.Join(sourceRoot,"deploy","infrastructure","compose.yml")
     if _,err=os.Stat(infra);errors.Is(err,os.ErrNotExist){infra=""}else if err!=nil{return err}
-    cfg, err := config.Load(sourceRoot)
+    cfg, err := validateReleaseContract(sourceRoot, r)
     if err != nil { return err }
-    if err := cfg.Validate(true); err != nil { return err }
-    if err := cfg.ValidateApplicationServices(sourceRoot); err != nil { return err }
-    if err := cfg.ValidateInfrastructureServices(sourceRoot);err!=nil{return err}
-    if err := cfg.ValidateSlotIsolation(sourceRoot);err!=nil{return err}
-    if err := cfg.ValidateReleaseImages(sourceRoot,r.Images);err!=nil{return err}
-    if err := cfg.ValidateLifecycleServices(r.Images);err!=nil{return err}
-    if cfg.Project != r.Project { return errors.New("release project differs from deploy/bluegreen.yml") }
-    if len(cfg.Routes) != len(r.Routes) { return errors.New("release routes differ from deploy/bluegreen.yml") }
-    permitted := make(map[string]config.Route,len(cfg.Routes))
-    for _, route := range cfg.Routes { permitted[strings.ToLower(route.Host)] = route }
-    for _, route := range r.Routes {
-        want, ok := permitted[strings.ToLower(route.Host)]
-        if !ok || route.Service != want.Service || route.Port != want.Port || route.Shared != want.Shared {
-            return errors.New("release routes differ from deploy/bluegreen.yml")
-        }
-    }
     s := state
     lifecycleHash,err:=lifecycleFingerprint(cfg.Lifecycle)
     if err!=nil{return err}
@@ -407,8 +419,7 @@ func (c Controller) Deploy(ctx context.Context, r Release) error {
     }
 	snapshot, err := c.loadSecrets(ctx, sourceRoot, r)
 	if err != nil { return fmt.Errorf("resolve OpenBao secrets: %w", err) }
-	digest:=sha256.Sum256([]byte(releaseHashWithSecrets(r,snapshot)+":"+bundleID))
-    currentHash:=hex.EncodeToString(digest[:])
+	currentHash := bundleReleaseHash(releaseHashWithSecrets(r,snapshot), bundleID)
 	if err := c.edge(root).Ensure(ctx); err != nil {
         return fmt.Errorf("reconcile shared Edge: %w",err)
     }
