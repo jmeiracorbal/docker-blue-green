@@ -80,7 +80,7 @@ func retainedSlotRoot(root string, record slotRecord) (string, error) {
 	if record.SecretRevision != "" && !bundleIDPattern.MatchString(record.SecretRevision) {
 		return "", errors.New("invalid retained secret revision")
 	}
-	if record.Hash != bundleReleaseHash(legacyReleaseHash(record.Release, record.SecretRevision), record.Bundle) {
+	if record.Hash != bundleReleaseHash(releaseHashForRevision(record.Release, record.SecretRevision), record.Bundle) {
 		return "", errors.New("retained release identity differs from persisted hash")
 	}
 	source, err := bundleDirectory(root, record.Bundle)
