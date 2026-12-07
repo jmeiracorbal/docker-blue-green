@@ -207,3 +207,25 @@ func TestRecoveryRejectsWrongProjectAndLegacyIncompleteState(t *testing.T) {
 	if err:=c.Recover(ctx,"demo");err==nil{t.Fatal("accepted incomplete legacy state")}
 	if len(runner.calls)!=count{t.Fatal("incompatible state changed runtime")}
 }
+
+
+func TestMalformedStableStateCannotTriggerDockerOrPrune(t *testing.T) {
+    c,runner,stable:=twoReleases(t)
+    ctx:=context.Background()
+    dir:=filepath.Join(c.Root,".bluegreen")
+    statePath:=filepath.Join(dir,"state.json")
+    activeBundle:=stable.ActiveBundle
+    count:=len(runner.calls)
+    malformed:=stable
+    malformed.PreviousSlot=stable.ActiveSlot
+    if err:=saveState(dir,malformed);err!=nil{t.Fatal(err)}
+    if err:=c.Recover(ctx,"demo");err==nil{t.Fatal("accepted colliding persisted slots")}
+    if err:=c.Deploy(ctx,release("v3"));err==nil{t.Fatal("deployed with colliding persisted slots")}
+    malformed=State{ActiveBundle:activeBundle}
+    if err:=saveState(dir,malformed);err!=nil{t.Fatal(err)}
+    if err:=c.Recover(ctx,"demo");err==nil{t.Fatal("accepted incomplete active identity")}
+    if err:=os.WriteFile(statePath,[]byte("null\n"),0600);err!=nil{t.Fatal(err)}
+    if err:=c.Recover(ctx,"demo");err==nil{t.Fatal("accepted null state")}
+    if len(runner.calls)!=count{t.Fatal("invalid state changed Docker or Caddy")}
+    if _,err:=bundleDirectory(c.Root,activeBundle);err!=nil{t.Fatal("invalid state pruned retained bundle")}
+}
