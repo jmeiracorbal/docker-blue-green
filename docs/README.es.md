@@ -188,7 +188,7 @@ En el servidor, la reconciliación de Edge es idempotente. Cada aplicación admi
 
 ## 7. Rollback y límites
 
-El slot anterior se conserva para poder restaurar sus rutas mediante una operación controlada:
+Tras un despliegue correcto, el antiguo slot activo se conserva para restaurar sus rutas hasta que se reutiliza:
 
 ```bash
 bluegreen rollback --dir . --project miapi --env-file .env
@@ -199,6 +199,22 @@ Este comando se ejecuta en el servidor autorizado, no en el validador de PR. El 
 **Contratos de despliegue inmutables y aislamiento:** La validación exige que el proyecto Compose de aplicación se denomine `${PROJECT_NAME}-${DEPLOYMENT_SLOT}`, que cada servicio versionado use la variable de imagen inyectada desde su digest, que disponga de un healthcheck activo y que no publique puertos del host, fije nombres de contenedor, use la red del host ni comparta volúmenes externos o montajes de host escribibles. El inicializador no inventa healthchecks específicos de un framework; cada proyecto debe declararlos. El release tiene que proporcionar la imagen de todos los servicios de aplicación. El motor conserva una copia inmutable del directorio completo `deploy/`, identificada por su contenido, para las versiones activa y anterior, y consulta dicha copia durante los comandos Compose y el rollback. Modificar Compose requiere una versión nueva; la reconciliación de secretos se limita al contrato activo. Estas copias **no** versionan volúmenes, efectos externos ni archivos ajenos a `deploy/`. Una instalación previa con estado activo, pero sin una copia conservada, debe migrarse expresamente antes de desplegar una versión nueva.
 
 `bluegreen config check` valida el contrato local y `bluegreen secrets plan` enumera los requisitos no sensibles. La autenticación SSH, los valores reales OpenBao, las redes, TLS y la migración de producción requieren comprobaciones específicas del entorno de destino.
+
+### Recuperación de transacciones
+
+El motor registra una transacción durable en el archivo existente `.bluegreen/state.json` antes de modificar el slot inactivo. El registro incluye el bundle inmutable de destino, manifiesto del release, hash del lifecycle e identidad del snapshot de secretos. Tanto el despliegue como el rollback registran la fase de conmutación antes de modificar Caddy; las identidades estables de los slots se confirman únicamente tras la recarga aceptada por Caddy. Que el archivo de rutas coincida no acredita que el proceso Caddy haya aplicado esa configuración.
+
+Con dos slots, un tercer despliegue (incluida una rotación de credenciales) debe reutilizar el anterior. Se invalida su registro de rollback **antes** de modificarlo. Una preparación fallida no debe anunciar como recuperable una versión sobrescrita. Tras una conmutación correcta, el antiguo slot activo pasa a ser el anterior. El despliegue, rollback y migración comprueban los identificadores OCI inmutables locales, etiquetas de proyecto y servicio Compose, ejecución y salud reales.
+
+Si un comando se interrumpió o se desconoce su resultado, se ejecuta en el servidor:
+
+```bash
+bluegreen recover --dir . --project miapi --env-file .env
+```
+
+La recuperación restablece de forma determinista el último tráfico confirmado utilizando el bundle y snapshot retenidos, confirma la recarga real de Caddy y elimina únicamente el proyecto de aplicación inactivo abandonado por un despliegue interrumpido. No elimina volúmenes, revierte infraestructura compartida ni efectos externos, vuelve a ejecutar hooks, solicita nuevos secretos ni cambia rutas de otros proyectos. Un rollback interrumpido conserva las dos versiones registradas. Solo después de recuperar correctamente se borra el registro pendiente y se purgan artefactos obsoletos. Si no había un primer release confirmado, se retiran sus rutas no confirmadas. Ante fallos de recuperación se mantiene el registro; si la versión retenida no puede recibir tráfico de forma segura, faltan artefactos o existe un conflicto de rutas con otro proyecto, se rechaza la recuperación. Repetir `recover` tras confirmar una transacción no la revierte; repetir `rollback` sí solicita un nuevo rollback.
+
+El despliegue y rollback recuperan una transacción incompleta antes de iniciar otra operación. El mismo bloqueo protege la recuperación, migración y reconciliación automática. Un estado estable anterior sigue siendo legible; un estado interrumpido escrito por un motor antiguo carece del registro completo y se rechaza. Antes de actualizar el motor deben terminarse o resolverse expresamente las operaciones pendientes antiguas y comprobarse los slots y rutas reales. El modelo de dos slots no garantiza tres versiones simultáneamente recuperables; Docker, Caddy y el estado no constituyen una transacción ACID distribuida.
 
 ### Migración de una instalación heredada
 
