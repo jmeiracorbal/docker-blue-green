@@ -6,10 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
-
-	"github.com/jmeiracorbal/docker-blue-green/internal/config"
 )
 
 // HistoricalBundle identifies an independently authenticated archive of the
@@ -71,7 +68,7 @@ func (c Controller) Migrate(ctx context.Context, m Migration) error {
 	if err != nil {
 		return err
 	}
-	if state.Phase != "" || state.PendingSlot != "" || state.PendingVersion != "" {
+	if state.Phase != "" || state.Pending != nil {
 		return errors.New("cannot migrate an incomplete deployment")
 	}
 	if state.ActiveVersion == "" {
@@ -207,10 +204,10 @@ func (c Controller) prepareHistoricalSlot(ctx context.Context, root string, slot
 	if fingerprint != slot.lifecycle {
 		return p, errors.New("historical lifecycle differs from persisted release")
 	}
-	if err := validateHistoricalSecrets(root, cfg, slot); err != nil {
+	if err := validateRetainedSecrets(root, cfg, slot.release, slot.slot, slot.revision, slot.overlay); err != nil {
 		return p, err
 	}
-	if err := c.verifyHistoricalContainers(ctx, root, temp, slot); err != nil {
+	if err := c.verifyReleaseContainers(ctx, root, filepath.Join(temp, "deploy", "compose.yml"), slot.release, slot.slot, slot.overlay); err != nil {
 		return p, err
 	}
 	complete = true
@@ -249,83 +246,3 @@ func historicalSource(root, archive string) (string, error) {
 	return source, nil
 }
 
-func validateHistoricalSecrets(root string, cfg config.Document, slot historicalSlot) error {
-	manifest, enabled := cfg.Secrets()
-	if !enabled {
-		if slot.revision != "" || slot.overlay != "" {
-			return errors.New("historical contract omits persisted secret references")
-		}
-		return nil
-	}
-	if slot.revision == "" {
-		return errors.New("historical contract requires a retained secret revision")
-	}
-	dir := filepath.Join(root, ".bluegreen", "secrets", slot.slot, slot.revision)
-	want := filepath.Join(dir, "compose.json")
-	if slot.overlay != want {
-		return errors.New("persisted secret overlay is not the expected retained snapshot")
-	}
-	checkRegular := func(path string) error {
-		info, err := os.Lstat(path)
-		if err != nil {
-			return errors.New("required historical secret snapshot file is unavailable")
-		}
-		if !info.Mode().IsRegular() {
-			return errors.New("historical secret snapshot is not a regular file")
-		}
-		return nil
-	}
-	if err := checkRegular(want); err != nil {
-		return err
-	}
-	for _, ref := range manifest.Secrets {
-		if _, ok := slot.release.Images[ref.Service]; !ok {
-			return errors.New("historical secret reference targets an unknown service")
-		}
-		if err := checkRegular(filepath.Join(dir, ref.Service, ref.Name)); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// Only read-only Compose ps and Docker inspect calls are permitted here.
-// The archive is independently authenticated; runtime checks corroborate
-// the expected slot, service identity, immutable image reference and health.
-func (c Controller) verifyHistoricalContainers(ctx context.Context, root, source string, slot historicalSlot) error {
-	c.SecretOverlay = slot.overlay
-	compose := filepath.Join(source, "deploy", "compose.yml")
-	services := make([]string, 0, len(slot.release.Images))
-	for service := range slot.release.Images {
-		services = append(services, service)
-	}
-	sort.Strings(services)
-	const inspection = "{{.Image}}\t{{index .Config.Labels \"com.docker.compose.project\"}}\t{{index .Config.Labels \"com.docker.compose.service\"}}\t{{.State.Running}}\t{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}"
-	for _, service := range services {
-		ids, err := c.output(ctx, root, compose, slot.release, slot.slot, "ps", "-q", service)
-		if err != nil {
-			return err
-		}
-		if strings.TrimSpace(ids) == "" {
-			return fmt.Errorf("historical service %s is not running", service)
-		}
-		imageID, err := c.Runner.Output(ctx, root, c.environment(slot.release, slot.slot), "docker", "image", "inspect", "--format", "{{.Id}}", slot.release.Images[service])
-		if err != nil {
-			return err
-		}
-		if !strings.HasPrefix(imageID, "sha256:") || !bundleIDPattern.MatchString(strings.TrimPrefix(imageID, "sha256:")) {
-			return errors.New("historical OCI digest did not resolve to a local immutable image ID")
-		}
-		want := strings.Join([]string{imageID, slot.release.Project + "-" + slot.slot, service, "true", "healthy"}, "\t")
-		for _, id := range strings.Fields(ids) {
-			actual, err := c.Runner.Output(ctx, root, c.environment(slot.release, slot.slot), "docker", "inspect", "--format", inspection, id)
-			if err != nil {
-				return err
-			}
-			if strings.TrimSpace(actual) != want {
-				return fmt.Errorf("historical service %s has a different image, slot identity or health", service)
-			}
-		}
-	}
-	return nil
-}
