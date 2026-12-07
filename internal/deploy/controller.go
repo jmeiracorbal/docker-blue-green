@@ -408,7 +408,9 @@ func (c Controller) Deploy(ctx context.Context, r Release) (result error) {
 	}
 	snapshot, err := c.loadSecrets(ctx, sourceRoot, r)
 	if err != nil { return fmt.Errorf("resolve OpenBao secrets: %w", err) }
-	currentHash := bundleReleaseHash(releaseHashWithSecrets(r,snapshot), bundleID)
+	revision := ""
+	if snapshot != nil { revision = snapshot.revision }
+	currentHash := bundleReleaseHash(releaseHashForRevision(r,revision), bundleID)
 	if err := c.edge(root).Ensure(ctx); err != nil {
 		return fmt.Errorf("reconcile shared Edge: %w",err)
 	}
@@ -429,7 +431,7 @@ func (c Controller) Deploy(ctx context.Context, r Release) (result error) {
 	overlay, err := stageSecretOverlay(root, slot, snapshot)
 	if err != nil { return fmt.Errorf("stage OpenBao secrets: %w", err) }
 	target := slotRecord{Release:r, Slot:slot, Hash:currentHash, LifecycleHash:lifecycleHash, Bundle:bundleID, SecretOverlay:overlay}
-	if snapshot != nil { target.SecretRevision = snapshot.revision }
+	target.SecretRevision = revision
 	if err := beginDeployment(dir, &s, target); err != nil { return err }
 
 	// Shared infrastructure is outside application rollback; its changes
