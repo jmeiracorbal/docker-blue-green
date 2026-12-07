@@ -1,6 +1,6 @@
 # Integración en proyectos y ciclo de despliegue
 
-[README principal](../README.md) · [English](README.md) · **Español** · [Ciclo de secretos](secrets.es.md) · [Edge compartido](../edge/README.md)
+[README principal](../README.md) · [Guía práctica (inglés)](getting-started.md) · [English](README.md) · **Español** · [Ciclo de secretos](secrets.es.md) · [Edge compartido](../edge/README.md)
 
 Esta guía describe el flujo **implementado** para incorporar una aplicación Docker Compose a `docker-blue-green`: inicialización, validación en CI, publicación de imágenes OCI, despliegue remoto opcional, conmutación de rutas en Edge y rollback. Que una PR pase las comprobaciones de GitHub Actions **no demuestra** que los contenedores hayan arrancado ni que el despliegue de producción funcione.
 
