@@ -2,11 +2,13 @@
 
 [![Test CLI](https://github.com/jmeiracorbal/docker-blue-green/actions/workflows/test-cli.yml/badge.svg?branch=main)](https://github.com/jmeiracorbal/docker-blue-green/actions/workflows/test-cli.yml) [![Deployment engine](https://github.com/jmeiracorbal/docker-blue-green/actions/workflows/test-engine.yml/badge.svg?branch=main)](https://github.com/jmeiracorbal/docker-blue-green/actions/workflows/test-engine.yml) [![Compose validation](https://github.com/jmeiracorbal/docker-blue-green/actions/workflows/validate.yml/badge.svg?branch=main)](https://github.com/jmeiracorbal/docker-blue-green/actions/workflows/validate.yml) [![OpenBao integration](https://github.com/jmeiracorbal/docker-blue-green/actions/workflows/test-openbao.yml/badge.svg?branch=main)](https://github.com/jmeiracorbal/docker-blue-green/actions/workflows/test-openbao.yml)
 
-**Documentation:** [Deployment lifecycle (English)](docs/README.md) · [Deployment lifecycle (Spanish)](docs/README.es.md) · [Secrets lifecycle (English)](docs/secrets.md) · [Secrets lifecycle (Spanish)](docs/secrets.es.md) · [Shared Edge](edge/README.md)
+**Documentation:** [Getting started](docs/getting-started.md) · [Deployment lifecycle (English)](docs/README.md) · [Deployment lifecycle (Spanish)](docs/README.es.md) · [Secrets lifecycle (English)](docs/secrets.md) · [Secrets lifecycle (Spanish)](docs/secrets.es.md) · [Shared Edge](edge/README.md)
 
 A reusable, framework-independent foundation for Blue-Green deployments using Docker Compose and Caddy.
 
 ## Documentation
+
+Start with the [Getting started guide](docs/getting-started.md), which walks through an existing API and PostgreSQL project, interactive setup, server and GitHub prerequisites, the first two releases, rollback and transaction recovery. It identifies exactly which steps the user performs and which the engine automates.
 
 The complete path from an existing Compose project to a guarded pull request, OCI release, optional SSH deployment, shared Edge routing and rollback is documented in [English](docs/README.md) and [Spanish](docs/README.es.md). Both guides distinguish checks that run in GitHub Actions from production-host operations. The optional OpenBao and GitHub repository secrets lifecycle is documented separately in [English](docs/secrets.md) and [Spanish](docs/secrets.es.md).
 
