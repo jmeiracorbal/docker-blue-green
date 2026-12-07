@@ -1,8 +1,10 @@
 # Project integration and deployment lifecycle
 
-[Main README](../README.md) · **English** · [Español](README.es.md) · [Secrets lifecycle](secrets.md) · [Shared Edge](../edge/README.md)
+[Main README](../README.md) · [Getting started](getting-started.md) · **English** · [Español](README.es.md) · [Secrets lifecycle](secrets.md) · [Shared Edge](../edge/README.md)
 
 This guide describes the **implemented** integration flow for a Docker Compose application, from its first `bluegreen init` through CI, OCI image publication, optional SSH deployment, Edge route switching and rollback. GitHub Actions validation does **not** itself deploy containers or prove production health.
+
+For a practical walkthrough from an existing API and PostgreSQL project to the first two releases, including interactive CLI examples and the user/server responsibilities, see [Getting started](getting-started.md).
 
 ## 1. Preconditions and ownership
 
