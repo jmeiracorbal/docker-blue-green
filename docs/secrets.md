@@ -225,7 +225,7 @@ Versioned snapshots are persisted on the **Docker host** beneath `.bluegreen/sec
 
 The project-specific systemd timer checks KV v2 versions **every five minutes**. When a required secret version changes, the engine can prepare the inactive slot with the **same pinned application images**, mount the new snapshot, verify health and switch traffic. It does not deploy a new OCI release automatically.
 
-The previous slot retains its previous snapshot for rollback. After an explicit `bluegreen rollback`, automatic secret reconciliation is paused until the next manually initiated successful deployment, preventing immediate reapplication of the version that was rolled back.
+The former active slot retains its snapshot for rollback after a successful cutover, until a subsequent operation invalidates that slot before reusing it. Interrupted operations recover the last committed release; see [transaction recovery](README.md#transaction-recovery). After an explicit `bluegreen rollback`, automatic secret reconciliation is paused until the next manually initiated successful deployment, preventing immediate reapplication of the version that was rolled back.
 
 A route/secret rollback does **not** reverse database migrations, external side effects or revoke credentials at the external provider. Incident-driven credential revocation remains an administrator responsibility.
 
