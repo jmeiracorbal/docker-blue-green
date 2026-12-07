@@ -43,13 +43,6 @@ type preparedMigration struct {
 	hash string
 }
 
-func legacyReleaseHash(r Release, revision string) string {
-	if revision == "" {
-		return releaseHashWithSecrets(r, nil)
-	}
-	return releaseHashWithSecrets(r, &secretSnapshot{revision: revision})
-}
-
 func (c Controller) Migrate(ctx context.Context, m Migration) error {
 	if !projectPattern.MatchString(m.Project) {
 		return errors.New("invalid migration project")
@@ -169,7 +162,7 @@ func (c Controller) prepareHistoricalSlot(ctx context.Context, root string, slot
 	if slot.revision != "" && !bundleIDPattern.MatchString(slot.revision) {
 		return p, errors.New("invalid persisted secret revision")
 	}
-	oldHash := legacyReleaseHash(slot.release, slot.revision)
+	oldHash := releaseHashForRevision(slot.release, slot.revision)
 	newHash := bundleReleaseHash(oldHash, e.SHA256)
 	if slot.bundle == "" {
 		if slot.hash != oldHash {
