@@ -59,8 +59,7 @@ type State struct {
     PreviousBundle string `json:"previous_bundle,omitempty"`
 	AutoReconcilePaused bool `json:"auto_reconcile_paused,omitempty"`
 	Phase           string            `json:"phase,omitempty"`
-	PendingSlot     string            `json:"pending_slot,omitempty"`
-	PendingVersion  string            `json:"pending_version,omitempty"`
+	Pending *transition `json:"pending,omitempty"`
 }
 
 type Runner interface {
@@ -223,6 +222,7 @@ func (c Controller) lock(stateDir string) (func(), error) {
 	if err := os.MkdirAll(stateDir, 0700); err != nil {
 		return nil, err
 	}
+	if err := syncDirectory(filepath.Dir(stateDir)); err != nil { return nil, err }
 	f, err := os.OpenFile(filepath.Join(stateDir, "lock"), os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return nil, err
@@ -241,11 +241,18 @@ func readState(dir string) (State, error) {
 	if err != nil {
 		return State{}, err
 	}
-	var s State
-	if err := json.Unmarshal(b, &s); err != nil {
-		return State{}, fmt.Errorf("invalid persisted deployment state: %w", err)
+	var s *State
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&s); err != nil {
+		return State{}, fmt.Errorf("invalid or incompatible persisted deployment state: %w", err)
 	}
-	return s, nil
+	if s == nil { return State{}, errors.New("persisted deployment state must be an object") }
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return State{}, errors.New("persisted deployment state has trailing content")
+	}
+	return *s, nil
 }
 func atomicWrite(path string, content []byte, perm os.FileMode) error {
 	dir := filepath.Dir(path)
@@ -313,42 +320,6 @@ func otherSlot(active string) string {
 	}
 	return "blue"
 }
-func (c Controller) verifyHealth(ctx context.Context, root, app string, r Release, slot string) error {
-	services := make([]string, 0, len(r.Images))
-	for svc := range r.Images {
-		services = append(services, svc)
-	}
-	sort.Strings(services)
-	for _, svc := range services {
-		id, err := c.output(ctx, root, app, r, slot, "ps", "-q", svc)
-		if err != nil {
-			return err
-		}
-		if id == "" {
-			return fmt.Errorf("service %s is not running", svc)
-		}
-		status, err := c.Runner.Output(ctx, root, c.environment(r, slot), "docker", "inspect", "--format", "{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}", id)
-		if err != nil {
-			return err
-		}
-		if strings.TrimSpace(status) != "healthy" {
-			return fmt.Errorf("service %s is not healthy (health status: %s)", svc, status)
-		}
-	}
-	return nil
-}
-func (c Controller) reconcile(ctx context.Context, root, stateDir string, r Release, s *State) error {
-	if s.Phase == "" {
-		return nil
-	}
-	if err := c.setRoutes(ctx, root, r, s.ActiveSlot, s.ActiveRoutes); err != nil {
-		return fmt.Errorf("recover interrupted switch: %w", err)
-	}
-	s.Phase = ""
-	s.PendingSlot = ""
-	s.PendingVersion = ""
-	return saveState(stateDir, *s)
-}
 // validateReleaseContract is shared by deployment and explicit historical adoption.
 func validateReleaseContract(sourceRoot string, r Release) (config.Document, error) {
     cfg, err := config.Load(sourceRoot)
@@ -372,160 +343,161 @@ func validateReleaseContract(sourceRoot string, r Release) (config.Document, err
     return cfg, nil
 }
 
-func (c Controller) Deploy(ctx context.Context, r Release) error {
+func (c Controller) Deploy(ctx context.Context, r Release) (result error) {
 	c = c.defaults()
 	if err := Validate(r); err != nil {
 		return err
 	}
-    root, dir, err := c.rootAndState()
-    if err != nil { return err }
-    unlock, err := c.lock(dir)
-    if err != nil { return err }
-    defer unlock()
-    state, err := readState(dir)
-    if err != nil { return err }
-    if state.ActiveVersion != "" && state.ActiveBundle == "" {
-        return errors.New("active release lacks an immutable bundle; migration is required before deploying a replacement")
-    }
-    if c.Automatic && (state.AutoReconcilePaused || state.ActiveHash != c.ExpectedActiveHash) { return nil }
-    sourceRoot := root
-    bundleID := ""
-    if c.Automatic {
-        sourceRoot, err = bundleDirectory(root,state.ActiveBundle)
-        if err != nil { return err }
-        bundleID = state.ActiveBundle
-    } else {
-        sourceRoot, bundleID, err = stageDeploymentBundle(root)
-        if err != nil { return fmt.Errorf("retain immutable release bundle: %w",err) }
-    }
-    app := filepath.Join(sourceRoot,"deploy","compose.yml")
-    infra := filepath.Join(sourceRoot,"deploy","infrastructure","compose.yml")
-    if _,err=os.Stat(infra);errors.Is(err,os.ErrNotExist){infra=""}else if err!=nil{return err}
-    cfg, err := validateReleaseContract(sourceRoot, r)
-    if err != nil { return err }
-    s := state
-    lifecycleHash,err:=lifecycleFingerprint(cfg.Lifecycle)
-    if err!=nil{return err}
-    if s.ActiveVersion==r.Version {
-        if !maps.Equal(s.ActiveImages,r.Images) {
-            return errors.New("release version already active with different OCI digests; publish a new version")
+	root, dir, err := c.rootAndState()
+	if err != nil { return err }
+	unlock, err := c.lock(dir)
+	if err != nil { return err }
+	defer unlock()
+	s, err := readState(dir)
+	if err != nil { return err }
+	if s.ActiveVersion != "" && s.ActiveBundle == "" {
+		return errors.New("active release lacks an immutable bundle; migration is required before deploying a replacement")
+	}
+	if c.Automatic && (s.AutoReconcilePaused || s.ActiveHash != c.ExpectedActiveHash) { return nil }
+
+	// Recover before consulting the mutable incoming bundle or OpenBao.
+	// An unrelated or invalid incoming release cannot prevent explicit recovery.
+	if err := c.recoverTransition(ctx, root, dir, r.Project, &s); err != nil { return err }
+	if s.ActiveVersion != "" {
+		if _, err := retainedSlotRoot(root, s.active(r.Project)); err != nil { return err }
+	}
+	if s.PreviousVersion != "" {
+		if _, err := retainedSlotRoot(root, s.previous(r.Project)); err != nil { return err }
+	}
+    // A pre-journal error may leave staged artifacts. Use persisted state,
+    // never the in-memory state, to decide whether pruning is safe.
+    defer func() {
+        if result == nil { return }
+        persisted, err := readState(dir)
+        if err != nil { result = errors.Join(result, err); return }
+        if persisted.Pending == nil && persisted.Phase == "" {
+            result = errors.Join(result, pruneRetainedState(root, persisted))
         }
-        if s.ActiveLifecycleHash!=lifecycleHash {
-            return errors.New("lifecycle changed for the active release; publish a new version before deployment")
-        }
-        if s.ActiveBundle!=bundleID {
-            return errors.New("active release Compose changed; publish a new version before deployment")
-        }
-    }
+    }()
+	sourceRoot := root
+	bundleID := ""
+	if c.Automatic {
+		sourceRoot, err = bundleDirectory(root,s.ActiveBundle)
+		if err != nil { return err }
+		bundleID = s.ActiveBundle
+	} else {
+		sourceRoot, bundleID, err = stageDeploymentBundle(root)
+		if err != nil { return fmt.Errorf("retain immutable release bundle: %w",err) }
+	}
+	app := filepath.Join(sourceRoot,"deploy","compose.yml")
+	infra := filepath.Join(sourceRoot,"deploy","infrastructure","compose.yml")
+	if _,err=os.Stat(infra);errors.Is(err,os.ErrNotExist){infra=""}else if err!=nil{return err}
+	cfg, err := validateReleaseContract(sourceRoot, r)
+	if err != nil { return err }
+	lifecycleHash,err:=lifecycleFingerprint(cfg.Lifecycle)
+	if err!=nil{return err}
+	if s.ActiveVersion==r.Version {
+		if !maps.Equal(s.ActiveImages,r.Images) {
+			return errors.New("release version already active with different OCI digests; publish a new version")
+		}
+		if s.ActiveLifecycleHash!=lifecycleHash {
+			return errors.New("lifecycle changed for the active release; publish a new version before deployment")
+		}
+		if s.ActiveBundle!=bundleID {
+			return errors.New("active release Compose changed; publish a new version before deployment")
+		}
+	}
 	snapshot, err := c.loadSecrets(ctx, sourceRoot, r)
 	if err != nil { return fmt.Errorf("resolve OpenBao secrets: %w", err) }
-	currentHash := bundleReleaseHash(releaseHashWithSecrets(r,snapshot), bundleID)
+	revision := ""
+	if snapshot != nil { revision = snapshot.revision }
+	currentHash := bundleReleaseHash(releaseHashForRevision(r,revision), bundleID)
 	if err := c.edge(root).Ensure(ctx); err != nil {
-        return fmt.Errorf("reconcile shared Edge: %w",err)
-    }
-    if s.ActiveSlot!="" && s.Phase=="" {
-        if err:=c.setRoutes(ctx,root,r,s.ActiveSlot,s.ActiveRoutes);err!=nil {
-            return fmt.Errorf("reconcile project Edge routes: %w",err)
-        }
-    }
-    if s.ActiveHash == currentHash && s.ActiveVersion == r.Version && s.Phase == "" {
-        return nil
-    }
-	if infra!="" {
-        if err = c.run(ctx, root, infra, r, "blue", "up", "-d", "--wait", "--wait-timeout", strconv.Itoa(int(c.WaitTimeout.Seconds()))); err != nil {
-            return fmt.Errorf("start project infrastructure: %w", err)
-        }
-    }
-	if err = c.reconcile(ctx, root, dir, r, &s); err != nil {
-		return err
+		return fmt.Errorf("reconcile shared Edge: %w",err)
 	}
+	if s.ActiveSlot!="" {
+		if err:=c.setRoutes(ctx,root,s.active(r.Project).Release,s.ActiveSlot,s.ActiveRoutes);err!=nil {
+			return fmt.Errorf("reconcile project Edge routes: %w",err)
+		}
+	}
+	if s.ActiveHash == currentHash && s.ActiveVersion == r.Version {
+		if !c.Automatic && s.AutoReconcilePaused {
+			s.AutoReconcilePaused = false
+			if err := saveState(dir,s); err != nil { return err }
+		}
+		return pruneRetainedState(root,s)
+	}
+
 	slot := otherSlot(s.ActiveSlot)
 	overlay, err := stageSecretOverlay(root, slot, snapshot)
 	if err != nil { return fmt.Errorf("stage OpenBao secrets: %w", err) }
-	c.SecretOverlay = overlay
-	s.Phase = "preparing"
-	s.PendingSlot = slot
-	s.PendingVersion = r.Version
-	if err = saveState(dir, s); err != nil {
-		return err
+	target := slotRecord{Release:r, Slot:slot, Hash:currentHash, LifecycleHash:lifecycleHash, Bundle:bundleID, SecretOverlay:overlay}
+	target.SecretRevision = revision
+	if err := beginDeployment(dir, &s, target); err != nil { return err }
+
+	// Shared infrastructure is outside application rollback; its changes
+	// are not reverted by recovery. No inactive application mutation
+	// precedes the durable transaction and previous-slot invalidation.
+	if infra!="" {
+		if err = c.run(ctx, root, infra, r, "blue", "up", "-d", "--wait", "--wait-timeout", strconv.Itoa(int(c.WaitTimeout.Seconds()))); err != nil {
+			return fmt.Errorf("start project infrastructure: %w", err)
+		}
 	}
-	// Credential-only rotation reuses the already pulled immutable images.
-	// A timed reconciler never needs stored registry credentials.
+	c.SecretOverlay = overlay
 	secretOnly := s.ActiveVersion == r.Version && maps.Equal(s.ActiveImages, r.Images) && s.ActiveBundle==bundleID
 	if !secretOnly {
 		if err = c.run(ctx, root, app, r, slot, "pull"); err != nil {
 			return fmt.Errorf("pull release images: %w", err)
 		}
 	}
-    if cfg.Lifecycle!=nil && !c.Automatic && !secretOnly {
-        if err=c.runLifecycle(ctx,root,app,r,slot,"before_start",cfg.Lifecycle.BeforeStart);err!=nil{return err}
-    }
-	upArgs := []string{"up", "-d", "--no-build", "--wait", "--wait-timeout", strconv.Itoa(int(c.WaitTimeout.Seconds()))}
+	if cfg.Lifecycle!=nil && !c.Automatic && !secretOnly {
+		if err=c.runLifecycle(ctx,root,app,r,slot,"before_start",cfg.Lifecycle.BeforeStart);err!=nil{return err}
+	}
+	upArgs := []string{"up", "-d", "--no-build", "--wait", "--wait-timeout", strconv.Itoa(int(c.WaitTimeout.Seconds())), "--remove-orphans"}
 	if secretOnly { upArgs = append(upArgs, "--pull", "never", "--force-recreate") }
 	if err = c.run(ctx, root, app, r, slot, upArgs...); err != nil {
 		return fmt.Errorf("start inactive slot: %w", err)
 	}
-	if err = c.verifyHealth(ctx, root, app, r, slot); err != nil {
+	if err = c.verifyReleaseContainers(ctx, root, app, r, slot, overlay); err != nil {
 		return fmt.Errorf("validate inactive slot: %w", err)
 	}
-    if cfg.Lifecycle!=nil && !c.Automatic {
-        if err=c.runLifecycle(ctx,root,app,r,slot,"before_switch",cfg.Lifecycle.BeforeSwitch);err!=nil{return err}
-    }
-	s.Phase = "switching"
-	if err = saveState(dir, s); err != nil {
-		return err
+	if cfg.Lifecycle!=nil && !c.Automatic {
+		if err=c.runLifecycle(ctx,root,app,r,slot,"before_switch",cfg.Lifecycle.BeforeSwitch);err!=nil{return err}
+		// Recheck after the last lifecycle hook, before switching.
+		if err = c.verifyReleaseContainers(ctx, root, app, r, slot, overlay); err != nil {
+			return fmt.Errorf("validate inactive slot: %w", err)
+		}
 	}
-	if err = c.setRoutes(ctx, root, r, slot, r.Routes); err != nil {
-		return fmt.Errorf("switch Caddy traffic: %w", err)
-	}
-	next := State{ActiveSlot: slot, ActiveVersion: r.Version, ActiveHash: currentHash, ActiveLifecycleHash: lifecycleHash, PreviousLifecycleHash: s.ActiveLifecycleHash, ActiveRoutes: r.Routes, PreviousSlot: s.ActiveSlot, PreviousVersion: s.ActiveVersion, PreviousHash: s.ActiveHash, PreviousRoutes: s.ActiveRoutes, ActiveImages: r.Images, PreviousImages: s.ActiveImages, ActiveSecretOverlay: overlay, PreviousSecretOverlay: s.ActiveSecretOverlay, ActiveBundle:bundleID, PreviousBundle:s.ActiveBundle}
-	if snapshot != nil { next.ActiveSecretRevision = snapshot.revision }
-	next.PreviousSecretRevision = s.ActiveSecretRevision
-	if err = saveState(dir, next); err != nil {
-		return fmt.Errorf("Caddy switched but state persistence failed; next invocation will reconcile: %w", err)
-	}
-	if err := pruneSnapshots(root, next); err != nil { return fmt.Errorf("deployed but could not prune stale secret snapshots: %w", err) }
-    if err := pruneDeploymentBundles(root,next);err!=nil{return fmt.Errorf("deployed but could not prune stale deployment bundles: %w",err)}
-	return nil
+	return c.switchTransition(ctx, root, dir, s, r.Project)
 }
+
 func (c Controller) Rollback(ctx context.Context, project string) error {
 	c = c.defaults()
 	if !projectPattern.MatchString(project) {
 		return fmt.Errorf("invalid project %q", project)
 	}
 	root, dir, err := c.rootAndState()
-	if err != nil {
-		return err
-	}
+	if err != nil { return err }
 	unlock, err := c.lock(dir)
-	if err != nil {
-		return err
-	}
+	if err != nil { return err }
 	defer unlock()
 	s, err := readState(dir)
-	if err != nil {
-		return err
-	}
-	if s.Phase != "" {
-		return errors.New("incomplete deployment; retry deploy to reconcile before rollback")
-	}
-	if s.PreviousSlot == "" || s.PreviousVersion == "" || len(s.PreviousImages) == 0 {
+	if err != nil { return err }
+	if err := c.recoverTransition(ctx, root, dir, project, &s); err != nil { return err }
+	if s.PreviousVersion == "" {
 		return errors.New("no previous release available for rollback")
 	}
-    // Previous slot must be checked against the previous immutable Compose.
-    if s.PreviousBundle=="" {return errors.New("previous release has no retained deployment bundle")}
-    previousRoot,err:=bundleDirectory(root,s.PreviousBundle)
-    if err!=nil{return err}
-    app:=filepath.Join(previousRoot,"deploy","compose.yml")
-	previous := Release{Project: project, Version: s.PreviousVersion, Images: s.PreviousImages, Routes: s.PreviousRoutes}
-	c.SecretOverlay = s.PreviousSecretOverlay
-	if err := c.verifyHealth(ctx, root, app, previous, s.PreviousSlot); err != nil {
-		return fmt.Errorf("previous release is unhealthy: %w", err)
+	if _, err := retainedSlotRoot(root, s.active(project)); err != nil { return err }
+	previous := s.previous(project)
+	if previous.Slot != otherSlot(s.ActiveSlot) {
+		return errors.New("previous release is not in the inactive slot")
 	}
-	if err=c.edge(root).Ensure(ctx);err!=nil{return err}
-    if err = c.setRoutes(ctx, root, previous, s.PreviousSlot, s.PreviousRoutes); err != nil {
-		return err
+	source, err := retainedSlotRoot(root, previous)
+	if err != nil { return err }
+	if err := c.verifyReleaseContainers(ctx, root, filepath.Join(source,"deploy","compose.yml"), previous.Release, previous.Slot, previous.SecretOverlay); err != nil {
+		return fmt.Errorf("previous release cannot safely receive traffic: %w", err)
 	}
-	restored := State{ActiveSlot: s.PreviousSlot, ActiveVersion: s.PreviousVersion, ActiveHash: s.PreviousHash, ActiveLifecycleHash: s.PreviousLifecycleHash, PreviousLifecycleHash: s.ActiveLifecycleHash, ActiveRoutes: s.PreviousRoutes, PreviousSlot: s.ActiveSlot, PreviousVersion: s.ActiveVersion, PreviousHash: s.ActiveHash, PreviousRoutes: s.ActiveRoutes, ActiveImages: s.PreviousImages, PreviousImages: s.ActiveImages, ActiveSecretRevision: s.PreviousSecretRevision, PreviousSecretRevision: s.ActiveSecretRevision, ActiveSecretOverlay: s.PreviousSecretOverlay, PreviousSecretOverlay: s.ActiveSecretOverlay, ActiveBundle:s.PreviousBundle, PreviousBundle:s.ActiveBundle, AutoReconcilePaused: true}
-	return saveState(dir, restored)
+	if err = c.edge(root).Ensure(ctx); err != nil { return err }
+	s.Pending = &transition{Operation:operationRollback, Target:previous}
+	return c.switchTransition(ctx, root, dir, s, project)
 }

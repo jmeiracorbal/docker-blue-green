@@ -51,8 +51,9 @@ func Run(args []string, out io.Writer) error {
 		}
 		fmt.Fprintf(out, "Release %s is active for %s\n", r.Version, r.Project)
 		return nil
-	case "rollback":
-		flags := flag.NewFlagSet("rollback", flag.ContinueOnError)
+	case "rollback", "recover":
+        operation := args[0]
+		flags := flag.NewFlagSet(operation, flag.ContinueOnError)
 		flags.SetOutput(io.Discard)
 		root := flags.String("dir", ".", "deployment directory")
 		project := flags.String("project", "", "project identifier")
@@ -61,13 +62,18 @@ func Run(args []string, out io.Writer) error {
 			return err
 		}
 		if flags.NArg() != 0 || *project == "" {
-			return errors.New("usage: bluegreen rollback --project NAME [--dir PATH] [--env-file FILE]")
+			return fmt.Errorf("usage: bluegreen %s --project NAME [--dir PATH] [--env-file FILE]", operation)
 		}
 		c, err := newController(*root, *envFile, 0)
 		if err != nil {
 			return err
 		}
-		if err := c.Rollback(context.Background(), *project); err != nil {
+		if operation == "recover" {
+            if err := c.Recover(context.Background(), *project); err != nil { return err }
+            fmt.Fprintf(out, "No incomplete transaction for %s\n", *project)
+            return nil
+        }
+        if err := c.Rollback(context.Background(), *project); err != nil {
 			return err
 		}
 		fmt.Fprintf(out, "Previous release restored for %s\n", *project)

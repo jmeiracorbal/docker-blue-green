@@ -1,8 +1,10 @@
 # Project integration and deployment lifecycle
 
-[Main README](../README.md) · **English** · [Español](README.es.md) · [Secrets lifecycle](secrets.md) · [Shared Edge](../edge/README.md)
+[Main README](../README.md) · [Getting started](getting-started.md) · **English** · [Español](README.es.md) · [Secrets lifecycle](secrets.md) · [Shared Edge](../edge/README.md)
 
 This guide describes the **implemented** integration flow for a Docker Compose application, from its first `bluegreen init` through CI, OCI image publication, optional SSH deployment, Edge route switching and rollback. GitHub Actions validation does **not** itself deploy containers or prove production health.
+
+For a practical walkthrough from an existing API and PostgreSQL project to the first two releases, including interactive CLI examples and the user/server responsibilities, see [Getting started](getting-started.md).
 
 ## 1. Preconditions and ownership
 
@@ -188,7 +190,7 @@ On the host, the engine reconciles shared Edge idempotently; each application ow
 
 ## 7. Rollback and operational limits
 
-The previous application slot is retained so a controlled rollback can restore its route:
+After a successful deployment, the former active slot is retained for a controlled rollback until it is reused:
 
 ```bash
 bluegreen rollback --dir . --project myapi --env-file .env
@@ -199,6 +201,22 @@ Run this on the authorized deployment host, not in the PR validator. A rollback 
 **Immutable deployment contracts and slot isolation:** Validation now requires the application Compose project name `${PROJECT_NAME}-${DEPLOYMENT_SLOT}`, a digest-injected image variable for every versioned service, an enabled healthcheck, and no published host ports, fixed container names, host network mode, writable host bind mounts or externally shared named volumes in those services. The initializer does not invent framework-specific healthchecks: each project must declare its own probe. Release image digests must cover every application service. The engine retains an immutable, content-addressed copy of the complete `deploy/` directory for each active and rollback-ready release and uses that copy for subsequent Compose operations and health checks. Manual changes to Compose require a new release version; OpenBao-only reconciliation remains pinned to the active contract. These snapshots do **not** version host volumes, external side effects, or files outside `deploy/`. A host with legacy active state and no retained bundle must be explicitly migrated before deploying a replacement.
 
 Use `bluegreen config check` for the local contract and `bluegreen secrets plan` to list non-sensitive requirements. Real SSH credentials, OpenBao provisioning, server networking, TLS and production migration must be verified in their own trusted environment.
+
+### Transaction recovery
+
+The engine records a durable transaction in the existing `.bluegreen/state.json` before any inactive-slot mutation. The record includes the immutable target bundle, release manifest, lifecycle hash and secret snapshot identity. Both deployment and rollback record the switching phase before changing Caddy; the stable active/previous identities are committed only after Caddy acknowledges the reload. A matching route file alone does not prove that the running Caddy process applied it.
+
+With two slots, a third deployment (including a credential rotation) must reuse the previous slot. Its prior rollback record is invalidated **before** mutation. A failed preparation must not advertise that overwritten release as a rollback target. After a successful cutover, the former active slot becomes the new previous release. Deployment, rollback and migration all check the actual local immutable OCI image IDs, Compose project/service labels, running state and health.
+
+If the command was interrupted or its result is uncertain, run on the deployment host:
+
+```bash
+bluegreen recover --dir . --project myapi --env-file .env
+```
+
+Recovery deterministically restores the last committed traffic using the retained bundle and snapshot, confirms Caddy's live reload, and removes only the abandoned inactive application project of an interrupted deployment. It does not remove volumes, undo shared infrastructure or external side effects, rerun lifecycle hooks, fetch new secrets, or change another project's routes. An interrupted rollback retains both recorded releases. Only after recovery succeeds is the journal cleared and obsolete artifacts pruned. If there was no committed initial release, recovery withdraws the uncommitted routes. A failed recovery leaves the journal intact; if the retained release cannot safely receive traffic, required artifacts are missing or a route conflicts with another project, recovery fails closed. Repeating `recover` after a committed transaction does not reverse it; repeating `rollback` itself requests a new rollback.
+
+Deploy and rollback recover an incomplete transaction before beginning another operation. The same deployment lock also protects recovery, migration and automatic reconciliation. A stable pre-journal state remains readable; an interrupted state written by an older engine lacks the complete journal and is rejected. Before upgrading the engine, finish or explicitly resolve any outstanding old operation and verify the actual slots and routes. The two-slot model cannot guarantee a third simultaneously rollback-ready release, and Docker/Caddy/state are not a distributed ACID transaction.
 
 ### Migrate a legacy installation
 

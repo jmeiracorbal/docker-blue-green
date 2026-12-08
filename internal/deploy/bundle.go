@@ -11,6 +11,7 @@ import (
     "path/filepath"
     "regexp"
     "sort"
+    "strings"
 )
 
 var bundleIDPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -63,11 +64,13 @@ func prepareDeploymentBundle(root, sourceRoot, expected string) (string, string,
     base := filepath.Join(root, ".bluegreen", "bundles")
     if err := os.MkdirAll(base, 0700); err != nil { return "", "", err }
     if err := os.Chmod(base, 0700); err != nil { return "", "", err }
+    if err := syncDirectory(filepath.Dir(base)); err != nil { return "", "", err }
     temp, err := os.MkdirTemp(base, ".bundle-")
     if err != nil { return "", "", err }
     complete := false
     defer func() { if !complete { _ = removePreparedBundle(temp) } }()
     if err := copyBundleTree(source, filepath.Join(temp, "deploy")); err != nil { return "", "", err }
+    if err := syncDirectory(temp); err != nil { return "", "", err }
     id, err := BundleDigest(temp)
     if err != nil { return "", "", err }
     if expected != "" && id != expected {
@@ -174,13 +177,13 @@ func pruneDeploymentBundles(root string,s State)error{
     keep:=map[string]bool{s.ActiveBundle:true,s.PreviousBundle:true}
     var obsolete []string
     for _,entry:=range entries{
-        if !bundleIDPattern.MatchString(entry.Name()){continue}
+        if !bundleIDPattern.MatchString(entry.Name()) && !strings.HasPrefix(entry.Name(),".bundle-"){continue}
         if !entry.IsDir(){return fmt.Errorf("unsafe deployment bundle entry %s",entry.Name())}
         if !keep[entry.Name()]{obsolete=append(obsolete,entry.Name())}
     }
     sort.Strings(obsolete)
     for _,id:=range obsolete{
-        if err:=os.RemoveAll(filepath.Join(base,id));err!=nil{return err}
+        if err:=removePreparedBundle(filepath.Join(base,id));err!=nil{return err}
     }
     return syncDirectory(base)
 }

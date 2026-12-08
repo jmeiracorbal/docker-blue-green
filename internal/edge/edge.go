@@ -132,7 +132,18 @@ func writeAtomic(path string,data []byte,perm os.FileMode) error {
     if _,err=file.Write(data);err!=nil{file.Close();return err}
     if err=file.Sync();err!=nil{file.Close();return err}
     if err=file.Close();err!=nil{return err}
-    return os.Rename(file.Name(),path)
+    if err=os.Rename(file.Name(),path);err!=nil{return err}
+    return syncDirectory(filepath.Dir(path))
+}
+func syncDirectory(path string) error {
+    f,err:=os.Open(path)
+    if err!=nil{return err}
+    if err=f.Sync();err!=nil{f.Close();return err}
+    return f.Close()
+}
+func removeRoute(path string) error {
+    if err:=os.Remove(path);err!=nil&&!errors.Is(err,os.ErrNotExist){return err}
+    return syncDirectory(filepath.Dir(path))
 }
 func ensureManagedFile(path string,data []byte,perm os.FileMode) (bool,error) {
     existing,err:=os.Lstat(path)
@@ -187,6 +198,8 @@ func (m Manager) Ensure(ctx context.Context) error {
         changed=changed||modified
     }
     if err=os.MkdirAll(filepath.Join(m.Root,"apps"),0750);err!=nil{return err}
+    if err=syncDirectory(m.Root);err!=nil{return err}
+    if err=syncDirectory(filepath.Dir(m.Root));err!=nil{return err}
     if err=m.run(ctx,"up","-d","--wait");err!=nil{return fmt.Errorf("reconcile shared Edge: %w",err)}
     if changed && !newInstall {
         if err=m.reload(ctx);err!=nil{return err}
@@ -262,16 +275,18 @@ func (m Manager) Publish(ctx context.Context,project,slot string,routes []Route)
     if existed {
         if info,e:=os.Lstat(path);e!=nil{return e}else if !info.Mode().IsRegular(){return errors.New("unsafe Edge route file")}
     }
-    if existed&&bytes.Equal(old,next){return nil}
+    // The file may have been replaced before a process died or a reload
+    // failed. Disk equality is not evidence that Caddy applied the route.
+    if (existed&&bytes.Equal(old,next))||(!existed&&len(next)==0){return m.reload(ctx)}
     if len(next)==0 {
-        if existed {err=os.Remove(path)}
+        if existed {err=removeRoute(path)}
     }else {
         err=writeAtomic(path,next,0644)
     }
     if err!=nil{return err}
     if err=m.reload(ctx);err==nil{return nil}else{
         var restoreErr error
-        if existed {restoreErr=writeAtomic(path,old,0644)}else{restoreErr=os.Remove(path);if errors.Is(restoreErr,os.ErrNotExist){restoreErr=nil}}
+        if existed {restoreErr=writeAtomic(path,old,0644)}else{restoreErr=removeRoute(path)}
         if restoreErr!=nil{return fmt.Errorf("Edge route update failed: %w; restore: %v",err,restoreErr)}
         if e:=m.reload(ctx);e!=nil{return fmt.Errorf("Edge route update failed: %w; previous configuration reload failed: %v",err,e)}
         return err

@@ -107,3 +107,22 @@ func TestConcurrentProjectPublicationIsSerialized(t *testing.T){
         }
     }
 }
+
+
+func TestMatchingRouteFileStillRequiresReloadAcknowledgement(t *testing.T) {
+    m:=testManager(t)
+    ctx:=context.Background()
+    if err:=m.Ensure(ctx);err!=nil{t.Fatal(err)}
+    routes:=[]Route{{Host:"app.example.com",Service:"api",Port:80}}
+    if err:=m.Publish(ctx,"demo","blue",routes);err!=nil{t.Fatal(err)}
+    f:=m.Runner.(*fakeRunner)
+    f.fail="caddy reload"
+    if err:=m.Publish(ctx,"demo","blue",routes);err==nil{t.Fatal("matching file bypassed failed reload")}
+    f.fail=""
+    before:=len(f.calls)
+    if err:=m.Publish(ctx,"demo","blue",routes);err!=nil{t.Fatal(err)}
+    if !strings.Contains(strings.Join(f.calls[before:],"\n"),"caddy reload"){t.Fatal("retry did not acknowledge live config")}
+    if err:=m.Publish(ctx,"demo","",nil);err!=nil{t.Fatal(err)}
+    f.fail="caddy reload"
+    if err:=m.Publish(ctx,"demo","",nil);err==nil{t.Fatal("absent file bypassed failed reload")}
+}

@@ -181,8 +181,8 @@ x-bluegreen:
 		Active: archiveForMigration(t, activeRoot, historical.ActiveVersion),
 		Previous: archiveForMigration(t, previousRoot, historical.PreviousVersion),
 	}
-	historical.ActiveHash = legacyReleaseHash(Release{Project:name, Version:historical.ActiveVersion, Images:historical.ActiveImages, Routes:historical.ActiveRoutes}, historical.ActiveSecretRevision)
-	historical.PreviousHash = legacyReleaseHash(Release{Project:name, Version:historical.PreviousVersion, Images:historical.PreviousImages, Routes:historical.PreviousRoutes}, historical.PreviousSecretRevision)
+	historical.ActiveHash = releaseHashForRevision(Release{Project:name, Version:historical.ActiveVersion, Images:historical.ActiveImages, Routes:historical.ActiveRoutes}, historical.ActiveSecretRevision)
+	historical.PreviousHash = releaseHashForRevision(Release{Project:name, Version:historical.PreviousVersion, Images:historical.PreviousImages, Routes:historical.PreviousRoutes}, historical.PreviousSecretRevision)
 	historical.ActiveBundle, historical.PreviousBundle = "", ""
 	if err := saveState(stateDir, historical); err != nil { t.Fatal(err) }
 	if err := removePreparedBundle(filepath.Join(stateDir, "bundles")); err != nil { t.Fatal(err) }
@@ -214,4 +214,55 @@ x-bluegreen:
 	}
 	probe()
 	checkSlotSecret("green", "password-v2")
+
+	// Simulate a process interrupted after a real rollback reload but before
+	// state confirmation. Also model a restored file whose content already
+	// matches the committed route while the running Caddy config is stale.
+	committed, err := readState(stateDir)
+	if err != nil { t.Fatal(err) }
+	originalRoute, err := os.ReadFile(routeFile(root, name))
+	if err != nil { t.Fatal(err) }
+	interrupted := committed
+	interrupted.Phase = phaseSwitching
+	interrupted.Pending = &transition{Operation:operationRollback, Target:committed.previous(name)}
+	if err := saveState(stateDir, interrupted); err != nil { t.Fatal(err) }
+	target := interrupted.Pending.Target
+	if err := c.defaults().setRoutes(ctx, root, target.Release, target.Slot, target.Release.Routes); err != nil { t.Fatal(err) }
+	assertLiveRoute := func(slot string) {
+		t.Helper()
+		edgeRoot := filepath.Join(filepath.Dir(root), "edge")
+		out, err := exec.CommandContext(ctx, "docker", "compose", "--env-file", filepath.Join(edgeRoot, ".env"), "-f", filepath.Join(edgeRoot, "compose.yml"),
+			"exec", "-T", "caddy", "wget", "-q", "-O", "-", "http://127.0.0.1:2019/config/").CombinedOutput()
+		if err != nil || !strings.Contains(string(out), name+"-"+slot+"-app:80") {
+			t.Fatalf("live Caddy configuration does not target %s: %v",slot,err)
+		}
+	}
+	assertLiveRoute(committed.PreviousSlot)
+	if err := os.WriteFile(routeFile(root,name),originalRoute,0644); err != nil { t.Fatal(err) }
+	assertLiveRoute(committed.PreviousSlot)
+	if err := c.Recover(ctx,name); err != nil { t.Fatalf("recover live interrupted rollback: %v",err) }
+	assertLiveRoute(committed.ActiveSlot)
+	stable,err:=readState(stateDir)
+	if err!=nil || stable.Pending!=nil || stable.ActiveHash!=committed.ActiveHash || stable.PreviousHash!=committed.PreviousHash {
+		t.Fatalf("recovery changed retained history: %+v %v",stable,err)
+	}
+	probe()
+
+	// Reuse the inactive slot for a new immutable release and fail its
+	// final hook after real Compose startup. The old rollback must no
+	// longer be advertised; explicit recovery removes only that slot.
+	badConfig:=strings.Replace(configYAML,"entrypoint: nginx\n      args: [-t]","entrypoint: /bin/false\n      args: []",1)
+	if badConfig==configYAML { t.Fatal("missing lifecycle hook fixture") }
+	if err:=os.WriteFile(filepath.Join(root,"deploy","bluegreen.yml"),[]byte(badConfig),0644);err!=nil{t.Fatal(err)}
+	release.Version="v3"
+	if err:=c.Deploy(ctx,release);err==nil || !strings.Contains(err.Error(),"before_switch") { t.Fatalf("expected failed final lifecycle hook: %v",err) }
+	failed,err:=readState(stateDir)
+	if err!=nil || failed.Pending==nil || failed.PreviousVersion!="" || failed.ActiveHash!=committed.ActiveHash {t.Fatalf("invalid failed preparation state: %+v %v",failed,err)}
+	if err:=c.Recover(ctx,name);err!=nil {t.Fatalf("recover real abandoned slot: %v",err)}
+	assertLiveRoute(committed.ActiveSlot)
+	probe()
+	checkSlotSecret(committed.ActiveSlot,"password-v2")
+	remaining,err:=exec.CommandContext(ctx,"docker","ps","-aq","--filter","label=com.docker.compose.project="+name+"-"+committed.PreviousSlot).Output()
+	if err!=nil || strings.TrimSpace(string(remaining))!="" {t.Fatalf("abandoned application containers remain: %s %v",remaining,err)}
+	if err:=c.Rollback(ctx,name);err==nil || !strings.Contains(err.Error(),"no previous release"){t.Fatalf("unsafe rollback after failed replacement: %v",err)}
 }

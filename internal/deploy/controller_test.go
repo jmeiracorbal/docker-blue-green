@@ -15,6 +15,7 @@ type fakeRunner struct {
 	calls     []string
 	failOn    string
 	unhealthy bool
+	badIdentity bool
 }
 
 func (f *fakeRunner) Run(_ context.Context, _ string, _ []string, bin string, args ...string) error {
@@ -25,20 +26,33 @@ func (f *fakeRunner) Run(_ context.Context, _ string, _ []string, bin string, ar
 	}
 	return nil
 }
-func (f *fakeRunner) Output(_ context.Context, _ string, _ []string, bin string, args ...string) (string, error) {
+func (f *fakeRunner) Output(_ context.Context, _ string, env []string, bin string, args ...string) (string, error) {
 	c := bin + " " + strings.Join(args, " ")
 	f.calls = append(f.calls, c)
 	if f.failOn != "" && strings.Contains(c, f.failOn) {
 		return "", errors.New("simulated command failure")
 	}
+	values := make(map[string]string)
+	for _, entry := range env {
+		key, value, ok := strings.Cut(entry, "=")
+		if ok { values[key] = value }
+	}
 	if strings.Contains(c, "ps -q ") {
-		return "fake-container", nil
+		return "fake-container-"+args[len(args)-1], nil
+	}
+	if len(args) >= 2 && args[0] == "image" && args[1] == "inspect" {
+		_, id, ok := strings.Cut(args[len(args)-1], "@")
+		if !ok { return "", errors.New("image not digest pinned") }
+		return id,nil
 	}
 	if strings.Contains(c, "inspect --format") {
-		if f.unhealthy {
-			return "unhealthy", nil
-		}
-		return "healthy", nil
+		service := strings.TrimPrefix(args[len(args)-1], "fake-container-")
+		_, id, ok := strings.Cut(values[strings.ToUpper(strings.ReplaceAll(service, "-", "_"))+"_IMAGE"], "@")
+		if !ok { return "", errors.New("missing image environment") }
+		if f.badIdentity { id = "sha256:"+strings.Repeat("f",64) }
+		health := "healthy"
+		if f.unhealthy { health = "unhealthy" }
+		return strings.Join([]string{id,values["PROJECT_NAME"]+"-"+values["DEPLOYMENT_SLOT"],service,"true",health},"\t"),nil
 	}
 	return "", nil
 }

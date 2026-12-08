@@ -1,0 +1,93 @@
+package deploy
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/jmeiracorbal/docker-blue-green/internal/config"
+)
+
+func validateRetainedSecrets(root string, cfg config.Document, release Release, slot, revision, overlay string) error {
+	manifest, enabled := cfg.Secrets()
+	if !enabled {
+		if revision != "" || overlay != "" {
+			return errors.New("retained contract omits persisted secret references")
+		}
+		return nil
+	}
+	if revision == "" {
+		return errors.New("retained contract requires a retained secret revision")
+	}
+	dir := filepath.Join(root, ".bluegreen", "secrets", slot, revision)
+	want := filepath.Join(dir, "compose.json")
+	if overlay != want {
+		return errors.New("persisted secret overlay is not the expected retained snapshot")
+	}
+	checkRegular := func(path string) error {
+		info, err := os.Lstat(path)
+		if err != nil {
+			return errors.New("required retained secret snapshot file is unavailable")
+		}
+		if !info.Mode().IsRegular() {
+			return errors.New("retained secret snapshot is not a regular file")
+		}
+		return nil
+	}
+	if err := checkRegular(want); err != nil {
+		return err
+	}
+	for _, ref := range manifest.Secrets {
+		if _, ok := release.Images[ref.Service]; !ok {
+			return errors.New("retained secret reference targets an unknown service")
+		}
+		if err := checkRegular(filepath.Join(dir, ref.Service, ref.Name)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Only read-only Compose ps and Docker inspect calls are permitted here.
+// Every transition and migration verifies the expected slot, service identity,
+// local immutable OCI image ID, running state and health.
+func (c Controller) verifyReleaseContainers(ctx context.Context, root, compose string, release Release, slot, overlay string) error {
+	c.SecretOverlay = overlay
+	services := make([]string, 0, len(release.Images))
+	for service := range release.Images {
+		services = append(services, service)
+	}
+	sort.Strings(services)
+	const inspection = "{{.Image}}\t{{index .Config.Labels \"com.docker.compose.project\"}}\t{{index .Config.Labels \"com.docker.compose.service\"}}\t{{.State.Running}}\t{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}"
+	for _, service := range services {
+		ids, err := c.output(ctx, root, compose, release, slot, "ps", "-q", service)
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(ids) == "" {
+			return fmt.Errorf("service %s is not running", service)
+		}
+		imageID, err := c.Runner.Output(ctx, root, c.environment(release, slot), "docker", "image", "inspect", "--format", "{{.Id}}", release.Images[service])
+		if err != nil {
+			return err
+		}
+		if !strings.HasPrefix(imageID, "sha256:") || !bundleIDPattern.MatchString(strings.TrimPrefix(imageID, "sha256:")) {
+			return errors.New("OCI digest did not resolve to a local immutable image ID")
+		}
+		want := strings.Join([]string{imageID, release.Project + "-" + slot, service, "true", "healthy"}, "\t")
+		for _, id := range strings.Fields(ids) {
+			actual, err := c.Runner.Output(ctx, root, c.environment(release, slot), "docker", "inspect", "--format", inspection, id)
+			if err != nil {
+				return err
+			}
+			if strings.TrimSpace(actual) != want {
+				return fmt.Errorf("service %s has a different image or slot identity, or is not healthy", service)
+			}
+		}
+	}
+	return nil
+}

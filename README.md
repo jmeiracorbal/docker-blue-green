@@ -2,11 +2,13 @@
 
 [![Test CLI](https://github.com/jmeiracorbal/docker-blue-green/actions/workflows/test-cli.yml/badge.svg?branch=main)](https://github.com/jmeiracorbal/docker-blue-green/actions/workflows/test-cli.yml) [![Deployment engine](https://github.com/jmeiracorbal/docker-blue-green/actions/workflows/test-engine.yml/badge.svg?branch=main)](https://github.com/jmeiracorbal/docker-blue-green/actions/workflows/test-engine.yml) [![Compose validation](https://github.com/jmeiracorbal/docker-blue-green/actions/workflows/validate.yml/badge.svg?branch=main)](https://github.com/jmeiracorbal/docker-blue-green/actions/workflows/validate.yml) [![OpenBao integration](https://github.com/jmeiracorbal/docker-blue-green/actions/workflows/test-openbao.yml/badge.svg?branch=main)](https://github.com/jmeiracorbal/docker-blue-green/actions/workflows/test-openbao.yml)
 
-**Documentation:** [Deployment lifecycle (English)](docs/README.md) · [Deployment lifecycle (Spanish)](docs/README.es.md) · [Secrets lifecycle (English)](docs/secrets.md) · [Secrets lifecycle (Spanish)](docs/secrets.es.md) · [Shared Edge](edge/README.md)
+**Documentation:** [Getting started](docs/getting-started.md) · [Deployment lifecycle (English)](docs/README.md) · [Deployment lifecycle (Spanish)](docs/README.es.md) · [Secrets lifecycle (English)](docs/secrets.md) · [Secrets lifecycle (Spanish)](docs/secrets.es.md) · [Shared Edge](edge/README.md)
 
 A reusable, framework-independent foundation for Blue-Green deployments using Docker Compose and Caddy.
 
 ## Documentation
+
+Start with the [Getting started guide](docs/getting-started.md), which walks through an existing API and PostgreSQL project, interactive setup, server and GitHub prerequisites, the first two releases, rollback and transaction recovery. It identifies exactly which steps the user performs and which the engine automates.
 
 The complete path from an existing Compose project to a guarded pull request, OCI release, optional SSH deployment, shared Edge routing and rollback is documented in [English](docs/README.md) and [Spanish](docs/README.es.md). Both guides distinguish checks that run in GitHub Actions from production-host operations. The optional OpenBao and GitHub repository secrets lifecycle is documented separately in [English](docs/secrets.md) and [Spanish](docs/secrets.es.md).
 
@@ -169,6 +171,7 @@ The CLI can deploy a release manifest on a Docker host:
 ```bash
 bluegreen deploy --dir . --release release.json --env-file .env
 bluegreen rollback --dir . --project myapp --env-file .env
+bluegreen recover --dir . --project myapp --env-file .env
 ```
 
 The reusable remote workflow transfers the deployment bundle, a pinned Linux CLI binary and the image-digest manifest. It reads the optional SSH target and verified public host key from `deploy/bluegreen.yml`. If no deployment target is configured, the deployment job is skipped after publishing.
@@ -187,7 +190,7 @@ The deployment server retains its own non-secret Compose `.env` file in the depl
 
 The deployment derives the registry hostname and exact image references from the release manifest; it does not need a second set of registry destination variables. No cloud-provider-specific identifiers are required.
 
-The remote workflow runs over verified SSH. Shared Edge and project infrastructure remain up while the inactive application slot is prepared, then the shared Caddy is reloaded only after the new containers pass their healthchecks. The previous slot is preserved for rollback. A full server-level end-to-end test must be performed before using the workflow for production traffic.
+The remote workflow runs over verified SSH. Shared Edge and project infrastructure remain up while the inactive application slot is prepared, then the shared Caddy is reloaded only after the new containers pass their healthchecks. After a successful cutover the former active slot is preserved for rollback until it is reused. A durable transaction invalidates the old rollback record before inactive-slot mutation; interrupted operations restore the last committed traffic and prune abandoned application artifacts. Use `bluegreen recover` after an uncertain command result. See the [transaction recovery guide](docs/README.md#transaction-recovery). A full server-level end-to-end test must be performed before using the workflow for production traffic.
 
 ## Declarative deployment lifecycle
 
@@ -218,8 +221,7 @@ to Docker Compose, without invoking a shell on the deployment host.
 
 Execution order:
 
-1. Reconcile the server-wide Edge and project infrastructure, recover any interrupted deployment and
-   prepare the inactive slot and OpenBao secret snapshot.
+1. Recover any interrupted transaction, validate the immutable contract, prepare the OpenBao snapshot, and durably register the new operation before inactive-slot mutation. Reconcile shared Edge and infrastructure.
 2. Pull the immutable application images. For new application releases,
    run `before_start` steps sequentially, each in an ephemeral container
    belonging to the inactive slot's Compose project.
@@ -227,7 +229,7 @@ Execution order:
    to succeed.
 4. Run `before_switch` steps sequentially. Switch Caddy only when **all**
    operations and healthchecks have succeeded.
-5. Preserve the previous slot for an explicit application rollback.
+5. Confirm the new stable state and preserve the former active slot for explicit rollback until its reuse.
 
 Each step requires a Compose service, executable and a timeout between 1 and
 3600 seconds; `args` is an optional list of literal arguments. The engine
@@ -235,7 +237,7 @@ uses `docker compose run --rm --no-deps -T --pull never --entrypoint`.
 It rejects unknown YAML fields, invalid services and malformed operations.
 
 A nonzero exit code or timeout aborts the deployment without changing the
-active Caddy route. On retry, the engine reconciles the interrupted state.
+active Caddy route. On retry, the engine recovers the last committed state before proceeding. The overwritten previous slot is no longer available for rollback.
 Operations can run **more than once after a failure or interruption**;
 database migrations must be idempotent and backward compatible with the
 previous application version. No automatic database rollback is attempted.

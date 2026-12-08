@@ -8,37 +8,6 @@ import (
 	"testing"
 )
 
-type migrationRunner struct {
-	fakeRunner
-	badIdentity bool
-}
-
-func (r *migrationRunner) Output(ctx context.Context, dir string, env []string, bin string, args ...string) (string, error) {
-	if len(args) >= 2 && args[0] == "image" && args[1] == "inspect" {
-		r.calls = append(r.calls, bin+" "+strings.Join(args, " "))
-		return "sha256:" + strings.Repeat("a", 64), nil
-	}
-	if len(args) >= 3 && args[0] == "inspect" && strings.Contains(args[2], ".Image") {
-		r.calls = append(r.calls, bin+" "+strings.Join(args, " "))
-		slot := ""
-		for _, v := range env {
-			if strings.HasPrefix(v, "DEPLOYMENT_SLOT=") {
-				slot = strings.TrimPrefix(v, "DEPLOYMENT_SLOT=")
-			}
-		}
-		image := "sha256:" + strings.Repeat("a", 64)
-		if r.badIdentity {
-			image = "sha256:" + strings.Repeat("b", 64)
-		}
-		health := "healthy"
-		if r.unhealthy {
-			health = "unhealthy"
-		}
-		return strings.Join([]string{image, "demo-" + slot, "api", "true", health}, "\t"), nil
-	}
-	return r.fakeRunner.Output(ctx, dir, env, bin, args...)
-}
-
 func archiveForMigration(t *testing.T, root, version string) HistoricalBundle {
 	t.Helper()
 	archive := t.TempDir()
@@ -52,7 +21,7 @@ func archiveForMigration(t *testing.T, root, version string) HistoricalBundle {
 	return HistoricalBundle{Root: archive, Version: version, SHA256: id}
 }
 
-func legacyFixture(t *testing.T, withPrevious bool) (Controller, *migrationRunner, Migration, State) {
+func legacyFixture(t *testing.T, withPrevious bool) (Controller, *fakeRunner, Migration, State) {
 	t.Helper()
 	root := testRoot(t)
 	previous := release("v1")
@@ -89,7 +58,7 @@ func legacyFixture(t *testing.T, withPrevious bool) (Controller, *migrationRunne
 	if err := os.WriteFile(compose, []byte("unrelated incoming revision\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	runner := &migrationRunner{}
+	runner := &fakeRunner{}
 	return Controller{Root: root, Runner: runner}, runner, m, state
 }
 
@@ -160,20 +129,20 @@ func TestMigrateLegacyInitialRelease(t *testing.T) {
 func TestMigrationRejectsUnverifiedHistory(t *testing.T) {
 	cases := []struct {
 		name string
-		change func(*testing.T, Controller, *migrationRunner, *Migration, *State)
+		change func(*testing.T, Controller, *fakeRunner, *Migration, *State)
 	}{
-		{"missing previous", func(_ *testing.T, _ Controller, _ *migrationRunner, m *Migration, _ *State) { m.Previous = HistoricalBundle{} }},
-		{"version mismatch", func(_ *testing.T, _ Controller, _ *migrationRunner, m *Migration, _ *State) { m.Active.Version = "v999" }},
-		{"digest mismatch", func(_ *testing.T, _ Controller, _ *migrationRunner, m *Migration, _ *State) { m.Active.SHA256 = strings.Repeat("f", 64) }},
-		{"mutable source", func(_ *testing.T, c Controller, _ *migrationRunner, m *Migration, _ *State) { m.Active.Root = c.Root }},
-		{"invalid state hash", func(_ *testing.T, _ Controller, _ *migrationRunner, _ *Migration, s *State) { s.ActiveHash = strings.Repeat("f", 64) }},
-		{"pending deployment", func(_ *testing.T, _ Controller, _ *migrationRunner, _ *Migration, s *State) { s.Phase = "switching" }},
-		{"different container image", func(_ *testing.T, _ Controller, r *migrationRunner, _ *Migration, _ *State) { r.badIdentity = true }},
-		{"unhealthy container", func(_ *testing.T, _ Controller, r *migrationRunner, _ *Migration, _ *State) { r.unhealthy = true }},
-		{"modified archive", func(t *testing.T, _ Controller, _ *migrationRunner, m *Migration, _ *State) {
+		{"missing previous", func(_ *testing.T, _ Controller, _ *fakeRunner, m *Migration, _ *State) { m.Previous = HistoricalBundle{} }},
+		{"version mismatch", func(_ *testing.T, _ Controller, _ *fakeRunner, m *Migration, _ *State) { m.Active.Version = "v999" }},
+		{"digest mismatch", func(_ *testing.T, _ Controller, _ *fakeRunner, m *Migration, _ *State) { m.Active.SHA256 = strings.Repeat("f", 64) }},
+		{"mutable source", func(_ *testing.T, c Controller, _ *fakeRunner, m *Migration, _ *State) { m.Active.Root = c.Root }},
+		{"invalid state hash", func(_ *testing.T, _ Controller, _ *fakeRunner, _ *Migration, s *State) { s.ActiveHash = strings.Repeat("f", 64) }},
+		{"pending deployment", func(_ *testing.T, _ Controller, _ *fakeRunner, _ *Migration, s *State) { s.Phase = "switching" }},
+		{"different container image", func(_ *testing.T, _ Controller, r *fakeRunner, _ *Migration, _ *State) { r.badIdentity = true }},
+		{"unhealthy container", func(_ *testing.T, _ Controller, r *fakeRunner, _ *Migration, _ *State) { r.unhealthy = true }},
+		{"modified archive", func(t *testing.T, _ Controller, _ *fakeRunner, m *Migration, _ *State) {
 			if err := os.WriteFile(filepath.Join(m.Active.Root, "deploy", "compose.yml"), []byte("tampered"), 0644); err != nil { t.Fatal(err) }
 		}},
-		{"symbolic link", func(t *testing.T, _ Controller, _ *migrationRunner, m *Migration, _ *State) {
+		{"symbolic link", func(t *testing.T, _ Controller, _ *fakeRunner, m *Migration, _ *State) {
 			if err := os.Symlink("/etc/passwd", filepath.Join(m.Active.Root, "deploy", "symlink")); err != nil { t.Fatal(err) }
 		}},
 	}
