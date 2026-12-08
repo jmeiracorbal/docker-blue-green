@@ -22,6 +22,7 @@ type File struct {
 	Data []byte
 }
 type Options struct {
+	EngineRef string
 	Root, SourcePath                    string
 	ComposeJSON                         []byte
 	AppServices, InfrastructureServices []string
@@ -78,7 +79,7 @@ func Generate(o Options) ([]File, error) {
 	}
     initial,err:=config.InitialWithCI(o.CI)
     if err!=nil{return nil,err}
-    workflowFiles,err:=generatedWorkflows(o.CI)
+    workflowFiles,err:=generatedWorkflows(o.CI, o.EngineRef)
     if err!=nil{return nil,err}
 	if len(o.ComposeJSON) == 0 {
 		if len(o.AppServices) > 0 || len(o.InfrastructureServices) > 0 {

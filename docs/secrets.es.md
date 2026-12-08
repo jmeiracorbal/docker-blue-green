@@ -250,3 +250,5 @@ El rollback no deshace migraciones de base de datos, efectos externos ni revoca 
 | Despliegue real | Montajes, hooks y healthchecks antes de conmutar | Reversibilidad de migraciones o efectos externos |
 
 Referencias: [ciclo de despliegue](README.es.md), [README principal](../README.md), [proxy OpenBao](../internal/openbao/provision.go), [entrega de secretos](../internal/deploy/secrets.go) y [pruebas de integración OpenBao](../.github/workflows/test-openbao.yml).
+
+El reconciliador utiliza `/usr/local/bin/bluegreen`, instalado por el instalador del servidor. Antes de activar los nuevos workflows en una instalación existente, migra expresamente la unidad systemd que invoque un binario por proyecto: detén su temporizador, comprueba que no hay reconciliaciones ni despliegues en curso, instala el motor correspondiente, actualiza el ejecutable y la condición de ruta de la unidad, recarga systemd y reactiva el temporizador. La configuración del proxy no sobrescribe unidades divergentes de forma implícita.

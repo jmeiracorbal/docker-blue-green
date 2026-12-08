@@ -15,7 +15,7 @@ import (
 
 // Configure is the same interactive entry point for every Compose project.
 // It edits project identity and routes in deploy/bluegreen.yml only.
-func Configure(args []string, input io.Reader, output io.Writer) error {
+func Configure(args []string, input io.Reader, output io.Writer, revision string) error {
     flags:=flag.NewFlagSet("configure",flag.ContinueOnError)
     flags.SetOutput(io.Discard)
     dir:=flags.String("dir",".","project directory")
@@ -134,11 +134,11 @@ func Configure(args []string, input io.Reader, output io.Writer) error {
     if err:=cfg.ValidateApplicationServices(*dir);err!=nil{return err}
     if err:=cfg.ValidateInfrastructureServices(*dir);err!=nil{return err}
     // Validate both managed workflows before changing the project contract.
-    workflowUpdates,err:=scaffold.PrepareWorkflowRunnerUpdate(*dir,cfg.CI)
+    workflowUpdates,err:=scaffold.PrepareWorkflowUpdate(*dir,cfg.CI,revision)
     if err!=nil{return err}
     if err:=config.SaveIngress(*dir,cfg.Routes);err!=nil{return err}
     if err:=config.Save(*dir,cfg);err!=nil{return err}
-    if err:=scaffold.ApplyWorkflowRunnerUpdate(*dir,workflowUpdates);err!=nil{return err}
+    if err:=scaffold.ApplyWorkflowUpdate(*dir,workflowUpdates);err!=nil{return err}
     _,err=fmt.Fprintf(output,"Configured %s in %s\n",cfg.Project,config.Path(*dir))
     return err
 }

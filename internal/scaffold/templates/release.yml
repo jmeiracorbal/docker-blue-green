@@ -1,0 +1,36 @@
+name: Publish OCI images
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  validate:
+    uses: ./.github/workflows/blue-green.yml
+    secrets: inherit
+
+  publish:
+    needs: validate
+    uses: jmeiracorbal/docker-blue-green/.github/workflows/publish-images.yml@__ENGINE_REVISION__
+    with:
+      version: ${{ github.event.release.tag_name }}
+      source_ref: ${{ github.event.release.tag_name }}
+      engine_ref: __ENGINE_REVISION__
+    secrets:
+      OCI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  deploy:
+    needs: publish
+    uses: jmeiracorbal/docker-blue-green/.github/workflows/deploy-remote.yml@__ENGINE_REVISION__
+    with:
+      version: ${{ github.event.release.tag_name }}
+      source_ref: ${{ github.event.release.tag_name }}
+      engine_ref: __ENGINE_REVISION__
+    secrets:
+      SERVER_SSH_PRIVATE_KEY: ${{ secrets.SERVER_SSH_PRIVATE_KEY }}
+      OCI_REGISTRY_PULL_USERNAME: ${{ secrets.OCI_REGISTRY_PULL_USERNAME }}
+      OCI_REGISTRY_PULL_TOKEN: ${{ secrets.OCI_REGISTRY_PULL_TOKEN }}

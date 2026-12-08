@@ -10,6 +10,8 @@ For a practical walkthrough from an existing API and PostgreSQL project to the f
 
 The developer needs Go 1.23 or newer, Docker Engine with Compose v2, an existing application repository and a Docker Compose definition. The repository owns its application, long-lived infrastructure and declarative ingress. `docker-blue-green` owns the generated deployment contract and workflows; on the destination Docker host it manages a **single shared Edge/Caddy** installation for all projects.
 
+The deployment server must be Linux AMD64 or ARM64 with local Docker Engine, Docker Compose v2 and systemd. The installer currently implements Debian 12/13 and Ubuntu 22.04/24.04; Ubuntu 24.04 is covered by the native acceptance matrix. macOS is a development CLI target, not a deployment host. See the [platform compatibility matrix](../README.md#supported-platforms) for validation status and planned distributions. The [one-line installer](../README.md#linux-server-installer) selects the latest stable release by default, the latest published prerelease with `--canary`, or an exact tag with `--version TAG`.
+
 Docker host configuration, TLS state and any OpenBao installation are not created by a pull-request validation. If a different Caddy instance already owns ports 80/443, it requires a controlled handover; the engine does not silently adopt it.
 
 ## 2. Initialize an existing application
@@ -31,10 +33,11 @@ volumes:
   postgres_data:
 ```
 
-Install the pinned engine, then initialize the repository:
+Choose a published engine release that contains the installer and its binary assets. Replace `...` with the full source commit of that release (the same commit reported by `bluegreen version` on the deployment host). With Go installed and its binary directory on your PATH, install the revision-stamped CLI:
 
 ```bash
-go install github.com/jmeiracorbal/docker-blue-green/cmd/bluegreen@3815eb98b814c1093bc12ad0f53b6e9b8ce80d35
+ENGINE_REF=... # Full commit shown by bluegreen version on the server
+go install -ldflags "-X github.com/jmeiracorbal/docker-blue-green/internal/buildinfo.revision=$ENGINE_REF" "github.com/jmeiracorbal/docker-blue-green/cmd/bluegreen@$ENGINE_REF"
 bluegreen init
 ```
 
@@ -137,7 +140,7 @@ ci:
 
 For automation, `bluegreen configure --ci-runner-labels self-hosted,linux,x64,build` persists the same setting. `bluegreen config check` rejects empty, malformed and duplicate labels; `bluegreen config export` exposes the non-secret CI selection. When `ci` is absent, the currently generated workflows retain their existing runner behavior.
 
-The reusable workflows accept `runner_labels_json` as a JSON array. `bluegreen init --ci-runner-labels ...` generates both the project contract and runner-aware workflows; `bluegreen configure --ci-runner-labels ...` reconciles existing managed `release.yml` and `blue-green.yml` automatically. It selects all five jobs, including local repository-secret and status-gate jobs, and moves their engine pins to an immutable CI-capable revision when needed. Custom jobs and unrelated fields are preserved; an unrelated or modified managed workflow fails explicitly rather than being overwritten. The existing hosted-runner behavior remains unchanged when `ci` is absent. The update is idempotent.
+The reusable workflows accept `runner_labels_json` as a JSON array. `bluegreen init --ci-runner-labels ...` generates both the project contract and runner-aware workflows; `bluegreen configure --ci-runner-labels ...` reconciles existing managed `release.yml` and `blue-green.yml` automatically. It selects all five jobs, including local repository-secret and status-gate jobs, and reconciles all engine pins to the revision embedded in the installed executable, even when custom runners are absent. Custom jobs and unrelated fields are preserved; an unrelated or modified managed workflow fails explicitly rather than being overwritten. The existing hosted-runner behavior remains unchanged when `ci` is absent. The update is idempotent.
 
 Only trusted application code should execute on persistent self-hosted runners; the runner must provide Go, Docker Compose, Git, SSH and OCI build tooling.
 
@@ -182,7 +185,7 @@ flowchart TD
     N --> O[New slot serves traffic]
 ```
 
-The release workflow builds services that have Compose `build` definitions, publishes their tagged OCI images and captures digest-pinned references. When SSH deployment is enabled, the reusable deploy workflow transfers the bundle and CLI, derives deployment settings from the public contract and executes the engine on the host.
+The release workflow builds services that have Compose `build` definitions, publishes their tagged OCI images and captures digest-pinned references. When SSH deployment is enabled, the reusable deploy workflow transfers the bundle and digest manifest, derives deployment settings from the public contract, and executes `/usr/local/bin/bluegreen` on the host only when its revision matches the workflow.
 
 On the host, the engine reconciles shared Edge idempotently; each application owns just its `apps/<project>.caddy` fragment. Traffic switches only after the inactive slot and declared lifecycle checks succeed. Failed route publication attempts restore the previous Caddy configuration. Persistent infrastructure is not recreated per slot.
 

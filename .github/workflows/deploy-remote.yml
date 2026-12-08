@@ -107,10 +107,8 @@ jobs:
           [[ "$DEPLOY_PROJECT" =~ ^[a-z][a-z0-9_-]{0,62}$ ]] || exit 1
           [[ "$DEPLOY_VERSION" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || exit 1
           [[ "$ENGINE_REF" =~ ^[0-9a-f]{40}$ ]] || exit 1
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
-            go install "github.com/jmeiracorbal/docker-blue-green/cmd/bluegreen@$ENGINE_REF"
-          cp "$(go env GOPATH)/bin/bluegreen" .bluegreen-dist/bluegreen
-          .bluegreen-dist/bluegreen config export --dir . > .bluegreen-dist/project.json
+          go install "github.com/jmeiracorbal/docker-blue-green/cmd/bluegreen@$ENGINE_REF"
+          "$(go env GOPATH)/bin/bluegreen" config export --dir . > .bluegreen-dist/project.json
           jq -e --arg project "$DEPLOY_PROJECT" '
             .project == $project and .deployment.enabled == true and
             (.routes | type == "array" and length > 0)
@@ -153,6 +151,7 @@ jobs:
           SSH_USER: ${{ needs.plan.outputs.user }}
           SSH_PORT: ${{ needs.plan.outputs.port }}
           DEPLOY_PROJECT: ${{ needs.plan.outputs.project }}
+          ENGINE_REF: ${{ inputs.engine_ref }}
           OCI_REGISTRY_PULL_USERNAME: ${{ secrets.OCI_REGISTRY_PULL_USERNAME }}
           OCI_REGISTRY_PULL_TOKEN: ${{ secrets.OCI_REGISTRY_PULL_TOKEN }}
         shell: bash
@@ -167,11 +166,15 @@ jobs:
             if length == 1 then .[0] else error("Release must contain images from one OCI registry") end
           ' .bluegreen-dist/release.json)
           [[ "$registry_host" =~ ^[a-z0-9][a-z0-9.:-]*$ && ( "$registry_host" == *.* || "$registry_host" == *:* || "$registry_host" == "localhost" ) ]] || { echo "Invalid OCI registry host in release manifest" >&2; exit 1; }
+          [[ "$ENGINE_REF" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          ssh -i "$RUNNER_TEMP/bluegreen-ssh/key" -o UserKnownHostsFile="$RUNNER_TEMP/bluegreen-ssh/known_hosts" -o StrictHostKeyChecking=yes -p "$SSH_PORT" \
+            "$SSH_USER@$SSH_HOST" "/usr/local/bin/bluegreen version --require-revision '$ENGINE_REF'"
           remote_dir=".local/share/docker-blue-green/$DEPLOY_PROJECT"
+          touch "$RUNNER_TEMP/bluegreen-ssh/transfer-started"
           ssh -i "$RUNNER_TEMP/bluegreen-ssh/key" -o UserKnownHostsFile="$RUNNER_TEMP/bluegreen-ssh/known_hosts" -o StrictHostKeyChecking=yes -p "$SSH_PORT" \
             "$SSH_USER@$SSH_HOST" "install -d -m 700 '$remote_dir/.incoming'"
           scp -i "$RUNNER_TEMP/bluegreen-ssh/key" -o UserKnownHostsFile="$RUNNER_TEMP/bluegreen-ssh/known_hosts" -o StrictHostKeyChecking=yes -P "$SSH_PORT" \
-            .bluegreen-dist/deploy.tgz .bluegreen-dist/bluegreen \
+            .bluegreen-dist/deploy.tgz \
             .bluegreen-dist/release.json \
             "$SSH_USER@$SSH_HOST:$remote_dir/.incoming/"
           if [[ -n "$OCI_REGISTRY_PULL_TOKEN" ]]; then
@@ -182,7 +185,7 @@ jobs:
           fi
           ssh -i "$RUNNER_TEMP/bluegreen-ssh/key" -o UserKnownHostsFile="$RUNNER_TEMP/bluegreen-ssh/known_hosts" -o StrictHostKeyChecking=yes -p "$SSH_PORT" \
             "$SSH_USER@$SSH_HOST" \
-            "cd '$remote_dir' && umask 077 && tar -xzf .incoming/deploy.tgz && install -m 700 .incoming/bluegreen ./bluegreen && test -f .env && install -m 600 .incoming/release.json ./release.json && DOCKER_CONFIG=\$PWD/.registry ./bluegreen deploy --dir . --release release.json --env-file .env"
+            "cd '$remote_dir' && /usr/local/bin/bluegreen version --require-revision '$ENGINE_REF' && umask 077 && tar -xzf .incoming/deploy.tgz && test -f .env && install -m 600 .incoming/release.json ./release.json && DOCKER_CONFIG=\$PWD/.registry /usr/local/bin/bluegreen deploy --dir . --release release.json --env-file .env"
 
       - name: Remove temporary SSH and remote registry credentials
         if: always()
@@ -195,13 +198,13 @@ jobs:
         run: |
           set -euo pipefail
           cleanup_status=0
-          if [[ -f "$RUNNER_TEMP/bluegreen-ssh/key" ]]; then
+          if [[ -f "$RUNNER_TEMP/bluegreen-ssh/transfer-started" ]]; then
             ssh -i "$RUNNER_TEMP/bluegreen-ssh/key" -o UserKnownHostsFile="$RUNNER_TEMP/bluegreen-ssh/known_hosts" -o StrictHostKeyChecking=yes -p "$SSH_PORT" \
               "$SSH_USER@$SSH_HOST" \
-              "cd '.local/share/docker-blue-green/$DEPLOY_PROJECT' && rm -f .incoming/deploy.tgz .incoming/bluegreen .incoming/release.json && rm -rf .registry" || cleanup_status=$?
+              "cd '.local/share/docker-blue-green/$DEPLOY_PROJECT' && rm -f .incoming/deploy.tgz .incoming/release.json && rm -rf .registry" || cleanup_status=$?
           fi
           if [[ -d "$RUNNER_TEMP/bluegreen-ssh" ]]; then
-            rm -f "$RUNNER_TEMP/bluegreen-ssh/key" "$RUNNER_TEMP/bluegreen-ssh/known_hosts"
+            rm -f "$RUNNER_TEMP/bluegreen-ssh/key" "$RUNNER_TEMP/bluegreen-ssh/known_hosts" "$RUNNER_TEMP/bluegreen-ssh/transfer-started"
             rmdir "$RUNNER_TEMP/bluegreen-ssh"
           fi
           exit "$cleanup_status"

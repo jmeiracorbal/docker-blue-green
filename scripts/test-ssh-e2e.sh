@@ -13,6 +13,15 @@ SSH_TARGET="$SSH_USER@127.0.0.1"
 REMOTE_REL=".local/share/docker-blue-green/bge2e"
 REMOTE_DIR="$HOME/$REMOTE_REL"
 APP_REPO="localhost:$REGISTRY_PORT/bge2e-app"
+ENGINE=/usr/local/bin/bluegreen
+[[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted ]] || {
+  echo "This test requires a disposable GitHub-hosted runner" >&2
+  exit 1
+}
+[[ ! -e "$ENGINE" && ! -L "$ENGINE" ]] || {
+  echo "Refusing to overwrite an installed engine" >&2
+  exit 1
+}
 
 cleanup() {
   local status=$?
@@ -33,6 +42,7 @@ cleanup() {
   if [[ -f "$TMP/sshd.pid" ]]; then
     sudo kill "$(cat "$TMP/sshd.pid")" >/dev/null 2>&1
   fi
+  sudo rm -f "$ENGINE"
   rm -rf "$REMOTE_DIR" "$TMP"
   exit "$status"
 }
@@ -101,14 +111,23 @@ V1_IMAGE="$(build_release v1)"
 V2_IMAGE="$(build_release v2)"
 V3_IMAGE="$(build_release v3)"
 
-(cd "$ROOT" && go build -o "$TMP/bluegreen" ./cmd/bluegreen)
+revision=$(git -C "$ROOT" rev-parse HEAD)
+(cd "$ROOT" && CGO_ENABLED=0 go build -ldflags "-X github.com/jmeiracorbal/docker-blue-green/internal/buildinfo.revision=$revision" -o "$TMP/bluegreen" ./cmd/bluegreen)
+sudo install -m 755 "$TMP/bluegreen" "$ENGINE"
+identity=$(ssh "${SSH_ARGS[@]}" "$SSH_TARGET" "$ENGINE version --require-revision '$revision'")
+[[ "$identity" == "bluegreen development ($revision)" ]]
+# Reject mismatched revisions before transferring a deployment bundle.
+if ssh "${SSH_ARGS[@]}" "$SSH_TARGET" "$ENGINE version --require-revision 0000000000000000000000000000000000000000"; then
+  echo "Mismatched installed revision was accepted" >&2
+  exit 1
+fi
 tar -C "$FIXTURE" -czf "$TMP/deploy.tgz" deploy
 
 ssh "${SSH_ARGS[@]}" "$SSH_TARGET" "install -d -m 700 '$REMOTE_REL/.incoming'"
 scp "${SCP_ARGS[@]}" "$FIXTURE/.env.example" "$SSH_TARGET:$REMOTE_REL/.env"
-scp "${SCP_ARGS[@]}" "$TMP/deploy.tgz" "$TMP/bluegreen" "$SSH_TARGET:$REMOTE_REL/.incoming/"
+scp "${SCP_ARGS[@]}" "$TMP/deploy.tgz" "$SSH_TARGET:$REMOTE_REL/.incoming/"
 ssh "${SSH_ARGS[@]}" "$SSH_TARGET" \
-  "cd '$REMOTE_REL' && tar -xzf .incoming/deploy.tgz && install -m 700 .incoming/bluegreen ./bluegreen"
+  "cd '$REMOTE_REL' && tar -xzf .incoming/deploy.tgz"
 
 deploy_release() {
   local version="$1" image="$2"
@@ -117,7 +136,7 @@ deploy_release() {
     > "$TMP/release.json"
   scp "${SCP_ARGS[@]}" "$TMP/release.json" "$SSH_TARGET:$REMOTE_REL/.incoming/release.json"
   ssh "${SSH_ARGS[@]}" "$SSH_TARGET" \
-    "cd '$REMOTE_REL' && install -m 600 .incoming/release.json ./release.json && ./bluegreen deploy --dir . --release release.json --env-file .env"
+    "cd '$REMOTE_REL' && install -m 600 .incoming/release.json ./release.json && $ENGINE deploy --dir . --release release.json --env-file .env"
 }
 
 assert_route() {
@@ -178,7 +197,7 @@ deploy_release v3 "$V3_IMAGE"
 assert_route v3 blue
 
 ssh "${SSH_ARGS[@]}" "$SSH_TARGET" \
-  "cd '$REMOTE_REL' && ./bluegreen rollback --dir . --project bge2e --env-file .env"
+  "cd '$REMOTE_REL' && $ENGINE rollback --dir . --project bge2e --env-file .env"
 assert_route v2 green
 
 echo "SSH end-to-end fixture passed."

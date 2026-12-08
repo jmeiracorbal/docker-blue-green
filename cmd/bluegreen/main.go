@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"io"
@@ -9,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/jmeiracorbal/docker-blue-green/internal/buildinfo"
+	"github.com/jmeiracorbal/docker-blue-green/internal/server"
 	"github.com/jmeiracorbal/docker-blue-green/internal/scaffold"
     "github.com/jmeiracorbal/docker-blue-green/internal/config"
 	"github.com/jmeiracorbal/docker-blue-green/internal/deploycli"
@@ -22,8 +25,37 @@ func main() {
 }
 
 func run(args []string, input io.Reader, output io.Writer) error {
+	if len(args) > 0 && args[0] == "server" {
+		return server.Run(context.Background(), args[1:], input, output)
+	}
+	if len(args) > 0 && args[0] == "version" {
+		flags := flag.NewFlagSet("version", flag.ContinueOnError)
+		flags.SetOutput(io.Discard)
+		expected := flags.String("require-revision", "", "require the installed source revision to match")
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		if flags.NArg() != 0 {
+			return fmt.Errorf("usage: bluegreen version [--require-revision SHA]")
+		}
+		requested := false
+		flags.Visit(func(f *flag.Flag) { requested = requested || f.Name == "require-revision" })
+		if requested {
+			revision, err := buildinfo.RequireRevision()
+			if err != nil {
+				return err
+			}
+			if !buildinfo.ValidRevision(*expected) || revision != *expected {
+				return fmt.Errorf("installed engine revision %s does not match required revision %q", revision, *expected)
+			}
+		}
+		_, err := fmt.Fprintln(output, buildinfo.String())
+		return err
+	}
     if len(args)>0 && args[0]=="configure" {
-        return deploycli.Configure(args[1:],input,output)
+        revision, err := buildinfo.RequireRevision()
+        if err != nil { return err }
+        return deploycli.Configure(args[1:],input,output,revision)
     }
     if len(args)>0 && (args[0]=="migrate" || args[0]=="deploy" || args[0]=="rollback" || args[0]=="recover" || args[0]=="secrets" || args[0]=="config") {
         return deploycli.Run(args, output)
@@ -65,7 +97,10 @@ func run(args []string, input io.Reader, output io.Writer) error {
 			return fmt.Errorf("reading Compose configuration: %w: %s", err, strings.TrimSpace(string(doc)))
 		}
 	}
+	revision, err := buildinfo.RequireRevision()
+	if err != nil { return err }
 	generated, err := scaffold.Generate(scaffold.Options{
+		EngineRef: revision,
 		Root: root, SourcePath: sourcePath, ComposeJSON: doc,
 		AppServices: split(*apps), InfrastructureServices: split(*infrastructure),
 		Input: input, Output: output, CI: ci,

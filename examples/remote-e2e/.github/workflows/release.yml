@@ -1,4 +1,4 @@
-name: Publish and deploy e2e images
+name: Publish OCI images
 
 on:
   release:
@@ -9,22 +9,27 @@ permissions:
   packages: write
 
 jobs:
+  validate:
+    uses: ./.github/workflows/blue-green.yml
+    secrets: inherit
+
   publish:
-    uses: jmeiracorbal/docker-blue-green/.github/workflows/publish-images.yml@a21b275fc2d3266003affba973d30121f4bd8737
+    needs: validate
+    uses: jmeiracorbal/docker-blue-green/.github/workflows/publish-images.yml@40d77d1fe1306586da000b80cb538b1df2e2d1cb
     with:
       version: ${{ github.event.release.tag_name }}
       source_ref: ${{ github.event.release.tag_name }}
-      engine_ref: a21b275fc2d3266003affba973d30121f4bd8737
+      engine_ref: 40d77d1fe1306586da000b80cb538b1df2e2d1cb
     secrets:
-      OCI_REGISTRY_TOKEN: ${{ secrets.OCI_REGISTRY_TOKEN }}
+      OCI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   deploy:
     needs: publish
-    uses: jmeiracorbal/docker-blue-green/.github/workflows/deploy-remote.yml@a21b275fc2d3266003affba973d30121f4bd8737
+    uses: jmeiracorbal/docker-blue-green/.github/workflows/deploy-remote.yml@40d77d1fe1306586da000b80cb538b1df2e2d1cb
     with:
       version: ${{ github.event.release.tag_name }}
       source_ref: ${{ github.event.release.tag_name }}
-      engine_ref: a21b275fc2d3266003affba973d30121f4bd8737
+      engine_ref: 40d77d1fe1306586da000b80cb538b1df2e2d1cb
     secrets:
       SERVER_SSH_PRIVATE_KEY: ${{ secrets.SERVER_SSH_PRIVATE_KEY }}
       OCI_REGISTRY_PULL_USERNAME: ${{ secrets.OCI_REGISTRY_PULL_USERNAME }}

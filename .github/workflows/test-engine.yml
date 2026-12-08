@@ -64,3 +64,18 @@ jobs:
           sudo apt-get install -y -qq openssh-server
       - name: Exercise OCI, SSH, Caddy, lifecycle and rollback
         run: bash ./scripts/test-ssh-e2e.sh
+
+  server-provisioning:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Exercise clean bootstrap, recovery, SSH and repeated installation
+        run: bash scripts/test-provision.sh

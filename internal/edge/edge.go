@@ -28,7 +28,7 @@ var projectName = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,62}$`)
 var hostName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]*$`)
 var siteHeader = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9.-]*) {$`)
 var imageName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_./:@-]+$`)
-var emailName = regexp.MustCompile(`^[^[:space:]@]+@[^[:space:]@]+$`)
+var emailName = regexp.MustCompile(`^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+$`)
 var networkName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
 
 type Runner interface {
@@ -70,22 +70,32 @@ func (m Manager) lock() (func(),error) {
         mutex.Unlock()
     },nil
 }
+var settingNames = []string{"DEPLOY_NETWORK","CADDY_IMAGE","CADDY_ACME_EMAIL","HTTP_PORT","HTTPS_PORT"}
+
 func (m Manager) env() (map[string]string,error) {
-    wanted:=[]string{"DEPLOY_NETWORK","CADDY_IMAGE","CADDY_ACME_EMAIL","HTTP_PORT","HTTPS_PORT"}
     values:=map[string]string{}
-    for _,key:=range wanted {values[key]=os.Getenv(key)}
+    for _,key:=range settingNames { values[key]=os.Getenv(key) }
     if m.ProjectEnvFile!="" {
-        b,err:=os.ReadFile(m.ProjectEnvFile)
-        if err!=nil{return nil,err}
+        if err:=readSettings(m.ProjectEnvFile,values);err!=nil{return nil,err}
+    }
+    if err:=validateSettings(values);err!=nil{return nil,err}
+    return values,nil
+}
+
+// readSettings parses the same Edge keys for deployment and provisioning.
+// The caller chooses whether ambient values are allowed.
+func readSettings(path string, values map[string]string) error {
+        b,err:=os.ReadFile(path)
+        if err!=nil{return err}
         seen:=map[string]bool{}
         for _,line:=range strings.Split(string(b),"\n") {
             line=strings.TrimSpace(line)
             if line=="" || strings.HasPrefix(line,"#"){continue}
             key,value,ok:=strings.Cut(line,"=")
-            if !ok {return nil,errors.New("invalid server .env assignment")}
+            if !ok {return errors.New("invalid server .env assignment")}
             key=strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(key),"export "))
             if _,allowed:=values[key];!allowed{continue}
-            if seen[key]{return nil,fmt.Errorf("duplicate Edge configuration %s",key)}
+            if seen[key]{return fmt.Errorf("duplicate Edge configuration %s",key)}
             seen[key]=true
             value=strings.TrimSpace(value)
             if len(value)>=2 && (value[0]=='"' && value[len(value)-1]=='"' || value[0]=='\u0027' && value[len(value)-1]=='\u0027') {
@@ -93,28 +103,31 @@ func (m Manager) env() (map[string]string,error) {
             }
             values[key]=value
         }
-    }
-    for _,key:=range wanted {
+    return nil
+}
+
+func validateSettings(values map[string]string) error {
+    for _,key:=range settingNames {
         if values[key]=="" || strings.ContainsAny(values[key],"\r\n\x00") {
-            return nil,fmt.Errorf("Edge requires %s in the project environment",key)
+            return fmt.Errorf("Edge requires %s in the project environment",key)
         }
     }
     if !networkName.MatchString(values["DEPLOY_NETWORK"]) || !imageName.MatchString(values["CADDY_IMAGE"]) ||
         !emailName.MatchString(values["CADDY_ACME_EMAIL"]) {
-        return nil,errors.New("invalid Edge network, image or ACME email")
+        return errors.New("invalid Edge network, image or ACME email")
     }
     for _,key:=range []string{"HTTP_PORT","HTTPS_PORT"} {
         raw:=values[key]
         if strings.Contains(raw,":"){
             host,number,err:=net.SplitHostPort(raw)
-            if err!=nil || net.ParseIP(host)==nil{return nil,fmt.Errorf("invalid Edge %s bind address",key)}
+            if err!=nil || net.ParseIP(host)==nil{return fmt.Errorf("invalid Edge %s bind address",key)}
             raw=number
         }
         port,err:=strconv.Atoi(raw)
-        if err!=nil || port<1 || port>65535 {return nil,fmt.Errorf("invalid Edge %s",key)}
+        if err!=nil || port<1 || port>65535 {return fmt.Errorf("invalid Edge %s",key)}
     }
-    if values["HTTP_PORT"]==values["HTTPS_PORT"] {return nil,errors.New("Edge HTTP and HTTPS host ports must differ")}
-    return values,nil
+    if values["HTTP_PORT"]==values["HTTPS_PORT"] {return errors.New("Edge HTTP and HTTPS host ports must differ")}
+    return nil
 }
 func encodeEnv(values map[string]string) []byte {
     keys:=make([]string,0,len(values))
@@ -160,7 +173,15 @@ func (m Manager) composeArgs(args ...string) []string {
     return append(result,args...)
 }
 func (m Manager) run(ctx context.Context,args ...string) error {
-    return m.Runner.Run(ctx,m.Root,os.Environ(),"docker",m.composeArgs(args...)...)
+    // Compose's process environment must not override the shared .env contract.
+    var environment []string
+    for _,entry:=range os.Environ() {
+        key,_,_:=strings.Cut(entry,"=")
+        managed:=false
+        for _,name:=range settingNames {if key==name {managed=true;break}}
+        if !managed {environment=append(environment,entry)}
+    }
+    return m.Runner.Run(ctx,m.Root,environment,"docker",m.composeArgs(args...)...)
 }
 func (m Manager) reload(ctx context.Context) error {
     if err:=m.run(ctx,"exec","-T","caddy","caddy","validate","--config","/etc/caddy/Caddyfile");err!=nil{return fmt.Errorf("validate Edge Caddy: %w",err)}
@@ -171,6 +192,12 @@ func (m Manager) Ensure(ctx context.Context) error {
     if m.Runner==nil{return errors.New("Edge runner is required")}
     values,err:=m.env()
     if err!=nil{return err}
+    return m.ensure(ctx,values)
+}
+
+func (m Manager) ensure(ctx context.Context, values map[string]string) error {
+    if m.Runner==nil{return errors.New("Edge runner is required")}
+    if err:=validateSettings(values);err!=nil{return err}
     unlock,err:=m.lock()
     if err!=nil{return err}
     defer unlock()

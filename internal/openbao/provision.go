@@ -126,14 +126,14 @@ Wants=docker.service
 ConditionPathExists=%s/.bluegreen/state.json
 ConditionPathExists=%s/deploy/bluegreen.yml
 ConditionPathExists=%s/.env
-ConditionPathExists=%s/bluegreen
+ConditionPathExists=/usr/local/bin/bluegreen
 
 [Service]
 Type=oneshot
 User=%s
-ExecStart=%s/bluegreen secrets reconcile --project %s --dir %s
+ExecStart=/usr/local/bin/bluegreen secrets reconcile --project %s --dir %s
 NoNewPrivileges=yes
-`, p.Project, p.Project, p.Project, root, root, root, root, p.DeployUser, root, p.Project, root)
+`, p.Project, p.Project, p.Project, root, root, root, p.DeployUser, p.Project, root)
     timer := fmt.Sprintf(`[Unit]
 Description=Check OpenBao secret versions for %s
 

@@ -27,7 +27,7 @@ func TestInitializeExistingCompose(t *testing.T) {
  "db":{"image":"postgres:16","networks":["private"],"volumes":["dbdata:/var/lib/postgresql/data"]}
  }, "networks":{"private":{"internal":true}}, "volumes":{"dbdata":{}}
 }`
-	files, err := Generate(Options{Root: root, SourcePath: source, ComposeJSON: []byte(doc), AppServices: []string{"api"}, InfrastructureServices: []string{"db"}})
+	files, err := Generate(Options{EngineRef: testEngineRef,Root: root, SourcePath: source, ComposeJSON: []byte(doc), AppServices: []string{"api"}, InfrastructureServices: []string{"db"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +74,7 @@ func TestInitializeExistingCompose(t *testing.T) {
 }
 
 func TestNoSourceGeneratesBasicScaffold(t *testing.T) {
-	files, err := Generate(Options{})
+	files, err := Generate(Options{EngineRef: testEngineRef,})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +91,7 @@ func TestNoSourceGeneratesBasicScaffold(t *testing.T) {
 }
 
 func TestClassificationRequiresAllServices(t *testing.T) {
-	_, err := Generate(Options{ComposeJSON: []byte(`{"services":{"api":{},"db":{}}}`), AppServices: []string{"api"}, Input: strings.NewReader("")})
+	_, err := Generate(Options{EngineRef: testEngineRef,ComposeJSON: []byte(`{"services":{"api":{},"db":{}}}`), AppServices: []string{"api"}, Input: strings.NewReader("")})
 	if err == nil || !strings.Contains(err.Error(), "db") {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -113,7 +113,7 @@ func TestInteractiveClassification(t *testing.T) {
 
 func TestSharedVolumeRejected(t *testing.T) {
 	doc := []byte(`{"services":{"api":{"volumes":["data:/app"]},"db":{"volumes":["data:/data"]}},"volumes":{"data":{}}}`)
-	_, err := Generate(Options{ComposeJSON: doc, AppServices: []string{"api"}, InfrastructureServices: []string{"db"}})
+	_, err := Generate(Options{EngineRef: testEngineRef,ComposeJSON: doc, AppServices: []string{"api"}, InfrastructureServices: []string{"db"}})
 	if err == nil || !strings.Contains(err.Error(), "volume") {
 		t.Fatalf("expected shared volume error, got %v", err)
 	}
@@ -139,7 +139,7 @@ func TestNoOverwrite(t *testing.T) {
 
 func TestDefaultsRejected(t *testing.T) {
 	doc := []byte(`{"services":{"api":{"image":"${IMAGE:-latest}"}}}`)
-	_, err := Generate(Options{ComposeJSON: doc, AppServices: []string{"api"}})
+	_, err := Generate(Options{EngineRef: testEngineRef,ComposeJSON: doc, AppServices: []string{"api"}})
 	if err == nil || !strings.Contains(err.Error(), "interpolation") {
 		t.Fatalf("expected default detection, got %v", err)
 	}
@@ -147,7 +147,7 @@ func TestDefaultsRejected(t *testing.T) {
 
 func TestHostNetworkRejected(t *testing.T) {
 	doc := []byte(`{"services":{"api":{"network_mode":"host"}}}`)
-	_, err := Generate(Options{ComposeJSON: doc, AppServices: []string{"api"}})
+	_, err := Generate(Options{EngineRef: testEngineRef,ComposeJSON: doc, AppServices: []string{"api"}})
 	if err == nil || !strings.Contains(err.Error(), "network_mode") {
 		t.Fatalf("expected network error, got %v", err)
 	}
@@ -166,7 +166,7 @@ func TestFindSourceAmbiguity(t *testing.T) {
 }
 
 func TestPublishedWorkflowUsesProjectContract(t *testing.T) {
-    files,err:=Generate(Options{})
+    files,err:=Generate(Options{EngineRef: testEngineRef,})
     if err!=nil{t.Fatal(err)}
     workflow:=find(files,".github/workflows/release.yml")
     for _,expected:=range []string{
@@ -203,7 +203,7 @@ func TestPublishedWorkflowUsesProjectContract(t *testing.T) {
 }
 
 func TestGeneratedRequiredBlueGreenWorkflowAndCIEnv(t *testing.T) {
-    files,err:=Generate(Options{})
+    files,err:=Generate(Options{EngineRef: testEngineRef,})
     if err!=nil{t.Fatal(err)}
     workflow:=find(files,".github/workflows/blue-green.yml")
     for _,expected:=range []string{
@@ -243,7 +243,7 @@ func TestOCIReusableWorkflowAllowsPackagePublication(t *testing.T){
 }
 
 func TestGeneratedRepositorySecretCheckDoesNotReceiveValues(t *testing.T) {
-    files,err:=Generate(Options{})
+    files,err:=Generate(Options{EngineRef: testEngineRef,})
     if err!=nil{t.Fatal(err)}
     workflow:=find(files,".github/workflows/blue-green.yml")
     for _,name:=range []string{"SERVER_SSH_PRIVATE_KEY","OCI_REGISTRY_PULL_USERNAME","OCI_REGISTRY_PULL_TOKEN"}{
