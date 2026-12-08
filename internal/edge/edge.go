@@ -4,7 +4,6 @@ import (
     "bytes"
     "context"
     "encoding/json"
-    _ "embed"
     "errors"
     "fmt"
     "net"
@@ -16,13 +15,12 @@ import (
     "strings"
     "sync"
     "syscall"
+
+    "github.com/jmeiracorbal/docker-blue-green/templates"
 )
 
-//go:embed templates/compose.yml
-var compose string
-
-//go:embed templates/Caddyfile
-var caddyfile string
+var compose = templates.MustString("edge/compose.yml")
+var caddyfile = templates.MustString("edge/Caddyfile")
 
 var projectName = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,62}$`)
 var hostName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]*$`)
@@ -253,7 +251,7 @@ func render(project,slot string,routes []Route) ([]byte,error) {
         seen[host]=true
         destination:=fmt.Sprintf("%s-%s-%s:%d",project,slot,route.Service,route.Port)
         if route.Shared {destination=fmt.Sprintf("%s-infrastructure-%s:%d",project,route.Service,route.Port)}
-        fmt.Fprintf(&b,"%s {\n    encode zstd gzip\n    reverse_proxy %s\n}\n\n",host,destination)
+        fmt.Fprintf(&b,templates.MustString("edge/route.caddy.tmpl"),host,destination)
     }
     return []byte(b.String()),nil
 }

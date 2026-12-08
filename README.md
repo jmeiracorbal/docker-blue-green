@@ -2,7 +2,7 @@
 
 [![Test CLI](https://github.com/jmeiracorbal/docker-blue-green/actions/workflows/test-cli.yml/badge.svg?branch=main)](https://github.com/jmeiracorbal/docker-blue-green/actions/workflows/test-cli.yml) [![Deployment engine](https://github.com/jmeiracorbal/docker-blue-green/actions/workflows/test-engine.yml/badge.svg?branch=main)](https://github.com/jmeiracorbal/docker-blue-green/actions/workflows/test-engine.yml) [![Compose validation](https://github.com/jmeiracorbal/docker-blue-green/actions/workflows/validate.yml/badge.svg?branch=main)](https://github.com/jmeiracorbal/docker-blue-green/actions/workflows/validate.yml) [![OpenBao integration](https://github.com/jmeiracorbal/docker-blue-green/actions/workflows/test-openbao.yml/badge.svg?branch=main)](https://github.com/jmeiracorbal/docker-blue-green/actions/workflows/test-openbao.yml)
 
-**Documentation:** [Getting started](docs/getting-started.md) · [Deployment lifecycle (English)](docs/README.md) · [Deployment lifecycle (Spanish)](docs/README.es.md) · [Secrets lifecycle (English)](docs/secrets.md) · [Secrets lifecycle (Spanish)](docs/secrets.es.md) · [Shared Edge](edge/README.md)
+**Documentation:** [Getting started](docs/getting-started.md) · [Deployment lifecycle (English)](docs/README.md) · [Deployment lifecycle (Spanish)](docs/README.es.md) · [Secrets lifecycle (English)](docs/secrets.md) · [Secrets lifecycle (Spanish)](docs/secrets.es.md) · [Shared Edge](docs/edge.md)
 
 A reusable, framework-independent foundation for Blue-Green deployments using Docker Compose and Caddy.
 
@@ -11,6 +11,19 @@ A reusable, framework-independent foundation for Blue-Green deployments using Do
 Start with the [Getting started guide](docs/getting-started.md), which walks through an existing API and PostgreSQL project, interactive setup, server and GitHub prerequisites, the first two releases, rollback and transaction recovery. It identifies exactly which steps the user performs and which the engine automates.
 
 The complete path from an existing Compose project to a guarded pull request, OCI release, optional SSH deployment, shared Edge routing and rollback is documented in [English](docs/README.md) and [Spanish](docs/README.es.md). Both guides distinguish checks that run in GitHub Actions from production-host operations. The optional OpenBao and GitHub repository secrets lifecycle is documented separately in [English](docs/secrets.md) and [Spanish](docs/secrets.es.md).
+
+## Repository structure
+
+- `cmd/`: CLI entry point.
+- `internal/`: Go engine packages and their package-level tests.
+- `templates/`: declarative resources for Edge, project scaffolding, consumer workflows and OpenBao/systemd. The `embed.go` package compiles them into the executable; no external template directory is required at runtime.
+- `tests/fixtures/`: isolated consumer applications used by integration tests.
+- `tests/integration/`: shell-based installation, SSH and release-selection tests.
+- `scripts/`: release build tooling.
+- `docs/`: user and architecture documentation.
+- `.github/workflows/`: executable CI and reusable workflows.
+
+The repository is the engine, not a consumer deployment. Application `deploy/` and `.env.example` files are generated in the consumer repository by `bluegreen init`; the engine's own CI validates those generated files.
 
 ## Features
 
@@ -247,7 +260,7 @@ To enable remote deployment, add the verified SSH target to the same configurati
 
 The file also contains optional OpenBao KV references. Legacy `deploy/routes.json` and `deploy/secrets.json` are rejected rather than silently ignored: move their settings into the project contract before deploying. Docker Compose retains service definitions, persistent volumes and networking. The immutable release JSON remains a runtime input (image digests and version), and the engine rejects a release whose project or routes differ from the Compose ingress and project contract. `bluegreen config export` validates the OCI registry configuration and emits project, routes, registry and optional deployment settings as JSON for the reusable workflows. It never includes OpenBao references, tokens or SSH private keys.
 
-Set the environment variables required by the generated Compose files and the shared Edge installation. Edge is a single host-wide Caddy managed by bluegreen under the sibling `edge/` directory of the project deployment roots; each project owns exactly one `apps/<project>.caddy` route file. Shared Caddy and its network are provisioned/reconciled once, never created in an application's infrastructure Compose. All applications on a server must use identical Edge configuration (`DEPLOY_NETWORK`, `CADDY_IMAGE`, `CADDY_ACME_EMAIL`, `HTTP_PORT`, `HTTPS_PORT`); a mismatch fails explicitly. See [Edge](edge/README.md).
+Set the environment variables required by the generated Compose files and the shared Edge installation. Edge is a single host-wide Caddy managed by bluegreen under the sibling `edge/` directory of the project deployment roots; each project owns exactly one `apps/<project>.caddy` route file. Shared Caddy and its network are provisioned/reconciled once, never created in an application's infrastructure Compose. All applications on a server must use identical Edge configuration (`DEPLOY_NETWORK`, `CADDY_IMAGE`, `CADDY_ACME_EMAIL`, `HTTP_PORT`, `HTTPS_PORT`); a mismatch fails explicitly. See [Edge](docs/edge.md).
 
 Set the environment variables required by the generated Compose files. Application images use per-service variables such as `API_IMAGE` so that releases can provide immutable image references. Host-published application ports are converted into container-only exposed ports; shared infrastructure remains outside the Blue/Green slots.
 
@@ -462,7 +475,7 @@ Automatic Ansible installation of Docker, Compose, and OpenBao host prerequisite
 
 ### Reproducible real OpenBao integration test
 
-The repository includes a minimal Docker Compose application in [`examples/openbao-demo/`](examples/openbao-demo/) and a separate [real OpenBao integration workflow](.github/workflows/test-openbao.yml).
+The repository includes a minimal Docker Compose application in [`tests/fixtures/openbao-demo/`](tests/fixtures/openbao-demo/) and a separate [real OpenBao integration workflow](.github/workflows/test-openbao.yml).
 
 On a disposable **Ubuntu/Linux** environment with Go 1.23+, Docker Engine/Compose v2 and permission to create a restricted directory under `/run/bluegreen` (the test uses passwordless `sudo` when not running as root), run from the repository root:
 

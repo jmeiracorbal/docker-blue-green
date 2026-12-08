@@ -2,16 +2,14 @@ package scaffold
 
 import (
 	"bytes"
-	_ "embed"
 	"fmt"
 	"strings"
+
+	"github.com/jmeiracorbal/docker-blue-green/templates"
 )
 
-//go:embed templates/release.yml
-var releaseWorkflowTemplate string
-
-//go:embed templates/blue-green.yml
-var validationWorkflowTemplate string
+var releaseWorkflowTemplate = templates.MustString("workflows/release.yml")
+var validationWorkflowTemplate = templates.MustString("workflows/blue-green.yml")
 
 const engineRevisionMarker = "__ENGINE_REVISION__"
 

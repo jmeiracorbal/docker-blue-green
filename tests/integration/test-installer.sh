@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-cd "$(dirname "${BASH_SOURCE[0]}")/.."
+cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 # Exercise production verification functions, not a second installer.
 # No host package changes, release publication or root privileges.
 installer_path="$PWD/installer.sh"

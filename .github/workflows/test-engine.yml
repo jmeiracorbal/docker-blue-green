@@ -39,16 +39,16 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Test the standalone fixture application
-        working-directory: examples/remote-e2e/app
+        working-directory: tests/fixtures/remote-e2e/app
         run: go test -race ./...
       - name: Validate the deployment contract
-        run: go run ./cmd/bluegreen config check --dir examples/remote-e2e
+        run: go run ./cmd/bluegreen config check --dir tests/fixtures/remote-e2e
       - name: Validate Docker Compose manifests
         run: |
-          docker compose --env-file examples/remote-e2e/.env.example \
-            -f examples/remote-e2e/deploy/compose.yml config --quiet
+          docker compose --env-file tests/fixtures/remote-e2e/.env.example \
+            -f tests/fixtures/remote-e2e/deploy/compose.yml config --quiet
       - name: Build OCI fixture image
-        run: docker build -t bluegreen-remote-e2e:verify examples/remote-e2e/app
+        run: docker build -t bluegreen-remote-e2e:verify tests/fixtures/remote-e2e/app
 
   ssh-e2e:
     runs-on: ubuntu-latest
@@ -63,7 +63,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq openssh-server
       - name: Exercise OCI, SSH, Caddy, lifecycle and rollback
-        run: bash ./scripts/test-ssh-e2e.sh
+        run: bash ./tests/integration/test-ssh-e2e.sh
 
   server-provisioning:
     strategy:
@@ -78,4 +78,4 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Exercise clean bootstrap, recovery, SSH and repeated installation
-        run: bash scripts/test-provision.sh
+        run: bash tests/integration/test-provision.sh

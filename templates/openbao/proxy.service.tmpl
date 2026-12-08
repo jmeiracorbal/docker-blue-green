@@ -1,0 +1,21 @@
+[Unit]
+Description=OpenBao Proxy for Blue-Green project %s
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=%s
+ExecStart=%s proxy -config=%s/proxy.hcl
+Restart=on-failure
+RestartSec=5
+RuntimeDirectory=bluegreen/%s
+RuntimeDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

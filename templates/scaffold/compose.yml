@@ -1,17 +1,16 @@
 name: "${PROJECT_NAME}-${DEPLOYMENT_SLOT}"
-
 services:
   app:
     image: "${APPLICATION_IMAGE}"
     expose:
       - "${APPLICATION_PORT}"
-    restart: unless-stopped
     networks:
-      edge:
+      bluegreen:
         aliases:
           - "${PROJECT_NAME}-${DEPLOYMENT_SLOT}-app"
-
 networks:
-  edge:
+  bluegreen:
     external: true
     name: "${DEPLOY_NETWORK}"
+x-bluegreen:
+  ingress: []

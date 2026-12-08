@@ -15,6 +15,7 @@ import (
 	"strings"
 
     "github.com/jmeiracorbal/docker-blue-green/internal/config"
+    "github.com/jmeiracorbal/docker-blue-green/templates"
 )
 
 type File struct {
@@ -182,8 +183,8 @@ func Generate(o Options) ([]File, error) {
 func emptyScaffold() []File {
     return []File{
         {Path:"deploy/bluegreen.yml",Data:config.Initial()},
-        {Path:"deploy/compose.yml",Data:[]byte("name: \"${PROJECT_NAME}-${DEPLOYMENT_SLOT}\"\nservices:\n  app:\n    image: \"${APPLICATION_IMAGE}\"\n    expose:\n      - \"${APPLICATION_PORT}\"\n    networks:\n      bluegreen:\n        aliases:\n          - \"${PROJECT_NAME}-${DEPLOYMENT_SLOT}-app\"\nnetworks:\n  bluegreen:\n    external: true\n    name: \"${DEPLOY_NETWORK}\"\nx-bluegreen:\n  ingress: []\n")},
-        {Path:".env.example",Data:[]byte("APPLICATION_IMAGE=\nAPPLICATION_PORT=\nCADDY_ACME_EMAIL=\nCADDY_IMAGE=\nDEPLOYMENT_SLOT=\nDEPLOY_NETWORK=\nHTTPS_PORT=\nHTTP_PORT=\nPROJECT_NAME=\n")},
+        {Path:"deploy/compose.yml",Data:[]byte(templates.MustString("scaffold/compose.yml"))},
+        {Path:".env.example",Data:[]byte(templates.MustString("scaffold/.env.example"))},
     }
 }
 
