@@ -6,6 +6,8 @@ Suppose a user has an application called `miapi`, uses Docker Compose, hosts the
 
 This guide follows the complete user experience, distinguishing the actions the user performs from the operations Blue-Green automates. It assumes an existing GitHub repository, a Linux deployment host, an OCI registry account, Docker Engine with Compose v2, and Go 1.23 or later on the development machine. Hostnames, account names and email addresses below are examples; replace them with your own.
 
+The server contract requires Linux AMD64 or ARM64, local Docker Engine, Docker Compose v2 and systemd. Check the [supported platform matrix](../README.md#supported-platforms) before provisioning the host. The [one-line installer](../README.md#linux-server-installer) selects the latest stable release by default, the latest published prerelease with `--canary`, or an exact tag with `--version TAG`. macOS is a development CLI target only, with native validation pending.
+
 ## 1. Start with an existing project
 
 The user starts with their usual project:
@@ -27,10 +29,11 @@ The API listens on container port 8080 and has an application-specific Docker he
 
 ## 2. Initialize Blue-Green
 
-Install the CLI from a tested immutable engine revision (Go must be installed and its binary directory must be on your PATH):
+Choose a published engine release that contains the installer and its binary assets. Replace `...` with the full source commit of that release (the same commit reported by `bluegreen version` on the deployment host). With Go installed and its binary directory on your PATH, install the revision-stamped CLI:
 
 ```bash
-go install github.com/jmeiracorbal/docker-blue-green/cmd/bluegreen@7a9600407b084c74728fe4e852ee8c7262dddc4e
+ENGINE_REF=... # Full commit shown by bluegreen version on the server
+go install -ldflags "-X github.com/jmeiracorbal/docker-blue-green/internal/buildinfo.revision=$ENGINE_REF" "github.com/jmeiracorbal/docker-blue-green/cmd/bluegreen@$ENGINE_REF"
 ```
 
 From the root of the application repository, run:
@@ -105,11 +108,11 @@ bluegreen config check
 bluegreen secrets plan
 ```
 
-**Engine revision:** the generated workflows use immutable engine references. The current generator may emit an older engine revision than the installed CLI. For this guide, align all Blue-Green reusable workflow `uses` references, `engine_ref` inputs and `ENGINE_REF` values in `.github/workflows/blue-green.yml` and `.github/workflows/release.yml` with `7a9600407b084c74728fe4e852ee8c7262dddc4e`. Review the generated files before committing. This is currently a manual version-alignment step; installing a newer local CLI alone does not upgrade the server-side engine. The `recover` command described below requires a revision that includes transactional recovery.
+**Engine revision:** `bluegreen init` and `bluegreen configure` pin all managed workflow callers, `engine_ref` inputs and `ENGINE_REF` values to the revision embedded in the CLI. There is no manual YAML alignment. Use the same release revision on the developer machine and deployment host. Before transferring the deployment bundle, the SSH workflow rejects a missing or mismatched host-wide executable. It never uploads a separate per-project binary.
 
 ## 4. Initial server and GitHub configuration
 
-At present, the user must still perform part of the initial provisioning manually.
+On supported Linux hosts, [the server installer](../README.md#linux-server-installer) automates Docker/Compose and OpenSSH bootstrap, verified CLI installation, deployment-account provisioning and project environment preparation. It requires a published engine release with the installer-compatible binary assets. The table below describes the responsibilities for manual preparation and the deployment engine; DNS, application-specific configuration, GitHub secrets and branch protection remain the user's responsibility.
 
 | Configuration | Responsibility |
 | --- | --- |
@@ -176,7 +179,7 @@ flowchart TD
     class F blue
 ```
 
-The user **does not need to run `bluegreen deploy`**. GitHub Actions takes care of it, including generating `release.json` with the immutable image digests, transferring the deployment bundle, installing the matching engine binary in the server's project directory and invoking the deployment command.
+The user **does not need to run `bluegreen deploy`**. GitHub Actions takes care of it, including generating `release.json` with the immutable image digests, transferring the deployment bundle and invoking the matching host-wide engine at `/usr/local/bin/bluegreen`.
 
 Validation, publication or deployment failures stop the corresponding operation. A pull request passing validation does not prove that the production containers are healthy; the engine checks the actual slot before switching traffic.
 
@@ -205,13 +208,13 @@ This is where the current interface is less convenient. To return to the previou
 
 ```bash
 cd ~/.local/share/docker-blue-green/miapi
-./bluegreen rollback --project miapi --env-file .env
+bluegreen rollback --project miapi --env-file .env
 ```
 
 If an operation is interrupted and independent recovery is needed, run the following command using an engine revision that supports transactional recovery:
 
 ```bash
-./bluegreen recover --project miapi --env-file .env
+bluegreen recover --project miapi --env-file .env
 ```
 
 The `--dir .` argument can be omitted because the working directory is the default. `--project` is still required, and `--env-file .env` explicitly supplies the server-local environment. Both commands operate on the deployment host, not the developer's repository. Recovery also runs automatically before a new deployment or rollback when a pending transaction exists; independent `recover` is useful when the outcome of an earlier operation is uncertain. It does not reverse a successfully committed rollback.
@@ -237,6 +240,6 @@ bluegreen rollback
 bluegreen recover
 ```
 
-The last two commands in this final example represent the intended future user experience, not currently supported argument-free invocations. The server installer is also a future improvement; this guide does not assume that `installer.sh` exists yet.
+The last two commands in this final example represent the intended future user experience, not currently supported argument-free invocations. The server installer automates initial host preparation on supported systems; it requires a published release containing its binary assets. The simplified argument-free administration commands are still future improvements.
 
 For the complete technical contract, immutable release bundles, runner configuration, migration of legacy deployments, transaction recovery and operational limits, refer to the [project integration and deployment lifecycle](README.md).

@@ -25,9 +25,7 @@ Do not deploy it into an existing application or production Docker host.
 ## Isolated SSH destination
 
 Use a **fresh, dedicated Linux/amd64 VM**, not a shared server or a container
-with a mounted host Docker socket. Install Docker Engine and the Compose v2
-plugin, then create a dedicated `bluegreen-e2e` SSH account with permission to
-run Docker. Docker group access is effectively root: the VM must be disposable
+with a mounted host Docker socket. Install Docker Engine and the Compose v2 plugin, install the engine from the selected immutable release at `/usr/local/bin/bluegreen`, then create a dedicated `bluegreen-e2e` SSH account with permission to run Docker. Docker group access is effectively root: the VM must be disposable
 and contain no other workloads or secrets. Do not reuse any production keys.
 
 The runner executing the reusable `deploy-remote.yml` workflow must be able to
@@ -41,7 +39,7 @@ Keep the example's default failure flags set to zero.
 In the disposable consumer repository, replace `registry.repository` and
 `registry.username` in `deploy/bluegreen.yml` with the registry account
 actually authorized to publish. Then configure the dedicated SSH target and
-its **independently verified** public host key with `bluegreen configure`:
+its **independently verified** public host key with `bluegreen configure`, using a revision-stamped CLI matching the installed engine. The fixture's checked-in callers are seed fixtures pinned to a verified historical commit; configuration updates both to the current CLI revision before publication:
 
 ```bash
 bluegreen configure --deploy-host <test-vm-host> \
@@ -52,10 +50,7 @@ bluegreen config check
 
 The angle-bracket fields above are **instructions**, not valid configuration
 values. Do not commit a private SSH key, registry token, runtime `.env`, a
-fictitious host key, or a production hostname. Set `OCI_REGISTRY_TOKEN` and
-`SERVER_SSH_PRIVATE_KEY` only as secrets in the disposable consumer repository;
-set the optional read-only OCI pull credential pair only when the published
-images are private. The `deployment` block is deliberately absent from the
+fictitious host key, or a production hostname. The generated workflow uses `GITHUB_TOKEN` for GHCR publication. Set `SERVER_SSH_PRIVATE_KEY`, `OCI_REGISTRY_PULL_USERNAME` and `OCI_REGISTRY_PULL_TOKEN` as repository secrets in the disposable consumer repository; all three are required when SSH deployment is enabled. The `deployment` block is deliberately absent from the
 committed template: publishing cannot deploy until SSH is explicitly configured.
 
 ## Validation boundary
@@ -64,7 +59,7 @@ The included release workflow publishes image digests from the immutable tag
 and then invokes the existing reusable remote-deployment workflow. Publish a
 GitHub Release for the commit containing `v1` before creating the `v2` commit
 and Release. These are two distinct OCI images, not renamed tags for one image.
-The remote CLI receives digest-pinned references from the workflow.
+The host-wide CLI receives digest-pinned references from the workflow; SSH deployment rejects a different installed engine revision before copying the bundle.
 
 From the dedicated VM, after a successful cutover, check the Caddy route:
 

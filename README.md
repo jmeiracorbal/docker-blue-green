@@ -30,13 +30,129 @@ Blue-Green deployment and rollback are available through the CLI. Production int
 - Docker Engine with Docker Compose v2 (to import an existing Compose project).
 - Optional OpenBao integration: an existing HTTPS OpenBao server, a scoped KV v2 AppRole identity, and the `bao` binary with systemd on the Linux Docker host.
 
+## Supported platforms
+
+Blue-Green targets Unix and Unix-like development environments, with a Linux-only deployment server. The server contract is distribution-independent:
+
+- Linux on AMD64 (x86-64) or ARM64 (AArch64).
+- Docker Engine using the local system Docker socket.
+- Docker Compose v2.
+- systemd as the service manager.
+
+OpenSSH is required for remote deployment. The installer provisions these dependencies on supported distributions, while the Go engine owns the common deployment and project configuration. Distribution-specific bootstrap code must remain separate from deployment logic; unsupported systems are rejected explicitly.
+
+| Platform | Server installer status |
+| --- | --- |
+| Ubuntu 24.04 LTS | Implemented; native AMD64 and ARM64 acceptance matrix |
+| Ubuntu 22.04 LTS | Implemented; full installer acceptance coverage pending |
+| Debian 12 and 13 | Implemented; full installer acceptance coverage pending |
+| Fedora, Rocky Linux, AlmaLinux and RHEL | Planned; not supported by the current installer |
+| openSUSE and Arch Linux | Planned; not supported by the current installer |
+| Alpine Linux with OpenRC | Outside the current systemd-based server contract |
+| macOS | Development CLI target; native build/install validation pending; not a deployment server |
+| Windows and FreeBSD | Not supported |
+
+The matrix distinguishes implemented bootstrap support from tested configurations. Published release binaries currently target Linux AMD64 and ARM64 only. macOS is intended for development commands such as project initialization and configuration, not the Linux-specific provisioning or deployment service. No macOS server installer, Windows installer or non-systemd service manager is planned under this contract.
+
 ## Installation
 
-From this repository:
+### Linux server installer
+
+On Debian 12/13 or Ubuntu 22.04/24.04 LTS with systemd, AMD64 or ARM64, run the installer directly. Review the [installer source](installer.sh) before executing downloaded code with administrative privileges.
+
+Latest stable release (default):
 
 ```bash
-go build -o bluegreen ./cmd/bluegreen
+curl -fsSL https://raw.githubusercontent.com/jmeiracorbal/docker-blue-green/main/installer.sh | sudo bash
 ```
+
+Latest published prerelease (canary channel; includes alpha, beta and release candidates):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/jmeiracorbal/docker-blue-green/main/installer.sh | sudo bash -s -- --canary
+```
+
+Exact release, for example the illustrative beta tag:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/jmeiracorbal/docker-blue-green/main/installer.sh | sudo bash -s -- --version v0.1.0-beta.1
+```
+
+`--canary` and `--version` are mutually exclusive. Canary selection uses GitHub's published prerelease metadata, ordered by publication time, ignoring drafts. If jq is missing, the installer provisions it from APT before querying release metadata. Neither channel falls back to another channel or an older release. An unavailable release or missing verified assets fails explicitly. The exact beta tag above is illustrative until published.
+
+The installer verifies the selected architecture's binary against its SHA-256 manifest and checks the embedded release identity. Interactive prompts use the controlling terminal, not the script stream. Transfer only the CI Ed25519 public key to the server. All prompts can be supplied explicitly for unattended installation:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/jmeiracorbal/docker-blue-green/main/installer.sh | sudo bash -s -- \
+  --canary --user deploy --project miapi \
+  --public-key-file ci-key.pub --acme-email admin@example.com
+```
+
+The stable and canary channels select the target version; they do not automatically replace a different installed engine. Published releases must contain the installer-compatible binary assets and `SHA256SUMS`.
+
+For a new host, the installer configures Docker's signed APT repository, installs Docker Engine, Compose and OpenSSH, and delegates account and project provisioning to the Go CLI. Existing operational Docker and SSH installations are preserved. Incomplete or conflicting runtime installations require explicit administration; packages, data, existing binary versions, SSH policies and project environments are not silently replaced. Repeating installation with the same release and settings is supported. A different installed binary requires an explicit upgrade procedure; the installer rejects it before changing host packages or project settings. The acceptance job exercises the real APT bootstrap on disposable Ubuntu 24.04 AMD64 and ARM64 runners after removing their preinstalled runtime, retries a partially provisioned host, authenticates over SSH and verifies repeated installation. The job supplies locally built release assets instead of publishing test releases. Debian and Ubuntu 22.04 support is not covered by this acceptance matrix.
+
+Docker group membership is effectively root access. Use a single dedicated deployment account per host. Configure application-specific values, DNS and the GitHub secrets separately. The installer does not perform an application deployment.
+
+### Linux release binaries
+
+The distribution workflow builds Linux AMD64 and ARM64 binaries and attaches the following assets to a published GitHub Release after build and integrity checks succeed:
+
+| Asset | Purpose |
+| --- | --- |
+| `bluegreen-linux-amd64` | Linux x86-64 binary |
+| `bluegreen-linux-arm64` | Linux AArch64 binary |
+| `SHA256SUMS` | SHA-256 checksums of both binaries |
+
+Release tags follow `vMAJOR.MINOR.PATCH`, with an optional prerelease suffix. Assets are built from the tagged commit, with CGO disabled. `bluegreen version` identifies the release tag and full source commit embedded in the binary. The publication workflow does not overwrite existing assets.
+
+Download the binary for the target architecture and the checksum manifest from the same trusted release. Verify the selected binary before executing it. For example, on an AMD64 host, in a directory containing those two files:
+
+```bash
+grep -E '^[0-9a-f]{64}  bluegreen-linux-amd64$' SHA256SUMS | sha256sum --check --strict
+```
+
+A SHA-256 checksum detects corruption or unexpected content; the manifest must itself come from a trusted source. It is not a publisher signature. Assets are available only after the release distribution workflow completes successfully. The installer automates this download and verification.
+
+### Prepare the deployment server
+
+The Go CLI can prepare the deployment account and project environment on a Linux host with Docker Engine, Compose v2 and OpenSSH already installed. The installer automates the operating-system bootstrap.
+
+Create a dedicated Ed25519 SSH key pair on a trusted administration machine. Transfer **only the public key** to the server. Keep the private key for the application's `SERVER_SSH_PRIVATE_KEY` repository secret.
+
+Run the account provisioning command with administrative privileges, using an installed CLI accessible to the deployment account:
+
+```bash
+sudo bluegreen server setup --user deploy --public-key-file /path/to/ci-key.pub
+```
+
+The command creates a missing account, adds it to the Docker group and installs the public key without replacing existing authorized keys or changing their restrictions. Docker group membership grants effective root privileges. Select a dedicated, trusted account; do not use a system account. The command does not change the SSH daemon's listening port, authentication policy or host keys.
+
+Next, run the project preparation command as that account:
+
+```bash
+sudo runuser -u deploy -- bluegreen server project --project miapi --acme-email admin@example.com
+```
+
+The project identifier must match the application's declarative contract. This command prepares `~/.local/share/docker-blue-green/miapi/.env` and reconciles the shared Edge using the deployment engine's existing Edge manager. The first project establishes the host-wide network, Caddy image, ACME identity and ports. Subsequent projects reuse the shared settings automatically:
+
+```bash
+sudo runuser -u deploy -- bluegreen server project --project anotherapi
+```
+
+Use the same deployment account for every project on the host. Existing project environments are preserved, including application-specific values. Conflicting shared settings, unsafe paths and non-local Docker contexts are rejected. The command is repeatable and does not deploy application containers or change existing routes. Configure any application-specific environment values, DNS and GitHub credentials separately.
+
+### Build from source
+
+From a clean checkout of the exact engine release commit:
+
+```bash
+revision=$(git rev-parse --verify HEAD)
+test -z "$(git status --porcelain)"
+go build -ldflags "-X github.com/jmeiracorbal/docker-blue-green/internal/buildinfo.revision=$revision" -o bluegreen ./cmd/bluegreen
+```
+
+The full revision is mandatory for `init` and `configure`. Unstamped builds may execute local engine commands, but cannot generate or reconcile deployable workflows. Install the same engine revision on the deployment host before enabling new workflows. `bluegreen configure` reconciles all managed workflow pins with the executable's revision, whether or not custom CI runners are configured. The installer selects a release once and does not silently replace another installed revision.
 
 ## Usage
 
@@ -174,7 +290,7 @@ bluegreen rollback --dir . --project myapp --env-file .env
 bluegreen recover --dir . --project myapp --env-file .env
 ```
 
-The reusable remote workflow transfers the deployment bundle, a pinned Linux CLI binary and the image-digest manifest. It reads the optional SSH target and verified public host key from `deploy/bluegreen.yml`. If no deployment target is configured, the deployment job is skipped after publishing.
+The reusable remote workflow transfers the deployment bundle and image-digest manifest. It requires the host-wide CLI at `/usr/local/bin/bluegreen` and checks that its embedded source revision exactly matches the immutable workflow revision before transferring anything. It reads the optional SSH target and verified public host key from `deploy/bluegreen.yml`. If no deployment target is configured, the deployment job is skipped after publishing.
 
 The same GitHub Actions secret names are used in every consuming repository:
 

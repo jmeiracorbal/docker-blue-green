@@ -8,6 +8,8 @@ Esta guía describe el flujo **implementado** para incorporar una aplicación Do
 
 El desarrollador necesita Go 1.23 o posterior, Docker Engine con Compose v2, un repositorio de aplicación y su definición Compose. El repositorio declara sus servicios, infraestructura persistente y rutas públicas. `docker-blue-green` genera el contrato y los workflows; en el servidor administra **una única instalación compartida de Edge/Caddy** para todos los proyectos.
 
+El servidor de despliegue debe utilizar Linux AMD64 o ARM64, Docker Engine local, Docker Compose v2 y systemd. El instalador implementa actualmente Debian 12/13 y Ubuntu 22.04/24.04; Ubuntu 24.04 dispone de una matriz de aceptación nativa. macOS se contempla como plataforma del CLI de desarrollo, no como servidor de despliegue. Consulta la [matriz de compatibilidad](../README.md#supported-platforms) para distinguir la cobertura validada de las distribuciones previstas. El [instalador en una línea](../README.md#linux-server-installer) selecciona la última release estable por defecto, la última prerelease publicada con `--canary` o una etiqueta exacta con `--version TAG`.
+
 La validación de una PR no configura el servidor Docker ni instala OpenBao. Si el host ya utiliza un Caddy ajeno que ocupa 80/443, hay que migrar su propiedad y sus rutas de forma controlada: el motor no lo adopta automáticamente.
 
 ## 2. Inicializar una aplicación existente
@@ -29,10 +31,11 @@ volumes:
   postgres_data:
 ```
 
-Instalamos una revisión fija del motor y ejecutamos el inicializador desde la raíz del repositorio:
+Selecciona una release del motor compatible con el instalador. Sustituye `...` por el SHA completo de esa release, que debe coincidir con `bluegreen version` en el servidor. Instala el CLI identificado con ese commit y ejecuta el inicializador desde la raíz del repositorio:
 
 ```bash
-go install github.com/jmeiracorbal/docker-blue-green/cmd/bluegreen@3815eb98b814c1093bc12ad0f53b6e9b8ce80d35
+ENGINE_REF=... # Commit completo mostrado por bluegreen version en el servidor
+go install -ldflags "-X github.com/jmeiracorbal/docker-blue-green/internal/buildinfo.revision=$ENGINE_REF" "github.com/jmeiracorbal/docker-blue-green/cmd/bluegreen@$ENGINE_REF"
 bluegreen init
 ```
 
@@ -135,7 +138,7 @@ ci:
 
 El comando `bluegreen configure --ci-runner-labels self-hosted,linux,x64,build` guarda la misma configuración. `bluegreen config check` rechaza etiquetas vacías, malformadas o duplicadas, y `bluegreen config export` publica la selección no sensible. Si no existe la sección `ci`, los workflows generados mantienen el comportamiento actual.
 
-Los workflows reutilizables aceptan `runner_labels_json` como array JSON. `bluegreen init --ci-runner-labels ...` genera el contrato y los workflows con el runner configurado; `bluegreen configure --ci-runner-labels ...` actualiza automáticamente `release.yml` y `blue-green.yml` cuando pertenecen al motor. Se seleccionan los cinco jobs, incluidos los de comprobación de secretos y control final, y se actualiza la referencia inmutable del motor cuando es necesario. Se conservan los jobs y campos ajenos; un workflow no gestionado o modificado concurrentemente provoca un error en vez de sobrescribirse. Si no existe `ci`, se conserva el comportamiento actual. La actualización es idempotente.
+Los workflows reutilizables aceptan `runner_labels_json` como array JSON. `bluegreen init --ci-runner-labels ...` genera el contrato y los workflows con el runner configurado; `bluegreen configure --ci-runner-labels ...` actualiza automáticamente `release.yml` y `blue-green.yml` cuando pertenecen al motor. Se seleccionan los cinco jobs, incluidos los de comprobación de secretos y control final, y se actualizan todas las referencias del motor al commit del ejecutable instalado, incluso si no hay runners personalizados. Se conservan los jobs y campos ajenos; un workflow no gestionado o modificado concurrentemente provoca un error en vez de sobrescribirse. Si no existe `ci`, se conserva el comportamiento actual. La actualización es idempotente.
 
 Los runners propios persistentes solo deben ejecutar código de confianza y disponer de Go, Docker Compose, Git, SSH y herramientas para construir imágenes OCI.
 
@@ -180,7 +183,7 @@ flowchart TD
     N --> O[Nuevo slot atiende tráfico]
 ```
 
-El workflow construye los servicios que incluyen una definición `build` en Compose, publica las imágenes versionadas y registra sus referencias por digest. Si se habilita el destino remoto, transfiere el paquete y el CLI mediante SSH y ejecuta el despliegue con la configuración declarativa.
+El workflow construye los servicios que incluyen una definición `build` en Compose, publica las imágenes versionadas y registra sus referencias por digest. Si se habilita el destino remoto, transfiere el paquete y el manifiesto de digests mediante SSH y ejecuta `/usr/local/bin/bluegreen` únicamente si su revisión coincide con la del workflow.
 
 En el servidor, la reconciliación de Edge es idempotente. Cada aplicación administra únicamente su fragmento `apps/<proyecto>.caddy`. El cambio de tráfico se realiza tras superar las operaciones del ciclo de vida y los healthchecks del slot inactivo. Si falla la publicación de rutas, el motor intenta restaurar la configuración anterior. Los servicios persistentes no se recrean al cambiar de slot.
 

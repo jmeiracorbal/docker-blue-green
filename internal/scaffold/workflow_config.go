@@ -7,19 +7,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 
+	"github.com/jmeiracorbal/docker-blue-green/internal/buildinfo"
 	"github.com/jmeiracorbal/docker-blue-green/internal/config"
 	"gopkg.in/yaml.v3"
 )
-
-// runnerCapableEngineRef is an immutable engine revision that understands both
-// the CI project contract and the reusable runner_labels_json input.
-const runnerCapableEngineRef = "55f051fc4f00f050e8dc43cd71995038b950f930"
-const legacyEngineRef = "007a49463462a310c825c79671653f4879273059"
-
-var gitCommitPattern = regexp.MustCompile(`^[a-f0-9]{40}$`)
 
 type WorkflowUpdate struct {
 	Path     string
@@ -36,16 +29,19 @@ func validateRunnerSelection(ci *config.CI) error {
 
 // generatedWorkflows uses the same structured rewrite for newly scaffolded
 // projects and existing consumer workflows. It never embeds a provider choice.
-func generatedWorkflows(ci *config.CI) ([]File, error) {
+func generatedWorkflows(ci *config.CI, revision string) ([]File, error) {
+	if !buildinfo.ValidRevision(revision) {
+		return nil, errors.New("workflow generation requires an immutable engine revision")
+	}
 	if err := validateRunnerSelection(ci); err != nil {
 		return nil, err
 	}
-	files := []File{publishWorkflowFile(), validationWorkflowFile()}
+	files := []File{publishWorkflowFile(revision), validationWorkflowFile(revision)}
 	if ci == nil {
 		return files, nil
 	}
 	for i, f := range files {
-		revised, err := updateRunnerWorkflow(f.Path, f.Data, ci.RunnerLabels)
+		revised, err := updateWorkflow(f.Path, f.Data, ci, revision)
 		if err != nil {
 			return nil, fmt.Errorf("generate %s: %w", f.Path, err)
 		}
@@ -54,11 +50,11 @@ func generatedWorkflows(ci *config.CI) ([]File, error) {
 	return files, nil
 }
 
-// PrepareWorkflowRunnerUpdate checks both managed files before any writes.
+// PrepareWorkflowUpdate checks both managed files before any writes.
 // It refuses missing, symlinked or unrelated files rather than replacing them.
-func PrepareWorkflowRunnerUpdate(root string, ci *config.CI) ([]WorkflowUpdate, error) {
-	if ci == nil {
-		return nil, nil
+func PrepareWorkflowUpdate(root string, ci *config.CI, revision string) ([]WorkflowUpdate, error) {
+	if !buildinfo.ValidRevision(revision) {
+		return nil, errors.New("workflow configuration requires an immutable engine revision")
 	}
 	if err := validateRunnerSelection(ci); err != nil {
 		return nil, err
@@ -77,7 +73,7 @@ func PrepareWorkflowRunnerUpdate(root string, ci *config.CI) ([]WorkflowUpdate, 
 		if err != nil {
 			return nil, err
 		}
-		next, err := updateRunnerWorkflow(path, current, ci.RunnerLabels)
+		next, err := updateWorkflow(path, current, ci, revision)
 		if err != nil {
 			return nil, fmt.Errorf("cannot reconcile %s: %w", path, err)
 		}
@@ -86,9 +82,9 @@ func PrepareWorkflowRunnerUpdate(root string, ci *config.CI) ([]WorkflowUpdate, 
 	return updates, nil
 }
 
-// ApplyWorkflowRunnerUpdate stages every changed YAML file before replacing any
+// ApplyWorkflowUpdate stages every changed YAML file before replacing any
 // source. Unchanged files are left untouched, preserving idempotence.
-func ApplyWorkflowRunnerUpdate(root string, updates []WorkflowUpdate) error {
+func ApplyWorkflowUpdate(root string, updates []WorkflowUpdate) error {
 	type staged struct{ target, temp string }
 	var staging []staged
 	defer func() {
@@ -147,10 +143,17 @@ func ApplyWorkflowRunnerUpdate(root string, updates []WorkflowUpdate) error {
 	return nil
 }
 
-func updateRunnerWorkflow(path string, source []byte, labels []string) ([]byte, error) {
-	encoded, err := json.Marshal(labels)
-	if err != nil {
-		return nil, err
+func updateWorkflow(path string, source []byte, ci *config.CI, revision string) ([]byte, error) {
+	if !buildinfo.ValidRevision(revision) {
+		return nil, errors.New("invalid engine revision")
+	}
+	var encoded string
+	if ci != nil {
+		value, err := json.Marshal(ci.RunnerLabels)
+		if err != nil {
+			return nil, err
+		}
+		encoded = string(value)
 	}
 	var document yaml.Node
 	if err := yaml.Unmarshal(source, &document); err != nil {
@@ -168,14 +171,17 @@ func updateRunnerWorkflow(path string, source []byte, labels []string) ([]byte, 
 	}
 	switch path {
 	case ".github/workflows/release.yml":
-		if err := setRunnerInput(jobs, "publish", "publish-images.yml", string(encoded)); err != nil {
-			return nil, err
-		}
-		if err := setRunnerInput(jobs, "deploy", "deploy-remote.yml", string(encoded)); err != nil {
-			return nil, err
+		for _, job := range []struct{ name, reusable string }{
+			{"publish", "publish-images.yml"},
+			{"deploy", "deploy-remote.yml"},
+		} {
+			if _, err := setReusableInput(jobs, job.name, job.reusable, encoded, revision); err != nil {
+				return nil, err
+			}
 		}
 	case ".github/workflows/blue-green.yml":
-		if err := setRunnerInput(jobs, "validate", "validate-consumer.yml", string(encoded)); err != nil {
+		previous, err := setReusableInput(jobs, "validate", "validate-consumer.yml", encoded, revision)
+		if err != nil {
 			return nil, err
 		}
 		for _, name := range []string{"repository-secrets", "blue-green"} {
@@ -187,43 +193,50 @@ func updateRunnerWorkflow(path string, source []byte, labels []string) ([]byte, 
 			if err != nil {
 				return nil, err
 			}
-			runsOn.Kind = yaml.SequenceNode
-			runsOn.Tag = "!!seq"
-			runsOn.Value = ""
-			runsOn.Content = nil
-			for _, label := range labels {
-				runsOn.Content = append(runsOn.Content, &yaml.Node{
-					Kind: yaml.ScalarNode, Tag: "!!str", Value: label,
-				})
+			if ci == nil {
+				runsOn.Kind, runsOn.Tag, runsOn.Value = yaml.ScalarNode, "!!str", "ubuntu-latest"
+				runsOn.Content = nil
+				runsOn.Style = 0
+			} else {
+				runsOn.Kind, runsOn.Tag, runsOn.Value = yaml.SequenceNode, "!!seq", ""
+				runsOn.Content = nil
+				runsOn.Style = 0
+				for _, label := range ci.RunnerLabels {
+					runsOn.Content = append(runsOn.Content, &yaml.Node{
+						Kind: yaml.ScalarNode, Tag: "!!str", Value: label,
+					})
+				}
 			}
 		}
-		// repository-secrets installs the CLI separately. Keep its engine SHA
-		// aligned with the executable used by reusable workflows.
 		secrets, _ := workflowEntry(jobs, "repository-secrets")
 		steps, err := workflowEntry(secrets, "steps")
 		if err != nil || steps.Kind != yaml.SequenceNode {
 			return nil, errors.New("repository-secrets must declare steps")
 		}
-		found := false
+		found := 0
 		for _, step := range steps.Content {
-			env, err := workflowEntry(step, "env")
+			env, err := optionalWorkflowEntry(step, "env")
 			if err != nil {
+				return nil, err
+			}
+			if env == nil {
 				continue
 			}
-			ref, err := workflowEntry(env, "ENGINE_REF")
+			ref, err := optionalWorkflowEntry(env, "ENGINE_REF")
 			if err != nil {
+				return nil, err
+			}
+			if ref == nil {
 				continue
 			}
-			if ref.Value == legacyEngineRef {
-				ref.Value = runnerCapableEngineRef
+			if ref.Kind != yaml.ScalarNode || ref.Value != previous {
+				return nil, errors.New("repository-secrets ENGINE_REF must match the validator revision")
 			}
-			if !gitCommitPattern.MatchString(ref.Value) {
-				return nil, errors.New("repository-secrets ENGINE_REF must be immutable")
-			}
-			found = true
+			ref.Value = revision
+			found++
 		}
-		if !found {
-			return nil, errors.New("repository-secrets must declare ENGINE_REF")
+		if found != 1 {
+			return nil, errors.New("repository-secrets must declare exactly one ENGINE_REF")
 		}
 	default:
 		return nil, fmt.Errorf("unsupported managed workflow %s", path)
@@ -231,58 +244,59 @@ func updateRunnerWorkflow(path string, source []byte, labels []string) ([]byte, 
 	return yaml.Marshal(&document)
 }
 
-func setRunnerInput(jobs *yaml.Node, jobName, reusableName, encoded string) error {
+func setReusableInput(jobs *yaml.Node, jobName, reusableName, encoded, revision string) (string, error) {
 	job, err := workflowEntry(jobs, jobName)
 	if err != nil {
-		return err
+		return "", err
 	}
 	uses, err := workflowEntry(job, "uses")
 	if err != nil {
-		return err
+		return "", err
 	}
 	prefix := "jmeiracorbal/docker-blue-green/.github/workflows/" + reusableName + "@"
-	if !strings.HasPrefix(uses.Value, prefix) {
-		return fmt.Errorf("%s must call managed reusable workflow %s", jobName, reusableName)
+	if uses.Kind != yaml.ScalarNode || !strings.HasPrefix(uses.Value, prefix) {
+		return "", fmt.Errorf("%s must call managed reusable workflow %s", jobName, reusableName)
 	}
 	ref := strings.TrimPrefix(uses.Value, prefix)
-	if !gitCommitPattern.MatchString(ref) {
-		return fmt.Errorf("%s must pin an immutable engine commit", jobName)
+	if !buildinfo.ValidRevision(ref) {
+		return "", fmt.Errorf("%s must pin an immutable engine commit", jobName)
 	}
 	with, err := workflowEntry(job, "with")
 	if err != nil {
-		return err
-	}
-	if with.Kind != yaml.MappingNode {
-		return fmt.Errorf("%s with must be a mapping", jobName)
+		return "", err
 	}
 	engine, err := workflowEntry(with, "engine_ref")
 	if err != nil {
-		return err
+		return "", err
 	}
-	if engine.Value != ref {
-		return fmt.Errorf("%s uses and engine_ref differ", jobName)
+	if engine.Kind != yaml.ScalarNode || engine.Value != ref {
+		return "", fmt.Errorf("%s uses and engine_ref differ", jobName)
 	}
-	if ref == legacyEngineRef {
-		ref = runnerCapableEngineRef
-		uses.Value = prefix + ref
-		engine.Value = ref
-	}
+	uses.Value = prefix + revision
+	engine.Value = revision
 	value, err := optionalWorkflowEntry(with, "runner_labels_json")
 	if err != nil {
-		return err
+		return "", err
 	}
-	if value == nil {
+	if encoded == "" {
+		if value != nil {
+			for i := 0; i+1 < len(with.Content); i += 2 {
+				if with.Content[i].Value == "runner_labels_json" {
+					with.Content = append(with.Content[:i], with.Content[i+2:]...)
+					break
+				}
+			}
+		}
+	} else if value == nil {
 		with.Content = append(with.Content,
 			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "runner_labels_json"},
 			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: encoded},
 		)
 	} else {
-		value.Kind = yaml.ScalarNode
-		value.Tag = "!!str"
-		value.Value = encoded
+		value.Kind, value.Tag, value.Value = yaml.ScalarNode, "!!str", encoded
 		value.Content = nil
 	}
-	return nil
+	return ref, nil
 }
 
 func workflowEntry(mapping *yaml.Node, key string) (*yaml.Node, error) {

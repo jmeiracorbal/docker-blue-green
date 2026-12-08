@@ -68,7 +68,8 @@ func TestRenderReconciliationTimer(t *testing.T) {
     for _,want:=range []string{
         "User=deploy",
         "secrets reconcile --project myapp",
-        "/home/deploy/.local/share/docker-blue-green/myapp/bluegreen",
+        "ExecStart=/usr/local/bin/bluegreen secrets reconcile",
+        "ConditionPathExists=/usr/local/bin/bluegreen",
         "ConditionPathExists=/home/deploy/.local/share/docker-blue-green/myapp/.env",
     }{
         if !strings.Contains(unit,want){t.Errorf("unit missing %q",want)}

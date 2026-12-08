@@ -1,0 +1,194 @@
+#!/usr/bin/env bash
+# Full installer acceptance test. Only run on disposable GitHub-hosted VMs.
+set -euo pipefail
+
+[[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted ]] || {
+    echo "This test requires a disposable GitHub-hosted runner" >&2
+    exit 1
+}
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+script="$root/scripts/test-provision.sh"
+
+# Substitute only the unreleased GitHub assets. The production installer
+# performs its real platform, package, integrity, SSH and provisioning steps.
+if [[ "${1:-}" == --execute-installer ]]; then
+    [[ "$EUID" == 0 && $# -ge 3 ]] || exit 1
+    assets=$2
+    shift 2
+    source "$root/installer.sh"
+    download_release_asset() {
+        local version=$1 name=$2 destination=$3
+        [[ "$version" == v0.0.0-ci || "$version" == v0.0.1-ci ]] || die "Unexpected fixture release"
+        cp -- "$assets/$name" "$destination"
+    }
+    main "$@"
+    exit
+fi
+
+[[ $# == 0 && "$EUID" != 0 ]] || exit 1
+account=bluegreen-provision-ci
+binary=/usr/local/bin/bluegreen
+home="/home/$account"
+base="$home/.local/share/docker-blue-green"
+if getent passwd "$account" >/dev/null || [[ -e "$binary" || -L "$binary" ]]; then
+    echo "Refusing to overwrite an existing account or engine" >&2
+    exit 1
+fi
+# The hosted runner image contains Docker. Remove only its preinstalled
+# runtime on this disposable machine to exercise the real APT bootstrap.
+# No user/production server runs this script.
+if command -v docker >/dev/null; then
+    [[ -z "$(docker ps -aq)" && -z "$(docker volume ls -q)" ]] || {
+        echo "Refusing to reset a runner with containers or volumes" >&2
+        exit 1
+    }
+fi
+[[ -z "${SSH_CONNECTION:-}" ]] || exit 1
+tmp=$(mktemp -d "$RUNNER_TEMP/bluegreen-provision.XXXXXXXX")
+cleanup() {
+    local result=$?
+    trap - EXIT
+    if getent passwd "$account" >/dev/null; then
+        if sudo test -f "$base/edge/compose.yml"; then
+            sudo docker compose --env-file "$base/edge/.env" -f "$base/edge/compose.yml" down --volumes --remove-orphans || result=1
+        fi
+        # SSH authentication creates a logind session and a per-user
+        # systemd manager that can outlive the completed SSH command.
+        # Terminate the dedicated test account's sessions before deleting it.
+        local uid sessions attempt
+        uid=$(id -u "$account")
+        if sessions=$(loginctl list-users --no-legend); then
+            if awk -v uid="$uid" '$1 == uid { found=1 } END { exit !found }' <<< "$sessions"; then
+                sudo loginctl terminate-user "$uid" || result=1
+            fi
+        else
+            result=1
+        fi
+        for attempt in {1..30}; do
+            if ! sudo pgrep -u "$uid" >/dev/null; then
+                break
+            fi
+            sleep 1
+        done
+        if sudo pgrep -u "$uid" >/dev/null; then
+            echo "Test account still has running processes after session termination" >&2
+            sudo ps -u "$uid" -o pid,ppid,stat,comm >&2
+            result=1
+        else
+            sudo userdel -r "$account" || result=1
+        fi
+        if getent passwd "$account" >/dev/null || [[ -e "$home" ]]; then
+            echo "Test account or home directory was not removed" >&2
+            result=1
+        fi
+    fi
+    sudo rm -f -- "$binary" || result=1
+    rm -rf -- "$tmp" || result=1
+    exit "$result"
+}
+trap cleanup EXIT
+for service in docker.socket docker.service containerd.service ssh.socket ssh.service; do
+    if [[ "$(systemctl show -p LoadState --value "$service")" == loaded ]]; then
+        sudo systemctl stop "$service"
+    fi
+done
+packages=()
+for pkg in docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin docker-ce-rootless-extras docker.io docker-compose docker-compose-v2 docker-doc docker-buildx podman-docker containerd runc moby-engine moby-cli moby-containerd moby-runc moby-buildx moby-compose openssh-server; do
+    if [[ "$(dpkg-query -W -f='${db:Status-Status}' "$pkg" 2>/dev/null || true)" == installed ]]; then
+        packages+=("$pkg")
+    fi
+done
+if (("${#packages[@]}")); then
+    sudo env DEBIAN_FRONTEND=noninteractive apt-get purge -y "${packages[@]}"
+fi
+sudo rm -rf /var/lib/docker /var/lib/containerd
+sudo rm -f /etc/apt/sources.list.d/docker.list /etc/apt/sources.list.d/docker.sources /etc/apt/keyrings/docker.asc
+hash -r
+! command -v docker >/dev/null
+test ! -e /var/lib/docker
+test ! -e /var/lib/containerd
+test "$(dpkg-query -W -f='${db:Status-Status}' openssh-server 2>/dev/null || true)" != installed
+
+version=v0.0.0-ci
+revision=$(git -C "$root" rev-parse HEAD)
+arch=$(dpkg --print-architecture)
+asset=bluegreen-linux-$arch
+bash "$root/scripts/build-release.sh" "$version" "$tmp/release"
+ssh-keygen -q -t ed25519 -N "" -f "$tmp/ci-key"
+install_release() {
+    local assets=$1 selected=$2 project=$3
+    shift 3
+    sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT bash "$script" --execute-installer "$assets" \
+        --version "$selected" --user "$account" --project "$project" \
+        --public-key-file "$tmp/ci-key.pub" "$@" </dev/null
+}
+expect_error() {
+    local message=$1 output
+    shift
+    if output=$("$@" 2>&1); then
+        echo "Unexpected installer success" >&2
+        exit 1
+    fi
+    printf '%s\n' "$output"
+    grep -Fq "$message" <<< "$output"
+}
+
+# A corrupt binary must fail before installing packages or creating accounts.
+cp -a "$tmp/release" "$tmp/corrupt"
+printf 'corrupt' >> "$tmp/corrupt/$asset"
+expect_error "Binary integrity check failed" install_release "$tmp/corrupt" "$version" first --acme-email ci@example.invalid
+! command -v docker >/dev/null
+! getent passwd "$account" >/dev/null
+test ! -e "$binary"
+
+# Interrupt the first provisioning at a real configuration boundary: after
+# packages, verified binary and account exist, but before Edge is established.
+expect_error "Edge requires CADDY_ACME_EMAIL" install_release "$tmp/release" "$version" first
+test -x "$binary"
+sudo test ! -e "$base/first/.env"
+docker --version
+sudo docker info >/dev/null
+sudo "$binary" version --require-revision "$revision"
+# The installer must validate SSH even on a socket-activated host, before
+# the first authenticated connection has started ssh.service.
+sudo test -d /run/sshd
+test "$(sudo stat -c '%u' /run/sshd)" = 0
+sudo /usr/sbin/sshd -t
+# Rerun the same installer against the partially prepared machine.
+install_release "$tmp/release" "$version" first --acme-email ci@example.invalid
+test "$(sudo stat -c '%u:%a' "$binary")" = 0:755
+test "$(sudo stat -c '%U:%a' "$home/.ssh/authorized_keys")" = "$account:600"
+test "$(sudo cat "$home/.ssh/authorized_keys" | wc -l)" = 1
+
+# Preserve actual existing configuration, credentials and installed binary.
+sudo runuser -u "$account" -- sh -c 'printf "%s\n" APP_MODE=production >> "$1"' sh "$base/first/.env"
+before=$(sudo sha256sum "$binary" "$base/first/.env" "$home/.ssh/authorized_keys")
+install_release "$tmp/release" "$version" first --acme-email ci@example.invalid
+test "$(sudo sha256sum "$binary" "$base/first/.env" "$home/.ssh/authorized_keys")" = "$before"
+install_release "$tmp/release" "$version" second
+sudo cmp "$base/edge/.env" "$base/second/.env"
+test "$(sudo stat -c '%U:%a' "$base/second/.env")" = "$account:600"
+sudo test ! -e "$base/first/bluegreen"
+sudo test ! -e "$base/second/bluegreen"
+
+expect_error "conflicts with existing Edge settings" sudo runuser -u "$account" -- "$binary" server project --project conflict --http-port 19080
+sudo test ! -e "$base/conflict/.env"
+test "$(sudo docker ps -q --filter label=com.docker.compose.project=bluegreen-edge | wc -l)" = 1
+sudo docker compose --env-file "$base/edge/.env" -f "$base/edge/compose.yml" exec -T caddy caddy validate --config /etc/caddy/Caddyfile
+sudo docker compose --env-file "$base/edge/.env" -f "$base/edge/compose.yml" exec -T caddy wget -qO- http://127.0.0.1:2019/config/ >/dev/null
+
+# Verify actual key authentication and Docker access, not only file creation.
+printf '127.0.0.1 %s\n' "$(sudo cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub)" > "$tmp/known_hosts"
+ssh -i "$tmp/ci-key" -o UserKnownHostsFile="$tmp/known_hosts" -o StrictHostKeyChecking=yes \
+    -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=10 \
+    "$account@127.0.0.1" "$binary version --require-revision $revision && docker info >/dev/null"
+
+# A different, correctly checksummed release is not an implicit upgrade.
+mkdir "$tmp/other"
+(cd "$root" && CGO_ENABLED=0 go build -trimpath \
+    -ldflags "-X github.com/jmeiracorbal/docker-blue-green/internal/buildinfo.version=v0.0.1-ci -X github.com/jmeiracorbal/docker-blue-green/internal/buildinfo.revision=$revision" \
+    -o "$tmp/other/$asset" ./cmd/bluegreen)
+(cd "$tmp/other" && sha256sum "$asset" > SHA256SUMS)
+expect_error "A different Blue-Green binary is installed" install_release "$tmp/other" v0.0.1-ci first --acme-email ci@example.invalid
+test "$(sudo sha256sum "$binary" "$base/first/.env" "$home/.ssh/authorized_keys")" = "$before"
+echo "Full installer acceptance test passed on $(uname -m)"

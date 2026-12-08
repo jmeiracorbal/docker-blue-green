@@ -240,3 +240,5 @@ A route/secret rollback does **not** reverse database migrations, external side 
 | Actual deployment | Mounted values, lifecycle and healthchecks before routing | Reversibility of database migrations or external effects |
 
 Related documentation: [deployment lifecycle](README.md), [main README](../README.md), [OpenBao proxy](../internal/openbao/provision.go), [secret delivery](../internal/deploy/secrets.go), [OpenBao integration tests](../.github/workflows/test-openbao.yml).
+
+The reconciler uses the host-wide `/usr/local/bin/bluegreen` installed by the server installer. Before switching an existing installation to the new workflows, explicitly migrate any older systemd reconciliation unit that invokes a per-project binary; stop its timer, verify that no reconciliation or deployment is running, install the matching host engine, update the unit's executable and condition path, reload systemd and re-enable the timer. Existing divergent units are not silently overwritten by proxy setup.

@@ -18,10 +18,16 @@ jobs:
           go-version-file: go.mod
       - run: go test ./...
       - run: go vet ./...
+      - name: Validate installer and integrity checks
+        run: |
+          bash -n installer.sh
+          bash -n scripts/test-installer.sh
+          bash scripts/test-installer.sh
       - name: Validate GitHub workflows
         run: |
           go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7 .github/workflows/*.yml
-      - run: go build -o bluegreen ./cmd/bluegreen
+      - name: Build revision-stamped CLI
+        run: go build -ldflags "-X github.com/jmeiracorbal/docker-blue-green/internal/buildinfo.revision=$(git rev-parse HEAD)" -o bluegreen ./cmd/bluegreen
       - name: Verify generated Compose manifests
         run: |
           mkdir -p "$RUNNER_TEMP/bluegreen-smoke"
@@ -47,6 +53,11 @@ jobs:
           test -s "$RUNNER_TEMP/bluegreen-smoke/.github/workflows/release.yml"
           test -s "$RUNNER_TEMP/bluegreen-smoke/.github/workflows/blue-green.yml"
           test -s "$RUNNER_TEMP/bluegreen-smoke/.github/blue-green.env"
+          revision=$(git rev-parse HEAD)
+          test "$(grep -c "@$revision" "$RUNNER_TEMP/bluegreen-smoke/.github/workflows/release.yml")" = 2
+          test "$(grep -c "engine_ref: $revision" "$RUNNER_TEMP/bluegreen-smoke/.github/workflows/release.yml")" = 2
+          grep -q "validate-consumer.yml@$revision" "$RUNNER_TEMP/bluegreen-smoke/.github/workflows/blue-green.yml"
+          grep -q "ENGINE_REF: $revision" "$RUNNER_TEMP/bluegreen-smoke/.github/workflows/blue-green.yml"
           go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7 "$RUNNER_TEMP/bluegreen-smoke/.github/workflows/release.yml" "$RUNNER_TEMP/bluegreen-smoke/.github/workflows/blue-green.yml"
           docker compose -f "$RUNNER_TEMP/bluegreen-smoke/deploy/compose.yml" config --no-interpolate --quiet
       - name: Validate generated CI Compose contract

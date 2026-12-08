@@ -2,6 +2,7 @@ package deploycli
 
 import (
     "bytes"
+    "io"
     "encoding/base64"
     "os"
     "path/filepath"
@@ -13,9 +14,23 @@ import (
     "gopkg.in/yaml.v3"
 )
 
+const testEngineRef = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+func configureTest(args []string, input io.Reader, output io.Writer) error {
+    return Configure(args,input,output,testEngineRef)
+}
+
 func prepareProject(t *testing.T,root string,service string) {
     t.Helper()
     if err:=os.MkdirAll(filepath.Join(root,"deploy"),0755);err!=nil{t.Fatal(err)}
+    generated,err:=scaffold.Generate(scaffold.Options{EngineRef:testEngineRef})
+    if err!=nil{t.Fatal(err)}
+    for _,file:=range generated {
+        if !strings.HasPrefix(file.Path,".github/workflows/"){continue}
+        target:=filepath.Join(root,file.Path)
+        if err:=os.MkdirAll(filepath.Dir(target),0755);err!=nil{t.Fatal(err)}
+        if err:=os.WriteFile(target,file.Data,0644);err!=nil{t.Fatal(err)}
+    }
     compose:="name: \"${PROJECT_NAME}-${DEPLOYMENT_SLOT}\"\nservices:\n  "+service+":\n    image: \"${"+strings.ToUpper(service)+"_IMAGE}\"\n    healthcheck:\n      test: [\"CMD\", \"true\"]\n    networks:\n      edge:\n        aliases: [\"${PROJECT_NAME}-${DEPLOYMENT_SLOT}-"+service+"\"]\nnetworks:\n  edge:\n    external: true\n    name: \"${DEPLOY_NETWORK}\"\n"
     if err:=os.WriteFile(filepath.Join(root,"deploy","compose.yml"),[]byte(compose),0644);err!=nil{t.Fatal(err)}
 }
@@ -34,8 +49,8 @@ func TestConfigureUniformProjectManifest(t *testing.T) {
     args:=[]string{"--dir",root,"--project","myapp","--host","api.example.com","--service","api","--port","8000",
         "--registry-host","ghcr.io","--registry-repository","team/myapp","--registry-username","ci-publisher"}
     var output bytes.Buffer
-    if err:=Configure(args,strings.NewReader(""),&output);err!=nil{t.Fatal(err)}
-    if err:=Configure(args,strings.NewReader(""),&output);err!=nil{t.Fatal(err)}
+    if err:=configureTest(args,strings.NewReader(""),&output);err!=nil{t.Fatal(err)}
+    if err:=configureTest(args,strings.NewReader(""),&output);err!=nil{t.Fatal(err)}
     cfg,err:=config.Load(root)
     if err!=nil{t.Fatal(err)}
     if len(cfg.Routes)!=1 || cfg.Project!="myapp" || cfg.Registry==nil || cfg.Registry.Host!="ghcr.io"{
@@ -44,7 +59,7 @@ func TestConfigureUniformProjectManifest(t *testing.T) {
     var exported bytes.Buffer
     if err:=Config([]string{"export","--dir",root},&exported);err!=nil{t.Fatal(err)}
     if !strings.Contains(exported.String(),`"api.example.com"`){t.Fatal(exported.String())}
-    if err:=Configure([]string{"--dir",root,"--project","other"},strings.NewReader(""),&bytes.Buffer{});err==nil{
+    if err:=configureTest([]string{"--dir",root,"--project","other"},strings.NewReader(""),&bytes.Buffer{});err==nil{
         t.Fatal("accepted changed project identity")
     }
 }
@@ -55,7 +70,7 @@ func TestConfigureGuided(t *testing.T) {
     if err:=saveConfigured(root,config.Document{Version:1});err!=nil{t.Fatal(err)}
     answers:=strings.NewReader("myapp\napp.example.com\nweb\n3000\nghcr.io\nteam/myapp\npublisher\nno\n")
     var prompts bytes.Buffer
-    if err:=Configure([]string{"--dir",root},answers,&prompts);err!=nil{t.Fatal(err)}
+    if err:=configureTest([]string{"--dir",root},answers,&prompts);err!=nil{t.Fatal(err)}
     if !strings.Contains(prompts.String(),"Public hostname:"){t.Fatalf("missing prompts: %s",prompts.String())}
     cfg,err:=config.Load(root)
     if err!=nil || cfg.Routes[0].Port!=3000 {t.Fatalf("guided config: %+v %v",cfg,err)}
@@ -68,7 +83,7 @@ func TestIncompleteConfigRejected(t *testing.T) {
     if err:=Config([]string{"check","--dir",root},&bytes.Buffer{});err==nil{
         t.Fatal("accepted unfinished configuration")
     }
-    if err:=Configure([]string{"--dir",root,"--project","myapp","--host","invalid..host",
+    if err:=configureTest([]string{"--dir",root,"--project","myapp","--host","invalid..host",
         "--service","api","--port","8000"},strings.NewReader(""),&bytes.Buffer{});err==nil {
         t.Fatal("accepted invalid route")
     }
@@ -85,10 +100,10 @@ func TestConfigureRemoteDeploymentAndDisable(t *testing.T) {
     knownHost:="deploy.example.com ssh-ed25519 "+base64.StdEncoding.EncodeToString([]byte("verified-public-host-key-fixture"))
     args:=[]string{"--dir",root,"--deploy-host","deploy.example.com","--deploy-user","deploy",
         "--deploy-port","22","--deploy-known-hosts",knownHost}
-    if err:=Configure(args,strings.NewReader(""),&bytes.Buffer{});err!=nil{t.Fatal(err)}
+    if err:=configureTest(args,strings.NewReader(""),&bytes.Buffer{});err!=nil{t.Fatal(err)}
     cfg,err:=config.Load(root)
     if err!=nil || cfg.Deployment==nil || !cfg.Deployment.Enabled {t.Fatalf("remote config not saved: %+v %v",cfg,err)}
-    if err:=Configure([]string{"--dir",root,"--deploy-disabled"},strings.NewReader(""),&bytes.Buffer{});err!=nil{t.Fatal(err)}
+    if err:=configureTest([]string{"--dir",root,"--deploy-disabled"},strings.NewReader(""),&bytes.Buffer{});err!=nil{t.Fatal(err)}
     cfg,err=config.Load(root)
     if err!=nil || cfg.Deployment!=nil{t.Fatal("remote deployment not disabled",err)}
 }
@@ -103,7 +118,7 @@ func TestRejectPartialRegistryAndRemoteFlags(t *testing.T) {
         {"--dir",root,"--deploy-host","example.com"},
         {"--dir",root,"--deploy-disabled","--deploy-host","example.com"},
     } {
-        if err:=Configure(args,strings.NewReader(""),&bytes.Buffer{});err==nil {
+        if err:=configureTest(args,strings.NewReader(""),&bytes.Buffer{});err==nil {
             t.Fatalf("accepted partial configuration: %v",args)
         }
     }
@@ -119,7 +134,7 @@ func TestConfigCheckRequiresRegistry(t *testing.T) {
     if err:=Config([]string{"check","--dir",root},&bytes.Buffer{});err==nil{
         t.Fatal("configuration was marked publishable without OCI registry")
     }
-    if err:=Configure([]string{"--dir",root,
+    if err:=configureTest([]string{"--dir",root,
         "--registry-host","ghcr.io","--registry-repository","company/demo",
         "--registry-username","ci-publisher"},strings.NewReader(""),&bytes.Buffer{});err!=nil{
         t.Fatal(err)
@@ -136,7 +151,7 @@ func TestConfigureRunnerLabelsFromProjectContract(t *testing.T) {
         Registry:&config.Registry{Host:"ghcr.io",Repository:"team/demo",Username:"publisher"},
     }
     if err:=saveConfigured(root,existing);err!=nil{t.Fatal(err)}
-    generated,err:=scaffold.Generate(scaffold.Options{})
+    generated,err:=scaffold.Generate(scaffold.Options{EngineRef:testEngineRef})
     if err!=nil{t.Fatal(err)}
     for _,file:=range generated {
         if file.Path!=".github/workflows/release.yml" && file.Path!=".github/workflows/blue-green.yml" {continue}
@@ -145,7 +160,7 @@ func TestConfigureRunnerLabelsFromProjectContract(t *testing.T) {
         if err:=os.WriteFile(target,file.Data,0644);err!=nil{t.Fatal(err)}
     }
     configure:=func(labels string) error {
-        return Configure([]string{"--dir",root,"--ci-runner-labels",labels},
+        return configureTest([]string{"--dir",root,"--ci-runner-labels",labels},
             strings.NewReader(""),&bytes.Buffer{})
     }
     if err:=configure("self-hosted, linux, x64, build-01");err!=nil{t.Fatal(err)}

@@ -11,6 +11,9 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+const testEngineRef = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+const previousEngineRef = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
 func runnerWorkflowNode(t *testing.T, content []byte, path ...string) *yaml.Node {
 	t.Helper()
 	var root yaml.Node
@@ -49,14 +52,14 @@ func mustReusableRunner(t *testing.T, content []byte, job string, labels string)
 	}
 	uses := runnerWorkflowNode(t, content, "jobs", job, "uses")
 	ref := runnerWorkflowNode(t, content, "jobs", job, "with", "engine_ref")
-	if !strings.HasSuffix(uses.Value, "@"+runnerCapableEngineRef) || ref.Value != runnerCapableEngineRef {
+	if !strings.HasSuffix(uses.Value, "@"+testEngineRef) || ref.Value != testEngineRef {
 		t.Fatalf("%s must pin same CI-capable engine in uses and engine_ref", job)
 	}
 }
 
 func TestGenerateRunnersFromCanonicalCIContract(t *testing.T) {
 	ci := &config.CI{RunnerLabels: []string{"self-hosted", "linux", "x64", "custom"}}
-	files, err := Generate(Options{CI: ci})
+	files, err := Generate(Options{EngineRef: testEngineRef,CI: ci})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +87,7 @@ func TestGenerateRunnersFromCanonicalCIContract(t *testing.T) {
 			continue
 		}
 		ref, err := workflowEntry(env, "ENGINE_REF")
-		if err == nil && ref.Value == runnerCapableEngineRef {
+		if err == nil && ref.Value == testEngineRef {
 			found = true
 		}
 	}
@@ -92,21 +95,21 @@ func TestGenerateRunnersFromCanonicalCIContract(t *testing.T) {
 		t.Fatal("locally installed CLI must use CI-capable engine")
 	}
 
-	original, err := Generate(Options{})
+	original, err := Generate(Options{EngineRef: testEngineRef,})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal([]byte(find(original, ".github/workflows/release.yml")), publishWorkflowFile().Data) {
+	if !bytes.Equal([]byte(find(original, ".github/workflows/release.yml")), publishWorkflowFile(testEngineRef).Data) {
 		t.Fatal("initializing without CI settings must retain the established workflow template")
 	}
-	if _, err := Generate(Options{CI: &config.CI{RunnerLabels: []string{"invalid label"}}}); err == nil {
+	if _, err := Generate(Options{EngineRef: testEngineRef,CI: &config.CI{RunnerLabels: []string{"invalid label"}}}); err == nil {
 		t.Fatal("invalid CI labels accepted by init")
 	}
 }
 
 func writeManagedWorkflowFixtures(t *testing.T, root string) {
 	t.Helper()
-	for _, file := range []File{publishWorkflowFile(), validationWorkflowFile()} {
+	for _, file := range []File{publishWorkflowFile(previousEngineRef), validationWorkflowFile(previousEngineRef)} {
 		target := filepath.Join(root, file.Path)
 		if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
 			t.Fatal(err)
@@ -131,14 +134,14 @@ func TestReconcileWorkflowRunnersPreservesJobsAndIsIdempotent(t *testing.T) {
 		t.Fatal(err)
 	}
 	ci := &config.CI{RunnerLabels: []string{"self-hosted", "linux", "x64", "shared"}}
-	updates, err := PrepareWorkflowRunnerUpdate(root, ci)
+	updates, err := PrepareWorkflowUpdate(root, ci, testEngineRef)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(updates) != 2 {
 		t.Fatalf("expected 2 generated workflow updates, got %d", len(updates))
 	}
-	if err := ApplyWorkflowRunnerUpdate(root, updates); err != nil {
+	if err := ApplyWorkflowUpdate(root, updates); err != nil {
 		t.Fatal(err)
 	}
 	release, err := os.ReadFile(releasePath)
@@ -159,7 +162,7 @@ func TestReconcileWorkflowRunnersPreservesJobsAndIsIdempotent(t *testing.T) {
 	for _, job := range []string{"repository-secrets", "blue-green"} {
 		mustRunnerLabels(t, gate, job, ci.RunnerLabels)
 	}
-	again, err := PrepareWorkflowRunnerUpdate(root, ci)
+	again, err := PrepareWorkflowUpdate(root, ci, testEngineRef)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,7 +171,7 @@ func TestReconcileWorkflowRunnersPreservesJobsAndIsIdempotent(t *testing.T) {
 			t.Fatalf("second reconciliation rewrites %s", file.Path)
 		}
 	}
-	if err := ApplyWorkflowRunnerUpdate(root, again); err != nil {
+	if err := ApplyWorkflowUpdate(root, again); err != nil {
 		t.Fatal(err)
 	}
 	snapshots, err := filepath.Glob(filepath.Join(root, ".github/workflows/.bluegreen-workflow-*"))
@@ -180,7 +183,7 @@ func TestReconcileWorkflowRunnersPreservesJobsAndIsIdempotent(t *testing.T) {
 func TestReconcileWorkflowRunnersRejectsNonManagedOrModifiedFiles(t *testing.T) {
 	root := t.TempDir()
 	ci := &config.CI{RunnerLabels: []string{"self-hosted", "linux", "x64", "build"}}
-	if _, err := PrepareWorkflowRunnerUpdate(root, ci); err == nil {
+	if _, err := PrepareWorkflowUpdate(root, ci, testEngineRef); err == nil {
 		t.Fatal("accepted missing managed workflows")
 	}
 	writeManagedWorkflowFixtures(t, root)
@@ -196,20 +199,20 @@ func TestReconcileWorkflowRunnersRejectsNonManagedOrModifiedFiles(t *testing.T) 
 	if err := os.WriteFile(releasePath, unmanaged, 0644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := PrepareWorkflowRunnerUpdate(root, ci); err == nil {
+	if _, err := PrepareWorkflowUpdate(root, ci, testEngineRef); err == nil {
 		t.Fatal("accepted an unrelated publisher workflow")
 	}
 	if err := os.WriteFile(releasePath, release, 0644); err != nil {
 		t.Fatal(err)
 	}
-	updates, err := PrepareWorkflowRunnerUpdate(root, ci)
+	updates, err := PrepareWorkflowUpdate(root, ci, testEngineRef)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(releasePath, append(release, []byte("\n# modified concurrently\n")...), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := ApplyWorkflowRunnerUpdate(root, updates); err == nil {
+	if err := ApplyWorkflowUpdate(root, updates); err == nil {
 		t.Fatal("overwrote workflow modified after preflight")
 	}
 	// A symlink at a generated path must never be accepted as a target.
@@ -219,7 +222,47 @@ func TestReconcileWorkflowRunnersRejectsNonManagedOrModifiedFiles(t *testing.T) 
 	if err := os.Symlink(filepath.Join(root, ".github/workflows/blue-green.yml"), releasePath); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := PrepareWorkflowRunnerUpdate(root, ci); err == nil {
+	if _, err := PrepareWorkflowUpdate(root, ci, testEngineRef); err == nil {
 		t.Fatal("followed symlink to managed workflow")
+	}
+}
+
+func TestReconcileEngineWithoutCustomRunners(t *testing.T) {
+	root := t.TempDir()
+	writeManagedWorkflowFixtures(t, root)
+	updates, err := PrepareWorkflowUpdate(root, nil, testEngineRef)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, update := range updates {
+		if bytes.Contains(update.Data, []byte(previousEngineRef)) ||
+			!bytes.Contains(update.Data, []byte(testEngineRef)) {
+			t.Fatalf("workflow revision not reconciled: %s", update.Path)
+		}
+	}
+	if err := ApplyWorkflowUpdate(root, updates); err != nil {
+		t.Fatal(err)
+	}
+	again, err := PrepareWorkflowUpdate(root, nil, testEngineRef)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, update := range again {
+		if !bytes.Equal(update.Original, update.Data) {
+			t.Fatalf("non-idempotent revision update: %s", update.Path)
+		}
+	}
+	gate := []byte(validationWorkflowFile(previousEngineRef).Data)
+	broken := bytes.Replace(gate, []byte("ENGINE_REF: "+previousEngineRef), []byte("ENGINE_REF: "+testEngineRef), 1)
+	if _, err := updateWorkflow(".github/workflows/blue-green.yml", broken, nil, testEngineRef); err == nil {
+		t.Fatal("accepted inconsistent validator and secret-check revisions")
+	}
+}
+
+func TestGenerateRequiresEngineRevision(t *testing.T) {
+	for _, ref := range []string{"", "main", "v1.2.3", "aaaaaaaaaaaa"} {
+		if _, err := Generate(Options{EngineRef: ref}); err == nil {
+			t.Fatalf("accepted non-immutable revision %q", ref)
+		}
 	}
 }
