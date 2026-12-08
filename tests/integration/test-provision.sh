@@ -6,8 +6,8 @@ set -euo pipefail
     echo "This test requires a disposable GitHub-hosted runner" >&2
     exit 1
 }
-root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-script="$root/scripts/test-provision.sh"
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+script="$root/tests/integration/test-provision.sh"
 
 # Substitute only the unreleased GitHub assets. The production installer
 # performs its real platform, package, integrity, SSH and provisioning steps.

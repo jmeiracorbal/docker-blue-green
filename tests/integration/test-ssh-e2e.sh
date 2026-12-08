@@ -2,8 +2,8 @@
 set -euo pipefail
 
 # End-to-end SSH and Docker test on a disposable GitHub-hosted Linux runner.
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-FIXTURE="$ROOT/examples/remote-e2e"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+FIXTURE="$ROOT/tests/fixtures/remote-e2e"
 TMP="$(mktemp -d)"
 SSH_PORT=22222
 REGISTRY_PORT=5005

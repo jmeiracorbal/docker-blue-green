@@ -1,0 +1,15 @@
+[Unit]
+Description=Reconcile OpenBao secrets for %s
+Requires=bluegreen-openbao-%s.service
+After=bluegreen-openbao-%s.service docker.service
+Wants=docker.service
+ConditionPathExists=%s/.bluegreen/state.json
+ConditionPathExists=%s/deploy/bluegreen.yml
+ConditionPathExists=%s/.env
+ConditionPathExists=/usr/local/bin/bluegreen
+
+[Service]
+Type=oneshot
+User=%s
+ExecStart=/usr/local/bin/bluegreen secrets reconcile --project %s --dir %s
+NoNewPrivileges=yes

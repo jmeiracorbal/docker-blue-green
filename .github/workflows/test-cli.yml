@@ -21,8 +21,8 @@ jobs:
       - name: Validate installer and integrity checks
         run: |
           bash -n installer.sh
-          bash -n scripts/test-installer.sh
-          bash scripts/test-installer.sh
+          bash -n tests/integration/test-installer.sh
+          bash tests/integration/test-installer.sh
       - name: Validate GitHub workflows
         run: |
           go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7 .github/workflows/*.yml

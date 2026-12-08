@@ -1,6 +1,6 @@
 # Project integration and deployment lifecycle
 
-[Main README](../README.md) · [Getting started](getting-started.md) · **English** · [Español](README.es.md) · [Secrets lifecycle](secrets.md) · [Shared Edge](../edge/README.md)
+[Main README](../README.md) · [Getting started](getting-started.md) · **English** · [Español](README.es.md) · [Secrets lifecycle](secrets.md) · [Shared Edge](edge.md)
 
 This guide describes the **implemented** integration flow for a Docker Compose application, from its first `bluegreen init` through CI, OCI image publication, optional SSH deployment, Edge route switching and rollback. GitHub Actions validation does **not** itself deploy containers or prove production health.
 
@@ -247,8 +247,8 @@ If a historical contract cannot be authenticated, a recorded slot is missing or 
 
 - [Main project README](../README.md)
 - [Secrets lifecycle (GitHub and optional OpenBao)](secrets.md)
-- [Shared Edge architecture](../edge/README.md)
-- [Remote end-to-end fixture](../examples/remote-e2e/README.md)
+- [Shared Edge architecture](edge.md)
+- [Remote end-to-end fixture](../tests/fixtures/remote-e2e/README.md)
 - [Reusable consumer validation](../.github/workflows/validate-consumer.yml)
 - [CLI and workflow smoke tests](../.github/workflows/test-cli.yml)
 - [Spanish edition](README.es.md)

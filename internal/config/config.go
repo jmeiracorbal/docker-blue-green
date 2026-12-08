@@ -13,6 +13,7 @@ import (
     "regexp"
     "strings"
 
+    "github.com/jmeiracorbal/docker-blue-green/templates"
     "gopkg.in/yaml.v3"
 
     "github.com/jmeiracorbal/docker-blue-green/internal/openbao"
@@ -99,7 +100,7 @@ func Path(root string) string {
 }
 
 func Initial() []byte {
-    return []byte("version: 1\nproject: \"\"\n")
+    return []byte(templates.MustString("scaffold/bluegreen.yml"))
 }
 
 // InitialWithCI initializes the same canonical project contract for CLI init.

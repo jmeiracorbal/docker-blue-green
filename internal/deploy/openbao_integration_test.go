@@ -168,7 +168,7 @@ listener "unix" {
     if forbidden.StatusCode!=http.StatusForbidden {t.Fatalf("cross-project KV read was not denied: HTTP %d",forbidden.StatusCode)}
 
     projectRoot:=t.TempDir()
-    if err:=os.CopyFS(projectRoot,os.DirFS("../../examples/openbao-demo"));err!=nil{t.Fatal(err)}
+    if err:=os.CopyFS(projectRoot,os.DirFS("../../tests/fixtures/openbao-demo"));err!=nil{t.Fatal(err)}
     cli:=filepath.Join(temporary,"bluegreen")
     mustRun(nil,"go","build","-o",cli,"../../cmd/bluegreen")
     invokeCLI:=func(stdin string,args ...string)string{

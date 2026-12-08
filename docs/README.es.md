@@ -1,6 +1,6 @@
 # Integración en proyectos y ciclo de despliegue
 
-[README principal](../README.md) · [Guía práctica (inglés)](getting-started.md) · [English](README.md) · **Español** · [Ciclo de secretos](secrets.es.md) · [Edge compartido](../edge/README.md)
+[README principal](../README.md) · [Guía práctica (inglés)](getting-started.md) · [English](README.md) · **Español** · [Ciclo de secretos](secrets.es.md) · [Edge compartido](edge.md)
 
 Esta guía describe el flujo **implementado** para incorporar una aplicación Docker Compose a `docker-blue-green`: inicialización, validación en CI, publicación de imágenes OCI, despliegue remoto opcional, conmutación de rutas en Edge y rollback. Que una PR pase las comprobaciones de GitHub Actions **no demuestra** que los contenedores hayan arrancado ni que el despliegue de producción funcione.
 
@@ -245,8 +245,8 @@ Si no se acredita un contrato histórico, falta un slot registrado o no está sa
 
 - [README principal](../README.md)
 - [Ciclo de secretos (GitHub y OpenBao opcional)](secrets.es.md)
-- [Arquitectura de Edge compartido](../edge/README.md)
-- [Proyecto de pruebas end-to-end](../examples/remote-e2e/README.md)
+- [Arquitectura de Edge compartido](edge.md)
+- [Proyecto de pruebas end-to-end](../tests/fixtures/remote-e2e/README.md)
 - [Workflow reutilizable de validación](../.github/workflows/validate-consumer.yml)
 - [Tests de generación y CLI](../.github/workflows/test-cli.yml)
 - [Documentación en inglés](README.md)

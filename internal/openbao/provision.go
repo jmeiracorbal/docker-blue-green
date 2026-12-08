@@ -12,6 +12,8 @@ import (
     "regexp"
     "strconv"
     "strings"
+
+    "github.com/jmeiracorbal/docker-blue-green/templates"
 )
 
 // ProxyProvision contains only infrastructure settings. AppRole credentials are
@@ -62,52 +64,8 @@ func RenderProxy(p ProxyProvision, executable string) (string, string, error) {
     if !filepath.IsAbs(executable) || strings.ContainsAny(executable, "\n\r") { return "", "", errors.New("invalid OpenBao executable path") }
     configDir := "/etc/bluegreen/openbao/" + p.Project
     socket, _ := ProxySocketPath(p.Project)
-    cfg := fmt.Sprintf(`vault {
-  address = %q
-}
-
-auto_auth {
-  method "approle" {
-    config = {
-      role_id_file_path = %q
-      secret_id_file_path = %q
-      remove_secret_id_file_after_reading = false
-    }
-  }
-}
-
-api_proxy {
-  use_auto_auth_token = "force"
-}
-
-listener "unix" {
-  address = %q
-  socket_mode = "0600"
-  tls_disable = true
-}
-`, p.ServerURL, configDir+"/role_id", configDir+"/secret_id", socket)
-    unit := fmt.Sprintf(`[Unit]
-Description=OpenBao Proxy for Blue-Green project %s
-Wants=network-online.target
-After=network-online.target
-
-[Service]
-Type=simple
-User=%s
-ExecStart=%s proxy -config=%s/proxy.hcl
-Restart=on-failure
-RestartSec=5
-RuntimeDirectory=bluegreen/%s
-RuntimeDirectoryMode=0700
-UMask=0077
-NoNewPrivileges=yes
-ProtectSystem=strict
-ProtectHome=true
-PrivateTmp=true
-
-[Install]
-WantedBy=multi-user.target
-`, p.Project, p.DeployUser, executable, configDir, p.Project)
+    cfg := fmt.Sprintf(templates.MustString("openbao/proxy.hcl.tmpl"), p.ServerURL, configDir+"/role_id", configDir+"/secret_id", socket)
+    unit := fmt.Sprintf(templates.MustString("openbao/proxy.service.tmpl"), p.Project, p.DeployUser, executable, configDir, p.Project)
     return cfg, unit, nil
 }
 
@@ -118,33 +76,8 @@ func RenderReconciler(p ProxyProvision, home string) (string, string, error) {
         return "", "", errors.New("unsupported deployment account home directory")
     }
     root := filepath.Join(home, ".local", "share", "docker-blue-green", p.Project)
-    service := fmt.Sprintf(`[Unit]
-Description=Reconcile OpenBao secrets for %s
-Requires=bluegreen-openbao-%s.service
-After=bluegreen-openbao-%s.service docker.service
-Wants=docker.service
-ConditionPathExists=%s/.bluegreen/state.json
-ConditionPathExists=%s/deploy/bluegreen.yml
-ConditionPathExists=%s/.env
-ConditionPathExists=/usr/local/bin/bluegreen
-
-[Service]
-Type=oneshot
-User=%s
-ExecStart=/usr/local/bin/bluegreen secrets reconcile --project %s --dir %s
-NoNewPrivileges=yes
-`, p.Project, p.Project, p.Project, root, root, root, p.DeployUser, p.Project, root)
-    timer := fmt.Sprintf(`[Unit]
-Description=Check OpenBao secret versions for %s
-
-[Timer]
-OnCalendar=*:0/5
-Unit=bluegreen-secrets-%s.service
-Persistent=false
-
-[Install]
-WantedBy=timers.target
-`, p.Project, p.Project)
+    service := fmt.Sprintf(templates.MustString("openbao/reconcile.service.tmpl"), p.Project, p.Project, p.Project, root, root, root, p.DeployUser, p.Project, root)
+    timer := fmt.Sprintf(templates.MustString("openbao/reconcile.timer.tmpl"), p.Project, p.Project)
     return service, timer, nil
 }
 

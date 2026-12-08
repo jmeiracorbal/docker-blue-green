@@ -77,7 +77,7 @@ loopback-only fixture.
 
 ## CI SSH integration test
 
-The `ssh-e2e` job runs `scripts/test-ssh-e2e.sh` on a disposable
+The `ssh-e2e` job runs `tests/integration/test-ssh-e2e.sh` on a disposable
 GitHub-hosted Linux runner. It creates an SSH server and a local OCI registry
 on that runner, pushes three distinct digest-pinned application images and
 performs deployment through an authenticated SSH session. It checks both

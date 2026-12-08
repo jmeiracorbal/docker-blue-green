@@ -1,6 +1,6 @@
 # Getting started with Blue-Green
 
-[Main README](../README.md) · [Deployment lifecycle](README.md) · [Secrets lifecycle](secrets.md) · [Shared Edge](../edge/README.md)
+[Main README](../README.md) · [Deployment lifecycle](README.md) · [Secrets lifecycle](secrets.md) · [Shared Edge](edge.md)
 
 Suppose a user has an application called `miapi`, uses Docker Compose, hosts the source code on GitHub, and wants to deploy it automatically to a Docker server using Blue-Green.
 

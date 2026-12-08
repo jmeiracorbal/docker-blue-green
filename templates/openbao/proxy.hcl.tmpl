@@ -1,0 +1,23 @@
+vault {
+  address = %q
+}
+
+auto_auth {
+  method "approle" {
+    config = {
+      role_id_file_path = %q
+      secret_id_file_path = %q
+      remove_secret_id_file_after_reading = false
+    }
+  }
+}
+
+api_proxy {
+  use_auto_auth_token = "force"
+}
+
+listener "unix" {
+  address = %q
+  socket_mode = "0600"
+  tls_disable = true
+}
