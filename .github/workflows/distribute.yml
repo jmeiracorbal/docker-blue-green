@@ -1,4 +1,4 @@
-name: Distribute Linux binaries
+name: Distribute release binaries
 
 on:
   push:
@@ -35,6 +35,7 @@ jobs:
           bash scripts/build-release.sh "$version" "$RUNNER_TEMP/bluegreen-release"
           expected="bluegreen $version ($(git rev-parse HEAD))"
           test "$("$RUNNER_TEMP/bluegreen-release/bluegreen-linux-amd64" version)" = "$expected"
+          bash tests/integration/test-client.sh "$RUNNER_TEMP/bluegreen-release" "$version"
       - name: Reject a corrupted binary
         shell: bash
         run: |
@@ -48,25 +49,49 @@ jobs:
             echo "A corrupted binary passed integrity verification" >&2
             exit 1
           fi
-      - name: Stage assets for the published release
-        if: github.event_name == 'release'
+      - name: Stage verified assets for native validation
         uses: actions/upload-artifact@v4
         with:
-          name: bluegreen-linux-release
+          name: bluegreen-release
           path: ${{ runner.temp }}/bluegreen-release/
           if-no-files-found: error
           retention-days: 1
 
+  native-client:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04-arm, macos-15-intel, macos-15]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: bluegreen-release
+          path: ${{ runner.temp }}/bluegreen-release/
+      - name: Validate native release client and generated scaffold
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=v0.0.0-ci
+          if [[ "$GITHUB_EVENT_NAME" == release ]]; then version="$RELEASE_TAG"; fi
+          bash tests/integration/test-client.sh "$RUNNER_TEMP/bluegreen-release" "$version"
+
   publish:
     if: github.event_name == 'release'
-    needs: build
+    needs: [build, native-client]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: bluegreen-linux-release
+          name: bluegreen-release
           path: ${{ runner.temp }}/bluegreen-release/
       - name: Publish verified assets
         env:
@@ -77,4 +102,4 @@ jobs:
         run: |
           set -euo pipefail
           sha256sum --check --strict SHA256SUMS
-          gh release upload "$RELEASE_TAG" bluegreen-linux-amd64 bluegreen-linux-arm64 SHA256SUMS --repo "$GITHUB_REPOSITORY"
+          gh release upload "$RELEASE_TAG" bluegreen-linux-amd64 bluegreen-linux-arm64 bluegreen-darwin-amd64 bluegreen-darwin-arm64 SHA256SUMS --repo "$GITHUB_REPOSITORY"

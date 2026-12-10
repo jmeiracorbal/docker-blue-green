@@ -39,8 +39,8 @@ Blue-Green deployment and rollback are available through the CLI. Production int
 
 ## Requirements
 
-- Go 1.23 or later (to build the CLI).
-- Docker Engine with Docker Compose v2 (to import an existing Compose project).
+- Bash and curl for the installer; jq for client canary selection. Go 1.23 or later only to build from source.
+- Git for versioning application changes, and Docker Compose v2 to import an existing Compose project. The client installer does not install these tools.
 - Optional OpenBao integration: an existing HTTPS OpenBao server, a scoped KV v2 AppRole identity, and the `bao` binary with systemd on the Linux Docker host.
 
 ## Supported platforms
@@ -62,12 +62,27 @@ OpenSSH is required for remote deployment. The installer provisions these depend
 | Fedora, Rocky Linux, AlmaLinux and RHEL | Planned; not supported by the current installer |
 | openSUSE and Arch Linux | Planned; not supported by the current installer |
 | Alpine Linux with OpenRC | Outside the current systemd-based server contract |
-| macOS | Development CLI target; native build/install validation pending; not a deployment server |
-| Windows and FreeBSD | Not supported |
+| macOS (Intel and Apple Silicon) | Client only |
+| Windows via WSL (Linux AMD64/ARM64) | Client only; no native Windows installer |
+| FreeBSD | Not supported |
 
-The matrix distinguishes implemented bootstrap support from tested configurations. Published release binaries currently target Linux AMD64 and ARM64 only. macOS is intended for development commands such as project initialization and configuration, not the Linux-specific provisioning or deployment service. No macOS server installer, Windows installer or non-systemd service manager is planned under this contract.
+The matrix distinguishes server bootstrap coverage from client installation. The same release distributes Linux and macOS binaries for AMD64 and ARM64. Linux client installation does not require systemd or a supported server distribution. Windows users run the Linux client installer inside WSL as a regular Linux user. macOS and WSL are not deployment servers.
 
 ## Installation
+
+The single installer requires exactly one explicit mode: `--client` or `--server`. Both accept `--canary` or `--version TAG`; the default channel is stable. Select the same published engine revision on the client and server. Older releases may not contain macOS assets.
+
+### Client installer
+
+On Linux, macOS or inside WSL, run as your normal user (no sudo):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/jmeiracorbal/docker-blue-green/main/installer.sh | bash -s -- --client
+```
+
+Append `--canary` for prereleases (requires jq), or `--version TAG` for an exact release. The installer installs the verified native executable at `$HOME/.local/bin/bluegreen`. Ensure `$HOME/.local/bin` is on your shell PATH. It does not configure Docker, SSH, Caddy, server credentials or repository files. No Go compiler is needed. Git and Docker Compose v2 are prerequisites for repository integration; install them separately before working with an existing Compose project.
+
+From the application repository, run `bluegreen init`, `bluegreen configure` and `bluegreen config check`, then review and commit/push the generated files using Git. Neither the installer nor the CLI automatically pushes or changes server infrastructure in client installation.
 
 ### Linux server installer
 
@@ -76,28 +91,28 @@ On Debian 12/13 or Ubuntu 22.04/24.04 LTS with systemd, AMD64 or ARM64, run the 
 Latest stable release (default):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/jmeiracorbal/docker-blue-green/main/installer.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/jmeiracorbal/docker-blue-green/main/installer.sh | sudo bash -s -- --server
 ```
 
 Latest published prerelease (canary channel; includes alpha, beta and release candidates):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/jmeiracorbal/docker-blue-green/main/installer.sh | sudo bash -s -- --canary
+curl -fsSL https://raw.githubusercontent.com/jmeiracorbal/docker-blue-green/main/installer.sh | sudo bash -s -- --server --canary
 ```
 
 Exact release, for example the illustrative beta tag:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/jmeiracorbal/docker-blue-green/main/installer.sh | sudo bash -s -- --version v0.1.0-beta.1
+curl -fsSL https://raw.githubusercontent.com/jmeiracorbal/docker-blue-green/main/installer.sh | sudo bash -s -- --server --version v0.1.0-beta.1
 ```
 
-`--canary` and `--version` are mutually exclusive. Canary selection uses GitHub's published prerelease metadata, ordered by publication time, ignoring drafts. If jq is missing, the installer provisions it from APT before querying release metadata. Neither channel falls back to another channel or an older release. An unavailable release or missing verified assets fails explicitly. The exact beta tag above is illustrative until published.
+`--canary` and `--version` are mutually exclusive. Canary selection uses GitHub's published prerelease metadata, ordered by publication time, ignoring drafts. If jq is missing, the installer provisions it from APT before querying release metadata. Neither channel falls back to another channel or an older release. An unavailable release or missing verified assets fails explicitly. The exact tag must contain assets for the selected platform; an older beta may contain Linux assets only.
 
 The installer verifies the selected architecture's binary against its SHA-256 manifest and checks the embedded release identity. Interactive prompts use the controlling terminal, not the script stream. Transfer only the CI Ed25519 public key to the server. All prompts can be supplied explicitly for unattended installation:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/jmeiracorbal/docker-blue-green/main/installer.sh | sudo bash -s -- \
-  --canary --user deploy --project miapi \
+  --server --canary --user deploy --project miapi \
   --public-key-file ci-key.pub --acme-email admin@example.com
 ```
 
@@ -107,15 +122,17 @@ For a new host, the installer configures Docker's signed APT repository, install
 
 Docker group membership is effectively root access. Use a single dedicated deployment account per host. Configure application-specific values, DNS and the GitHub secrets separately. The installer does not perform an application deployment.
 
-### Linux release binaries
+### Release binaries
 
-The distribution workflow builds Linux AMD64 and ARM64 binaries and attaches the following assets to a published GitHub Release after build and integrity checks succeed:
+The distribution workflow builds four binaries and publishes them after integrity checks and native client acceptance on Linux AMD64/ARM64 and macOS Intel/Apple Silicon:
 
 | Asset | Purpose |
 | --- | --- |
 | `bluegreen-linux-amd64` | Linux x86-64 binary |
 | `bluegreen-linux-arm64` | Linux AArch64 binary |
-| `SHA256SUMS` | SHA-256 checksums of both binaries |
+| `bluegreen-darwin-amd64` | macOS Intel binary |
+| `bluegreen-darwin-arm64` | macOS Apple Silicon binary |
+| `SHA256SUMS` | SHA-256 checksums of all four binaries |
 
 Release tags follow `vMAJOR.MINOR.PATCH`, with an optional prerelease suffix. Assets are built from the tagged commit, with CGO disabled. `bluegreen version` identifies the release tag and full source commit embedded in the binary. The publication workflow does not overwrite existing assets.
 

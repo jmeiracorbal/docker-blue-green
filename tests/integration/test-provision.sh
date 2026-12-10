@@ -119,7 +119,7 @@ install_release() {
     local assets=$1 selected=$2 project=$3
     shift 3
     sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT bash "$script" --execute-installer "$assets" \
-        --version "$selected" --user "$account" --project "$project" \
+        --server --version "$selected" --user "$account" --project "$project" \
         --public-key-file "$tmp/ci-key.pub" "$@" </dev/null
 }
 expect_error() {

@@ -79,3 +79,7 @@ if output=$(cat "$installer_path" | bash -s -- --canary --version v1.2.3 2>&1); 
 fi
 grep -Fq -- '--canary and --version are mutually exclusive' <<< "$output"
 printf 'Installer integrity, release selection and pipe entry-point checks passed.\n'
+
+expect_failure main
+expect_failure main --client --server
+expect_failure main --client --project forbidden
