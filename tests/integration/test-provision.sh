@@ -30,7 +30,7 @@ account=bluegreen-provision-ci
 binary=/usr/local/bin/bluegreen
 home="/home/$account"
 base="$home/.local/share/docker-blue-green"
-if getent passwd "$account" >/dev/null || [[ -e "$binary" || -L "$binary" ]]; then
+if getent passwd "$account" >/dev/null || [[ -e "$binary" || -L "$binary" ]] || sudo test -e /var/lib/bluegreen/openbao || sudo test -e /etc/bluegreen/openbao-host; then
     echo "Refusing to overwrite an existing account or engine" >&2
     exit 1
 fi
@@ -82,6 +82,10 @@ cleanup() {
             result=1
         fi
     fi
+    if sudo test -f /var/lib/bluegreen/openbao/compose.yml; then
+        sudo docker compose -f /var/lib/bluegreen/openbao/compose.yml down --remove-orphans || result=1
+    fi
+    sudo rm -rf -- /var/lib/bluegreen/openbao /etc/bluegreen/openbao-host || result=1
     sudo rm -f -- "$binary" || result=1
     rm -rf -- "$tmp" || result=1
     exit "$result"
@@ -160,12 +164,25 @@ test "$(sudo stat -c '%u:%a' "$binary")" = 0:755
 test "$(sudo stat -c '%U:%a' "$home/.ssh/authorized_keys")" = "$account:600"
 test "$(sudo cat "$home/.ssh/authorized_keys" | wc -l)" = 1
 
+# The default shared OpenBao starts on loopback with persistent Raft storage
+# and a trusted dedicated CA. No credentials have been initialized in this step.
+bao_root=/var/lib/bluegreen/openbao
+bao_id=$(sudo docker compose -f "$bao_root/compose.yml" ps -q openbao)
+[[ -n "$bao_id" ]]
+health=$(sudo curl --silent --show-error --cacert "$bao_root/tls/ca.pem" https://127.0.0.1:8200/v1/sys/health)
+jq -e '.initialized == false and .sealed == true' <<< "$health"
+test "$(sudo docker port "$bao_id" 8200/tcp)" = 127.0.0.1:8200
+bao_ca=$(sudo sha256sum "$bao_root/tls/ca.pem")
+
 # Preserve actual existing configuration, credentials and installed binary.
 sudo runuser -u "$account" -- sh -c 'printf "%s\n" APP_MODE=production >> "$1"' sh "$base/first/.env"
 before=$(sudo sha256sum "$binary" "$base/first/.env" "$home/.ssh/authorized_keys")
 install_release "$tmp/release" "$version" first --acme-email ci@example.invalid
 test "$(sudo sha256sum "$binary" "$base/first/.env" "$home/.ssh/authorized_keys")" = "$before"
 install_release "$tmp/release" "$version" second
+test "$(sudo docker compose -f "$bao_root/compose.yml" ps -q openbao)" = "$bao_id"
+test "$(sudo sha256sum "$bao_root/tls/ca.pem")" = "$bao_ca"
+expect_error "already configured differently" sudo "$binary" server openbao --external-openbao https://bao.example.invalid
 sudo cmp "$base/edge/.env" "$base/second/.env"
 test "$(sudo stat -c '%U:%a' "$base/second/.env")" = "$account:600"
 sudo test ! -e "$base/first/bluegreen"

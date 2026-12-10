@@ -16,11 +16,14 @@ usage() {
 Usage: bash installer.sh --client [--canary | --version TAG]
        sudo bash installer.sh --server [--canary | --version TAG]
          [--user NAME] [--project NAME] [--public-key-file FILE] [--acme-email EMAIL]
+         [--external-openbao HTTPS_ORIGIN]
 
 Choose exactly one mode. Client installs the CLI in ~/.local/bin without sudo,
 on Linux (including WSL) or macOS. It does not configure a server or modify
 a repository. Server mode requires root, supported Linux and systemd.
 Server mode asks for missing deployment configuration.
+Managed OpenBao is the default; --external-openbao selects an existing
+HTTPS instance instead. Host selection precedes credential provisioning.
 Use one dedicated deployment account per host. Only its SSH public key
 is required; never supply the private key. Docker access is root-equivalent.
 The first project requires an ACME email; later projects reuse shared Edge.
@@ -276,7 +279,7 @@ ask() {
 }
 
 main() (
-    local mode= version= canary=0 account= project= key= email= distro codename os arch work asset identity prefix fingerprint target
+    local mode= version= canary=0 account= project= key= email= external_openbao= openbao_mode= distro codename os arch work asset identity prefix fingerprint target
     while (($#)); do
         case "$1" in
             -h|--help) usage; return ;;
@@ -284,7 +287,7 @@ main() (
                 [[ -z "$mode" ]] || die "Choose exactly one installation mode"
                 mode=${1#--}; shift ;;
             --canary) canary=1; shift ;;
-            --version|--user|--project|--public-key-file|--acme-email)
+            --version|--user|--project|--public-key-file|--acme-email|--external-openbao)
                 [[ $# -ge 2 && -n "$2" && "$2" != --* ]] || die "Missing value for $1"
                 case "$1" in
                     --version) version=$2 ;;
@@ -292,6 +295,7 @@ main() (
                     --project) project=$2 ;;
                     --public-key-file) key=$2 ;;
                     --acme-email) email=$2 ;;
+                    --external-openbao) external_openbao=$2 ;;
                 esac
                 shift 2 ;;
             *) die "Unknown argument: $1" ;;
@@ -302,7 +306,7 @@ main() (
     [[ -n "$mode" ]] || die "Specify --client or --server"
     if [[ "$mode" == client ]]; then
         [[ "$EUID" -ne 0 ]] || die "Run client installation as your normal user, without sudo"
-        [[ -z "$account$project$key$email" ]] || die "Server configuration flags require --server"
+        [[ -z "$account$project$key$email$external_openbao" ]] || die "Server configuration flags require --server"
         client_platform
         [[ "${HOME:-}" == /* && -d "$HOME" && "$(file_owner "$HOME")" == "$EUID" ]] || die "A user-owned home directory is required"
         target="$HOME/.local/bin/bluegreen"
@@ -322,6 +326,17 @@ main() (
         darwin) command -v shasum >/dev/null || die "shasum is required" ;;
     esac
     if [[ "$mode" == server ]]; then
+        if [[ -z "$external_openbao" ]] && has_terminal; then
+            openbao_mode=$(ask "OpenBao configuration (managed/external)" managed)
+            case "$openbao_mode" in
+                managed) ;;
+                external) external_openbao=$(ask "External OpenBao HTTPS origin") ;;
+                *) die "Select managed or external OpenBao" ;;
+            esac
+        fi
+        if [[ -n "$external_openbao" ]]; then
+            [[ "$external_openbao" == https://* ]] || die "External OpenBao requires HTTPS"
+        fi
         [[ -n "$account" ]] || account=$(ask "Deployment account" deploy)
         [[ -n "$project" ]] || project=$(ask "Project identifier")
         [[ -n "$key" ]] || key=$(ask "Path to the CI Ed25519 public key")
@@ -385,8 +400,11 @@ main() (
     local -a args=(server project --project "$project")
     [[ -z "$email" ]] || args+=(--acme-email "$email")
     runuser -u "$account" -- /usr/local/bin/bluegreen "${args[@]}"
-    printf "Blue-Green is ready for %s (deployment account: %s).\n" "$project" "$account"
-    printf "%s\n" "Configure application-specific values, DNS and GitHub repository secrets separately."
+    local -a bao_args=(server openbao)
+    [[ -z "$external_openbao" ]] || bao_args+=(--external-openbao "$external_openbao")
+    /usr/local/bin/bluegreen "${bao_args[@]}"
+    printf "Blue-Green host infrastructure is prepared for %s (deployment account: %s).\n" "$project" "$account"
+    printf "%s\n" "OpenBao initialization and project credential provisioning are separate administrative operations. Configure application values, DNS and GitHub repository secrets separately."
 )
 
 if [[ -z "${BASH_SOURCE[0]:-}" || "${BASH_SOURCE[0]}" == "$0" ]]; then

@@ -23,15 +23,26 @@ import (
 	"github.com/jmeiracorbal/docker-blue-green/internal/config"
 	"github.com/jmeiracorbal/docker-blue-green/internal/deploy"
 	"github.com/jmeiracorbal/docker-blue-green/internal/edge"
+	"github.com/jmeiracorbal/docker-blue-green/internal/openbao"
 )
 
 var accountPattern = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,30}$`)
 
 func Run(ctx context.Context, args []string, input io.Reader, out io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: bluegreen server setup|project|authorize")
+		return errors.New("usage: bluegreen server setup|project|authorize|openbao")
 	}
 	switch args[0] {
+	case "openbao":
+		flags := flag.NewFlagSet("server openbao", flag.ContinueOnError)
+		flags.SetOutput(out)
+		external := flags.String("external-openbao", "", "existing HTTPS OpenBao origin")
+		if err := flags.Parse(args[1:]); err != nil { return err }
+		if flags.NArg() != 0 { return errors.New("usage: sudo bluegreen server openbao [--external-openbao HTTPS_ORIGIN]") }
+		cfg, health, err := openbao.PrepareHost(ctx, *external)
+		if err != nil { return err }
+		_, err = fmt.Fprintf(out, "OpenBao %s: %s (initialized=%t, sealed=%t)\n", cfg.Mode, cfg.Origin, health.Initialized, health.Sealed)
+		return err
 	case "setup":
 		flags := flag.NewFlagSet("server setup", flag.ContinueOnError)
 		flags.SetOutput(out)

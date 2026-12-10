@@ -9,6 +9,7 @@ import "embed"
 //go:embed edge/compose.yml edge/Caddyfile edge/route.caddy.tmpl
 //go:embed scaffold/compose.yml scaffold/.env.example scaffold/bluegreen.yml
 //go:embed workflows/blue-green.yml workflows/release.yml
+//go:embed openbao/compose.yml openbao/server.hcl
 //go:embed openbao/proxy.hcl.tmpl openbao/proxy.service.tmpl openbao/reconcile.service.tmpl openbao/reconcile.timer.tmpl
 var resources embed.FS
 

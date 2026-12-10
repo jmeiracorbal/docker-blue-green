@@ -83,3 +83,5 @@ printf 'Installer integrity, release selection and pipe entry-point checks passe
 expect_failure main
 expect_failure main --client --server
 expect_failure main --client --project forbidden
+
+expect_failure main --client --external-openbao https://bao.example.invalid

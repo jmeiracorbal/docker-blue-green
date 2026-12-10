@@ -1,5 +1,7 @@
 # Ciclo de vida de los secretos
 
+El instalador de servidor selecciona una instancia OpenBao gestionada por defecto, o una externa mediante `--external-openbao HTTPS_ORIGIN`. La instancia gestionada utiliza almacenamiento Raft persistente y TLS local. El aprovisionamiento inicial del servicio no inicializa ni desbloquea el almacén; la creación de identidades y el flujo de importación SSH todavía requieren completar la integración. Los pasos de credenciales de esta guía describen el contrato existente y no constituyen una inicialización automática de la instancia gestionada.
+
 [README principal](../README.md) · [Ciclo de despliegue](README.es.md) · [English](secrets.md) · **Español**
 
 El ciclo de vida de los secretos implementado en **docker-blue-green** distingue **dos mecanismos independientes**: los secrets del repositorio GitHub Actions autentican operaciones CI/CD mediante SSH y OCI; las referencias **OpenBao KV v2**, opcionales, entregan credenciales a la aplicación en ejecución.

@@ -4,7 +4,6 @@ import (
     "errors"
     "fmt"
     "io"
-    "net/url"
     "os"
     "os/exec"
     "os/user"
@@ -30,10 +29,7 @@ var identityPattern = regexp.MustCompile(`^[A-Za-z0-9-]{8,128}$`)
 
 func ValidateProvision(p ProxyProvision) error {
     if !projectName.MatchString(p.Project) { return errors.New("invalid project name") }
-    u, err := url.Parse(p.ServerURL)
-    if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
-        return errors.New("OpenBao server must be an HTTPS origin without credentials or path")
-    }
+    if err := ValidateOrigin(p.ServerURL); err != nil { return err }
     if p.DeployUser == "" || strings.ContainsAny(p.DeployUser, "/: \t\n") { return errors.New("deployment user is required") }
     if p.RoleIDFile == "" || p.SecretIDFile == "" || p.RoleIDFile == p.SecretIDFile {
         return errors.New("existing AppRole role ID and secret ID files are required")

@@ -1,5 +1,7 @@
 # Secrets lifecycle
 
+The server installer selects managed OpenBao by default, or an external instance with `--external-openbao HTTPS_ORIGIN`. Managed OpenBao uses persistent Raft storage and local TLS. Service provisioning does not initialize or unseal it; scoped identity creation and the SSH import flow still require integration. The credential steps below describe the existing contract, not automatic initialization of the managed instance.
+
 [Main README](../README.md) · [Deployment lifecycle](README.md) · **English** · [Español](secrets.es.md)
 
 The implemented secrets lifecycle has **two independent concerns**: GitHub Actions repository secrets authenticate CI/CD access to SSH and OCI; optional OpenBao KV v2 references provide application credentials at runtime. OpenBao is **not required** to initialize, validate, publish or deploy an application. It becomes active only when the project declares secret references in `deploy/bluegreen.yml`.

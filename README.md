@@ -122,6 +122,8 @@ For a new host, the installer configures Docker's signed APT repository, install
 
 Docker group membership is effectively root access. Use a single dedicated deployment account per host. Configure application-specific values, DNS and the GitHub secrets separately. The installer does not perform an application deployment.
 
+The server installer asks whether OpenBao should be managed (default) or external before provisioning. Managed mode prepares a single host-wide OpenBao service with persistent Raft storage under `/var/lib/bluegreen/openbao`, TLS and a loopback-only listener on `127.0.0.1:8200`. External mode requires `--external-openbao https://bao.example.com` or an explicit interactive origin; it validates HTTPS readiness without installing an instance. A host cannot silently change its selected backend. Managed OpenBao starts uninitialized and sealed: infrastructure provisioning alone does not establish credentials. Initialization, unsealing, scoped identities and secret import must be completed before using it. Raft is single-node, not HA; the administrator must protect backups, prevent unencrypted swap and arrange secure key custody. The generated dedicated TLS certificate has a five-year validity; renewal is explicit.
+
 ### Release binaries
 
 The distribution workflow builds four binaries and publishes them after integrity checks and native client acceptance on Linux AMD64/ARM64 and macOS Intel/Apple Silicon:
