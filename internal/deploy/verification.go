@@ -2,6 +2,7 @@ package deploy
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -41,15 +42,35 @@ func validateRetainedSecrets(root string, cfg config.Document, release Release, 
 	if err := checkRegular(want); err != nil {
 		return err
 	}
-	for _, ref := range manifest.Secrets {
-		if _, ok := release.Images[ref.Service]; !ok {
-			return errors.New("retained secret reference targets an unknown service")
+	// Validate the retained delivery, not the current OpenBao values.
+	appEnv,err:=retainedEnvironment(want)
+	if err!=nil{return err}
+	for _,ref:=range manifest.Secrets {
+		_,app:=release.Images[ref.Service]
+		if ref.Environment!=""{
+			env:=appEnv
+			if !app{
+				env,err=retainedEnvironment(filepath.Join(dir,"infrastructure.json"))
+				if err!=nil{return err}
+			}
+			if _,ok:=env[ref.Service].Environment[ref.Environment];!ok{return errors.New("retained environment reference is missing")}
+			continue
 		}
-		if err := checkRegular(filepath.Join(dir, ref.Service, ref.Name)); err != nil {
-			return err
-		}
+		if !app{return errors.New("retained file secret targets an unknown application service")}
+		if err:=checkRegular(filepath.Join(dir,ref.Service,ref.Name));err!=nil{return err}
 	}
 	return nil
+}
+
+type retainedService struct{Environment map[string]string `json:"environment"`}
+func retainedEnvironment(path string)(map[string]retainedService,error){
+	info,err:=os.Lstat(path)
+	if err!=nil||!info.Mode().IsRegular()||info.Mode().Perm()!=0600{return nil,errors.New("unsafe retained environment overlay")}
+	raw,err:=os.ReadFile(path)
+	if err!=nil{return nil,errors.New("retained environment overlay unavailable")}
+	var doc struct{Services map[string]retainedService `json:"services"`}
+	if err:=json.Unmarshal(raw,&doc);err!=nil||doc.Services==nil{return nil,errors.New("invalid retained environment overlay")}
+	return doc.Services,nil
 }
 
 // Only read-only Compose ps and Docker inspect calls are permitted here.

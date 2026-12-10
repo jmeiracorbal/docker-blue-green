@@ -53,16 +53,7 @@ func appendSecretReferences(cfg config.Document, mount string, refs []openbao.Re
 	return cfg, added, nil
 }
 
-// dotenvReferences declares names only. It never writes values to Git.
-func dotenvReferences(service string,names []string) []openbao.Reference {
-	refs:=make([]openbao.Reference,0,len(names))
-	for _,name:=range names {
-		refs=append(refs,openbao.Reference{Service:service,Name:strings.ToLower(name),Path:"env/"+service,Field:name})
-	}
-	return refs
-}
-
-func importSecrets(args []string, input io.Reader, out io.Writer) error {
+func importSecrets(args []string, input io.Reader, out io.Writer) (result error) {
 	flags:=flag.NewFlagSet("secrets import",flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	dir:=flags.String("dir",".","project directory")
@@ -94,8 +85,9 @@ func importSecrets(args []string, input io.Reader, out io.Writer) error {
 	answer,err:=bufio.NewReader(input).ReadString('\n')
 	if err!=nil&&!(errors.Is(err,io.EOF)&&answer!=""){return errors.New("import cancelled: confirmation not received")}
 	if strings.TrimSpace(answer)!="yes"{return errors.New("import cancelled")}
-	writer,err:=openbao.NewWriter(cfg.OpenBao.Address)
+	writer,err:=openbao.NewWriter(cfg.OpenBao.Address,cfg.Project)
 	if err!=nil{return err}
+	defer func(){result=errors.Join(result,writer.Close())}()
 	for _,path:=range paths{
 		if _,err:=writer.PutFields(context.Background(),cfg.Project,cfg.OpenBao.Mount,path,groups[path],*update);err!=nil{
 			return fmt.Errorf("import %s failed: %w",path,err)
@@ -110,7 +102,7 @@ func declaredImportGroups(cfg config.Document,names []string,values map[string]s
 	for _,name:=range names {
 		found:=false
 		for _,ref:=range cfg.OpenBao.Secrets {
-			if ref.Field!=name||ref.Path!="env/"+ref.Service||ref.Name!=strings.ToLower(name){continue}
+			if ref.Field!=name||ref.Path!="env/"+ref.Service||ref.Environment==""{continue}
 			if groups[ref.Path]==nil{groups[ref.Path]=map[string]string{}}
 			groups[ref.Path][name]=values[name]
 			found=true

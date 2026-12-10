@@ -1,254 +1,77 @@
 # Secrets lifecycle
 
-The server installer selects managed OpenBao by default, or an external instance with `--external-openbao HTTPS_ORIGIN`. Managed OpenBao uses persistent Raft storage and local TLS. The installer initializes and unseals the managed instance with an explicitly designated administrator recovery file (`--recovery-file FILE`), creates scoped reader and writer AppRoles, and installs the project proxy. External enrollment uses `--admin-token-file FILE`. The recovery file must remain under administrator custody outside managed directories; redistribute the Shamir shares to independent offline custodians. After a restart, run `sudo bluegreen server openbao unseal --recovery-file FILE` on the deployment server. Direct HTTPS import now uses the declared project address. Managed external HTTPS ingress and automatic environment delivery remain pending. The manual setup sections below describe independently provisioned credentials, not the normal managed installer flow.
+[Getting started](getting-started.md) · [Deployment lifecycle](README.md) · [Español](secrets.es.md)
 
-[Main README](../README.md) · [Deployment lifecycle](README.md) · **English** · [Español](secrets.es.md)
+GitHub Actions secrets authenticate SSH and OCI access. OpenBao stores application and infrastructure values. These are separate trust boundaries: CI validates references and credential presence, never real application values.
 
-The implemented secrets lifecycle has **two independent concerns**: GitHub Actions repository secrets authenticate CI/CD access to SSH and OCI; optional OpenBao KV v2 references provide application credentials at runtime. OpenBao is **not required** to initialize, validate, publish or deploy an application. It becomes active only when the project declares secret references in `deploy/bluegreen.yml`.
+## 1. Local repository: declare the contract
 
-## Who does what?
-
-| Activity | Developer | GitHub Actions | Server / OpenBao administrator |
-| --- | --- | --- | --- |
-| Integrate the application | `bluegreen init`, `bluegreen configure` | Validates generated contract | Prepares Docker host independently |
-| Add application credentials | Declares references in `configure` or `secrets add`, then seeds values with `secrets import` after merge | Validates references without values | Creates scoped identities and policies; may provision KV manually |
-| Configure OpenBao | No host credentials required | Never configures the proxy | Runs `sudo bluegreen secrets setup` |
-| Check readiness | `bluegreen secrets plan` | Checks configured GitHub repository secret presence | Runs `bluegreen secrets check` against the project proxy |
-| Consume credentials | Reads `/run/secrets/<name>` in the application | Never receives OpenBao values | Engine resolves values and mounts read-only files |
-| Rotate / roll back | Does not manually copy values | Does not rotate KV | Updates KV; host reconciliation handles versions |
-
-Only execute the commands relevant to your project. In particular, `list` and `fields` are optional discovery operations.
-
-## 1. Start without OpenBao
-
-In an existing application repository:
-
-```bash
-bluegreen init
-bluegreen configure
-bluegreen config check
-bluegreen secrets plan
-```
-
-An example `deploy/bluegreen.yml` contains **no `openbao:` section**:
-
-```yaml
-version: 1
-project: myapi
-registry:
-  host: ghcr.io
-  repository: company/myapi
-  username: company
-```
-
-No proxy connection or OpenBao secret snapshot is attempted. The generated `blue-green` workflow still validates the application contract. If SSH deployment is configured, the required **GitHub** secrets are checked independently. A project using another credential mechanism must arrange its delivery explicitly; the engine does not silently substitute a different secrets backend.
-
-## 2. Developer: opt in with a reference
-
-Suppose service `api` needs a provider API key. From the developer workstation, after the project has been initialized and configured:
-
-```bash
-bluegreen secrets add \
-  --dir . \
-  --project myapi \
-  --mount kv \
-  --service api \
-  --name provider_api_key \
-  --path integrations/provider \
-  --field api_key
-```
-
-Providing both `--path` and `--field` makes this operation **offline**: it does not require the server-side proxy. The CLI appends **references, never secret values**:
-
-```yaml
-openbao:
-  mount: kv
-  secrets:
-    - service: api
-      name: provider_api_key
-      path: integrations/provider
-      field: api_key
-```
-
-For this project the actual KV v2 API path is `kv/data/projects/myapi/integrations/provider`. The project prefix is automatically applied by the CLI, so do **not** include `projects/myapi` in `--path`.
-
-Check and commit the declaration:
-
-```bash
-bluegreen config check
-bluegreen secrets plan
-```
-
-The pull-request workflow verifies the service target and reference structure. It **does not** access the real OpenBao value or prove that the provider accepts it.
-
-### Importing an explicitly selected .env file
-
-From the local repository, before the initial commit, declare only the variable names and the intended OpenBao HTTPS origin:
+Before committing, use the installed client to declare the HTTPS address and names for each service:
 
 ```bash
 bluegreen configure --openbao-url https://bao.example.com --env-file .env --env-service api
 ```
 
-The address and references are stored in `deploy/bluegreen.yml`. Configuration never connects to OpenBao or persists values. A dotenv template with empty assignments can be used to declare names. Declare the files and target services before merging the PR.
+Select the appropriate dotenv file for each service. Only names are read. The generated Compose replaces the selected local env_file dependency and preserves explicit variable mappings, such as POSTGRES_PASSWORD sourced from DB_PASSWORD. The original source Compose and dotenv are unchanged. Names-only templates are suitable when there is no corresponding env_file to remove. The installer-managed contract uses the KV v2 mount `kv`.
 
-After merging the PR, configuring GitHub secrets and provisioning the server, run from the local repository root:
+Example declaration in `deploy/bluegreen.yml`:
+
+```yaml
+openbao:
+  address: https://bao.example.com
+  mount: kv
+  secrets:
+    - service: api
+      name: database_password
+      path: env/api
+      field: DATABASE_PASSWORD
+      environment: DATABASE_PASSWORD
+```
+
+The optional `environment` field explicitly selects container environment delivery; a reference without it is a read-only file secret. Environment references may target application or shared infrastructure services. Explicit file secrets target application services.
+
+Run `bluegreen config check`, commit, open a PR, configure the GitHub secrets and merge. Never commit dotenv values, writer files or production credentials. Projects without OpenBao references do not resolve application secrets.
+
+## 2. Deployment server: provision the backend
+
+Run the server installer as administrator and choose managed OpenBao (default) or external OpenBao. The project's planned address must match the chosen HTTPS origin. Managed mode uses `--openbao-domain HOST`; external mode uses `--external-openbao HTTPS_ORIGIN` and an authorized administrator token file (`--admin-token-file FILE`). Both use the same scoped enrollment and runtime proxy.
+
+Managed mode installs persistent single-node Raft storage at `/var/lib/bluegreen/openbao`, uses a dedicated network shared only with Edge, and binds administration to host loopback. The configured DNS domain points to the host. Edge terminates public TLS and forwards only the authenticated import-related KV and AppRole endpoints over verified upstream TLS; administration endpoints are not published. DNS and certificate issuance remain prerequisites.
+
+The first initialization requires an explicit recovery destination (`--recovery-file FILE`) in an administrator-owned mode-0700 directory outside engine-managed paths. The generated mode-0600 bundle contains five Shamir shares (threshold three) and the initial root token. Distribute and protect these offline under independent custody; the engine does not keep a root token in its managed state. After a restart, the administrator explicitly unseals:
 
 ```bash
-bluegreen secrets import --env-file .env
+sudo bluegreen server openbao unseal --recovery-file FILE
 ```
 
-The importer uses the stored HTTPS origin, never SSH or `BAO_ADDR`. Supply a project-scoped write credential via exactly one of `BAO_TOKEN` or the protected file identified by `BAO_TOKEN_PATH`; `BAO_CACERT` supports a private CA. Never store authentication credentials in Git. The deployment AppRole is read-only.
+OpenBao is single-node, not HA. Protect backups and host storage. Internal TLS certificate renewal is explicit. External enrollment requires a trusted HTTPS instance and authority to create or verify the KV mount, policies and AppRoles.
 
-Only field names and destination paths appear in the confirmation. Undeclared fields fail before any connection. The repository and original dotenv remain unchanged; no second PR is needed. A field declared for multiple services is written to each corresponding service path.
+The installer creates one read-only runtime identity and one write-scoped import identity per project. It installs the OpenBao proxy and reconciliation timer. The writer JSON is generated in the administrator's protected directory beside the recovery or admin token file by default; `--writer-file FILE` selects its exact destination. Transfer only the writer JSON securely to the developer. It contains project/address-bound AppRole credentials, not a root token. Keep it outside Git. Reinstallation with identical settings preserves identities and refuses divergent configuration.
 
-For `miapi` and `api`, fields are written to `kv/data/projects/miapi/env/api`. Writes use CAS. Identical repeated imports create no additional KV version; changes require `--update`. Multiple service paths are not a single transaction: a failure identifies the path and preserves previously imported data.
+## 3. Local repository: seed values
 
-At this stage the existing reference delivery remains read-only files at `/run/secrets/<name>`. Automatic environment delivery and managed external HTTPS ingress are pending; do not treat this draft as complete production onboarding.
-
-### Manual provisioning of existing .env variables
-
-Manual provisioning remains supported when local import is not appropriate. `bluegreen secrets add` creates a reference, not a KV value; `bluegreen secrets plan` reports requirements only, and `bluegreen secrets setup` installs the deployment proxy.
-
-
-Given an existing application's `.env`:
-
-```dotenv
-DATABASE_HOST=postgres
-DATABASE_PORT=5432
-DATABASE_PASSWORD=[redacted]
-JWT_SECRET=[redacted]
-```
-
-Manual migration proceeds as follows:
-
-1. **Developer:** identify which values are sensitive. Non-sensitive settings needed for Compose interpolation stay in the server-local `.env`.
-2. **OpenBao administrator:** manually provision the *real* values in an authorized OpenBao KV v2 interface, CLI or API: `projects/myapi/database` with field `password` and `projects/myapi/authentication` with field `jwt_secret`. The administrator needs OpenBao permissions; `docker-blue-green` does not populate these entries.
-3. **Developer:** declare the existing values as references in the project repository:
-
-   ```bash
-   bluegreen secrets add --project myapi --mount kv --service api \
-     --name database_password --path database --field password
-   bluegreen secrets add --project myapi --service api \
-     --name jwt_secret --path authentication --field jwt_secret
-   bluegreen secrets plan
-   ```
-
-4. **Server administrator:** with the OpenBao proxy installed and the project contract present on the host, execute `bluegreen secrets check --dir . --project myapi`. This checks access to the real values without printing them.
-5. **Application developer:** read `/run/secrets/database_password` and `/run/secrets/jwt_secret` at runtime. **The engine does not automatically set the environment variables `DATABASE_PASSWORD` or `JWT_SECRET`.** Applications that currently read environment variables must explicitly support reading secret files.
-
-After verifying a successful deployment using the mounted files, remove plaintext secrets from deployed `.env` files and other copies through a controlled credential-management procedure. Do not remove them before the application has been adapted and verified. The server-local `.env` is still used for non-secret Compose settings.
-
-Neither `secrets add` nor `secrets import` injects environment variables into containers. Importing is an explicit opt-in operation.
-
-### Optional interactive discovery on the host
-
-Once the proxy is configured and the project contract is available on the **deployment host**, use:
+Keep the writer JSON owned by the developer with mode 0600, outside the repository. After merging and provisioning the server:
 
 ```bash
-bluegreen secrets list --dir . --project myapi --mount kv
-bluegreen secrets fields --dir . --project myapi --mount kv --path integrations/provider
+BAO_WRITER_FILE="$HOME/.config/bluegreen/miapi-writer.json" bluegreen secrets import --env-file .env
 ```
 
-These commands reveal authorized paths and field **names**, not values. Running `bluegreen secrets add` without `--path` and `--field` at that host also provides a guided selection. These operations are unnecessary when the developer already knows the reference.
+The importer uses the stored address, no SSH and no local OpenBao CLI. It authenticates, shows field names and destination paths for confirmation, writes declared values using KV v2 CAS and revokes its temporary token. Explicit scoped `BAO_TOKEN` or `BAO_TOKEN_PATH` credentials are also supported for existing authorized sessions; use exactly one authentication source. For a private CA set `BAO_CACERT` to the trusted certificate. Undeclared fields fail before contacting OpenBao. Identical repeated imports create no extra KV version; changes require `--update`. Writes to different service paths are not a single transaction. No tracked files are modified.
 
-## 3. Administrator: provision the real secret and project proxy
+## 4. Release and runtime
 
-This is **not a developer workstation or pull-request job**. Before running the setup command, the server administrator must:
+Publish a GitHub Release from the merged main commit. The server verifies that the declared OpenBao address matches its enrollment and reads values through the project's read-only Unix-socket proxy. Missing values prevent deployment. The engine creates private, versioned Compose overlays and file snapshots, never uploads values through GitHub Actions, and delivers environment references to the intended containers. No change to application code is required for environment delivery. File references require application support for reading files under `/run/secrets`.
 
-1. Provide an existing **HTTPS OpenBao server** with KV v2 mount `kv` and store the `api_key` field at `projects/myapi/integrations/provider`.
-2. Create a project-scoped AppRole with a policy permitting only the required KV paths. For example:
+Environment variables are visible to users with privileged Docker access and to the receiving process. Restrict Docker access, protect deployment storage and do not dump container configuration or environment in logs. The server-local .env remains for non-secret engine/Compose settings only.
 
-   ```hcl
-   path "kv/data/projects/myapi/*" {
-     capabilities = ["read"]
-   }
-   path "kv/metadata/projects/myapi" {
-     capabilities = ["list"]
-   }
-   path "kv/metadata/projects/myapi/*" {
-     capabilities = ["list"]
-   }
-   ```
+Application-only secret changes can be reconciled against the active release without rebuilding images. Shared infrastructure credentials require explicit deployment for changes; automated reconciliation must not restart shared stateful services. Rollback restores the retained application slot and its secret snapshot, not shared infrastructure, database credentials, schema or data.
 
-3. Prepare protected **regular files** containing RoleID and SecretID on the Linux deployment host, and ensure the deployment user, systemd and the `bao` binary with proxy support exist.
+## 5. Operations and validation
 
-On the deployment server:
+- Local: `bluegreen secrets plan` reports declared requirements without reading values.
+- Server: `bluegreen secrets check` validates required live references through the project proxy.
+- Server: `bluegreen secrets reconcile --project NAME --dir PATH` checks the currently active application contract; the timer never follows a new release automatically.
+- Explicit file references can be declared with `bluegreen secrets add --service SERVICE --name NAME --mount kv --path PATH --field FIELD`. Provision their values separately through an authorized OpenBao interface. The server-local `secrets list` and `secrets fields` commands discover names only.
+- An independently provisioned AppRole can be configured explicitly using `sudo bluegreen secrets setup --project NAME` on the deployment server. This configures its proxy, not the complete managed onboarding lifecycle.
 
-```bash
-sudo bluegreen secrets setup --project myapi
-```
-
-The CLI prompts for the HTTPS OpenBao **origin URL**, Linux deployment account and **paths** to the existing RoleID/SecretID files. It does **not** prompt for or print their values. Setup installs one isolated systemd-managed proxy and reconciliation timer for the project; its socket is `/run/bluegreen/myapi/openbao.sock`. It does not create the OpenBao server, KV values, AppRole or policy.
-
-When the project's deployment contract is available in the server working directory:
-
-```bash
-bluegreen secrets check --dir . --project myapi
-```
-
-This validates access to **real** referenced values through the project socket without printing them. A missing value, denied policy, unavailable proxy or invalid reference causes failure.
-
-## 4. GitHub secrets are different from OpenBao secrets
-
-If the project enables **remote SSH deployment**, the generated `repository-secrets` job requires these GitHub Actions repository secrets under *Settings → Secrets and variables → Actions*:
-
-| Secret | Purpose |
-| --- | --- |
-| `SERVER_SSH_PRIVATE_KEY` | SSH authentication for deployment |
-| `OCI_REGISTRY_PULL_USERNAME` | OCI registry reader identity |
-| `OCI_REGISTRY_PULL_TOKEN` | OCI registry read token |
-
-GitHub supplies `GITHUB_TOKEN` automatically for GHCR publication; it is not a manually provisioned repository secret. When remote deployment is disabled, the generated gate does not require the three SSH/OCI secrets.
-
-GitHub evaluates **presence-only Boolean expressions**, never exposing secret values to the validation runner. It cannot establish credential correctness, access to the deployment server or availability of OpenBao KV values. To prevent merging, the project repository must configure the `blue-green` check as required in GitHub branch rules.
-
-## 5. What happens during deployment?
-
-```mermaid
-flowchart TD
-    A[Developer declares references] --> B[PR validates declarations]
-    B --> C[Release validation and OCI publication]
-    D[Administrator provisions KV and AppRole] --> E[Project proxy available on host]
-    C --> F[Authorized deployment begins]
-    E --> F
-    F --> G{OpenBao references?}
-    G -->|No| H[No OpenBao lookup]
-    G -->|Yes| I[Resolve all required KV values]
-    I -->|Missing| X[Fail before traffic cutover]
-    I -->|Resolved| J[Write private versioned snapshot]
-    J --> K[Mount read-only files in inactive slot]
-    H --> L[Healthchecks then route switch]
-    K --> L
-```
-
-For each declared application secret the engine builds a Compose override that mounts a read-only file in the designated service:
-
-```text
-/run/secrets/provider_api_key
-```
-
-The application must read this file. For example, Go code can use `os.ReadFile("/run/secrets/provider_api_key")` and pass the result to its provider client without logging it. The engine does **not** inject secret values into environment variables, images or GitHub Actions.
-
-Versioned snapshots are persisted on the **Docker host** beneath `.bluegreen/secrets/` to preserve restart and rollback behavior. Protect host access and storage. Proxy socket and AppRole credentials are **not** mounted into the application containers.
-
-## 6. Rotation and rollback
-
-The project-specific systemd timer checks KV v2 versions **every five minutes**. When a required secret version changes, the engine can prepare the inactive slot with the **same pinned application images**, mount the new snapshot, verify health and switch traffic. It does not deploy a new OCI release automatically.
-
-The former active slot retains its snapshot for rollback after a successful cutover, until a subsequent operation invalidates that slot before reusing it. Interrupted operations recover the last committed release; see [transaction recovery](README.md#transaction-recovery). After an explicit `bluegreen rollback`, automatic secret reconciliation is paused until the next manually initiated successful deployment, preventing immediate reapplication of the version that was rolled back.
-
-A route/secret rollback does **not** reverse database migrations, external side effects or revoke credentials at the external provider. Incident-driven credential revocation remains an administrator responsibility.
-
-## 7. Validation boundaries
-
-| Check | What it proves | What it does not prove |
-| --- | --- | --- |
-| `bluegreen secrets plan` | Declared requirements and OpenBao references, without accessing values | Existence of GitHub credentials or KV values |
-| `repository-secrets` CI job | Required GitHub repository secrets are present | Credentials actually work or OpenBao is reachable |
-| Reusable `blue-green` validation | Files, services, Compose and reference structure | Running container health or production OpenBao readiness |
-| `bluegreen secrets check` on host | Real referenced KV values can be resolved through project proxy | Application functionality or provider access |
-| Actual deployment | Mounted values, lifecycle and healthchecks before routing | Reversibility of database migrations or external effects |
-
-Related documentation: [deployment lifecycle](README.md), [main README](../README.md), [OpenBao proxy](../internal/openbao/provision.go), [secret delivery](../internal/deploy/secrets.go), [OpenBao integration tests](../.github/workflows/test-openbao.yml).
-
-The reconciler uses the host-wide `/usr/local/bin/bluegreen` installed by the server installer. Before switching an existing installation to the new workflows, explicitly migrate any older systemd reconciliation unit that invokes a per-project binary; stop its timer, verify that no reconciliation or deployment is running, install the matching host engine, update the unit's executable and condition path, reload systemd and re-enable the timer. Existing divergent units are not silently overwritten by proxy setup.
+GitHub PR validation does not test production connectivity or actual values. The native server acceptance and real OpenBao integration workflows test provisioning, TLS, isolation, import and container delivery. Production compatibility, volume migration, DNS and credential custody must be verified for the target host.

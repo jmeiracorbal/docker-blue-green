@@ -236,7 +236,7 @@ func (cfg Document) Validate(complete bool) error {
     }
     if cfg.Project == "" {
         if complete { return errors.New("configure the project with 'bluegreen configure'") }
-    } else if !projectPattern.MatchString(cfg.Project) {
+    } else if !projectPattern.MatchString(cfg.Project) || cfg.Project=="bluegreen-openbao" {
         return errors.New("invalid bluegreen project identifier")
     }
     if complete && len(cfg.Routes) == 0 {
@@ -425,10 +425,13 @@ func (cfg Document) ValidateApplicationServices(root string) error {
         }
     }
     if cfg.OpenBao!=nil{
+        infra,err:=InfrastructureServiceNames(root)
+        if err!=nil{return err}
         for _,ref:=range cfg.OpenBao.Secrets{
-            if _,ok:=model.Services[ref.Service];!ok{
-                return fmt.Errorf("OpenBao secret %q refers to an unknown application service %q",ref.Name,ref.Service)
-            }
+            _,app:=model.Services[ref.Service]
+            shared:=infra[ref.Service]
+            if app==shared{return fmt.Errorf("OpenBao secret %q must target exactly one application or infrastructure service %q",ref.Name,ref.Service)}
+            if shared && ref.Environment==""{return fmt.Errorf("shared infrastructure reference %q must declare an environment variable",ref.Name)}
         }
     }
     return nil
@@ -445,6 +448,19 @@ func (cfg Document) ValidateLifecycleServices(images map[string]string) error {
         }
     }
     return nil
+}
+
+// InfrastructureServiceNames returns the declared shared services, never
+// application release images. A project may have no shared Compose file.
+func InfrastructureServiceNames(root string)(map[string]bool,error){
+    result:=map[string]bool{}
+    data,err:=os.ReadFile(filepath.Join(root,"deploy","infrastructure","compose.yml"))
+    if errors.Is(err,os.ErrNotExist){return result,nil}
+    if err!=nil{return nil,err}
+    var model struct{Services map[string]any `yaml:"services"`}
+    if err:=yaml.Unmarshal(data,&model);err!=nil{return nil,fmt.Errorf("parse project infrastructure Compose: %w",err)}
+    for name:=range model.Services{result[name]=true}
+    return result,nil
 }
 
 // ValidateInfrastructureServices disallows a second Caddy instance within

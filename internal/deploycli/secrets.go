@@ -32,6 +32,7 @@ func checkSecrets(args []string, out io.Writer) error {
         if err:=matchProject(cfg,*project);err!=nil{return err}
         manifest,ok:=cfg.Secrets()
         if !ok{return errors.New("no OpenBao references configured")}
+        if cfg.OpenBao.Address!=""{if err:=openbao.ValidateProjectOrigin(cfg.Project,cfg.OpenBao.Address);err!=nil{return err}}
         client,err:=openbao.NewClient(cfg.Project)
         if err!=nil{return err}
         if err:=client.Check(context.Background(),cfg.Project,manifest);err!=nil{return err}

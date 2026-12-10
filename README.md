@@ -41,7 +41,7 @@ Blue-Green deployment and rollback are available through the CLI. Production int
 
 - Bash and curl for the installer; jq for client canary selection. Go 1.23 or later only to build from source.
 - Git for versioning application changes, and Docker Compose v2 to import an existing Compose project. The client installer does not install these tools.
-- Optional OpenBao integration: an existing HTTPS OpenBao server, a scoped KV v2 AppRole identity, and the `bao` binary with systemd on the Linux Docker host.
+- The server installer provisions managed OpenBao by default, or enrolls an explicitly selected external HTTPS instance. No local OpenBao CLI is required.
 
 ## Supported platforms
 
@@ -122,7 +122,7 @@ For a new host, the installer configures Docker's signed APT repository, install
 
 Docker group membership is effectively root access. Use a single dedicated deployment account per host. Configure application-specific values, DNS and the GitHub secrets separately. The installer does not perform an application deployment.
 
-The server installer asks whether OpenBao should be managed (default) or external before provisioning. Managed mode prepares a single host-wide OpenBao service with persistent Raft storage under `/var/lib/bluegreen/openbao`, TLS and a loopback-only listener on `127.0.0.1:8200`. External mode requires `--external-openbao https://bao.example.com` or an explicit interactive origin; it validates HTTPS readiness without installing an instance. A host cannot silently change its selected backend. Managed OpenBao initializes and unseals using an explicitly designated administrator recovery file, outside Blue-Green managed directories (root-owned directory mode 0700, file mode 0600). The installer accepts `--recovery-file /root/secure-recovery/bluegreen.json` or, for an already initialized instance, `--admin-token-file /root/secure-recovery/admin-token`. External OpenBao requires the latter. The administrator must custody the five Shamir shares (threshold three) and initial root token offline; the engine does not store them in its managed state. It creates separate project-scoped reader and writer AppRoles, installs the proxy and reconciliation timer, and never needs an administrative token during deployment. A restarted sealed managed instance requires explicit `sudo bluegreen server openbao unseal --recovery-file FILE`. Direct HTTPS dotenv import uses the project-declared address; managed public HTTPS ingress and environment delivery remain pending in this draft. Raft is single-node, not HA; the administrator must protect backups, prevent unencrypted swap and arrange secure key custody. The generated dedicated TLS certificate has a five-year validity; renewal is explicit.
+The server installer selects managed OpenBao by default, or an external HTTPS origin. Managed mode uses `--openbao-domain bao.example.com`, persistent single-node Raft storage, a loopback-only administration listener and the existing shared Edge for authenticated HTTPS imports. External mode uses `--external-openbao https://bao.example.com`. The installer provisions project-scoped reader/writer identities, the proxy and reconciliation timer, and creates a protected writer credential for the developer. Managed initialization requires administrator-controlled recovery material (`--recovery-file FILE`); an initialized instance may use `--admin-token-file FILE`. External enrollment requires the latter. The administrator retains recovery material offline and explicitly unseals after a restart. DNS and certificate issuance remain prerequisites. See the [onboarding guide](docs/getting-started.md) and [secrets lifecycle](docs/secrets.md).
 
 ### Release binaries
 
@@ -334,7 +334,7 @@ The same GitHub Actions secret names are used in every consuming repository:
 
 The generated gate currently requires all three when remote deployment is enabled, including for public images. The low-level transport can authenticate only when credentials are supplied, but CI intentionally enforces the current project contract. GitHub supplies `GITHUB_TOKEN` for publishing; that token is never forwarded to the server. There are no repository-specific GitHub Actions variables for the OCI destination, project name or deployment host.
 
-The deployment server retains its own non-secret Compose `.env` file in the deployment working directory. GitHub Actions neither uploads nor overwrites it; `DEPLOY_ENV` is no longer a GitHub secret. Set network, Caddy and port variables in that server-side file. Application credentials belong in OpenBao.
+The deployment server retains its own non-secret Compose `.env` file in the deployment working directory. GitHub Actions neither uploads nor overwrites it; `DEPLOY_ENV` is no longer a GitHub secret. Set network, Caddy and port variables in that server-side file. Declared application and shared-service dotenv values are resolved from OpenBao; keep only non-secret Compose settings in the server-local file.
 
 The deployment derives the registry hostname and exact image references from the release manifest; it does not need a second set of registry destination variables. No cloud-provider-specific identifiers are required.
 
@@ -403,108 +403,15 @@ validation integrations later.
 
 ## OpenBao integration
 
-The complete developer-to-administrator flow, optional secret references, file delivery, version rotation and rollback are documented in the [secrets lifecycle guide](docs/secrets.md) ([Spanish edition](docs/secrets.es.md)). GitHub Actions repository secrets are independent of OpenBao KV values.
-
-
-OpenBao is optional. The **OpenBao server** stores secrets centrally. Existing `.env` files are **not imported automatically**. Before committing, declare the field names with `bluegreen configure --openbao-url HTTPS_ORIGIN --env-file .env --env-service SERVICE`. After merging and provisioning the server, `bluegreen secrets import --env-file .env` writes only the declared values to that HTTPS origin. It does not modify the repository. Applications receive these secrets as files, not automatically as environment variables. See [migrating `.env` variables](docs/secrets.md#migrating-existing-env-variables-manual-provisioning) ([Spanish](docs/secrets.es.md#migrar-variables-de-un-env-existente-aprovisionamiento-manual)). An independent **OpenBao Proxy** runs as a Linux systemd service for each project, outside application containers. The CLI connects automatically through `/run/bluegreen/<project>/openbao.sock`; the socket, proxy credentials, and any supervisors are never mounted into the images.
-
-### Configure the proxy once through the CLI
-
-Prerequisites are `bao proxy`, systemd, a Linux deployment account, and an existing OpenBao AppRole identity with a read-only KV v2 policy limited to the project. Example OpenBao policy for project `myapp`:
-
-```hcl
-path "kv/data/projects/myapp/*" {
-  capabilities = ["read"]
-}
-
-path "kv/metadata/projects/myapp" {
-  capabilities = ["list"]
-}
-
-path "kv/metadata/projects/myapp/*" {
-  capabilities = ["list"]
-}
-```
-
-The OpenBao administrator creates the project-scoped AppRole identity and makes its identifiers available as protected files on the host. The one-time interactive setup needs only:
+The project contract contains the HTTPS address, KV mount and references, never the secret values. Before committing, declare the selected dotenv field names for each service. After merging and preparing the server, import the values directly over HTTPS from the local repository:
 
 ```bash
-sudo bluegreen secrets setup --project myapp
+bluegreen configure --openbao-url https://bao.example.com --env-file .env --env-service api
+# Commit, push, merge, configure the GitHub secrets and provision the server.
+BAO_WRITER_FILE="$HOME/.config/bluegreen/miapi-writer.json" bluegreen secrets import --env-file .env
 ```
 
-The CLI prompts for the HTTPS URL of the OpenBao server, the existing Linux deployment account and the file locations of the AppRole RoleID and SecretID. **It does not request or print the credential values**, which remain in protected files. Systemd installation requires root privileges. This command runs on the deployment server, not on the developer's workstation.
-
-The CLI installs project-scoped proxy configuration and credentials under `/etc/bluegreen/openbao/myapp/`, starts the proxy as a systemd service, and enables a per-project reconciliation timer. Re-running with identical settings is idempotent; divergent configuration is rejected. Creating the AppRole and its policy in OpenBao remains an administrator-side prerequisite.
-
-### Discover and associate KV v2 secrets
-
-After the proxy is running on the deployment server, discover the available secret paths **within the authorized project only**:
-
-```bash
-bluegreen secrets list --project myapp --mount kv
-```
-
-The output contains the permitted KV paths, for example `database` or `backend/api`, not their values. To inspect available field names without displaying credentials:
-
-```bash
-bluegreen secrets fields --project myapp --mount kv --path database
-```
-
-OpenBao requires `list` permission on project-scoped KV v2 metadata and `read` for field-name discovery. Metadata listings are not filtered per child key by OpenBao; restricting the operation to `projects/myapp` is therefore essential. The mount name is explicit on first use; once the project's `deploy/bluegreen.yml` contains an OpenBao mount, the CLI reads it automatically. These commands communicate with the local project socket and consequently run on the Docker host.
-
-After `bluegreen init`, associate a secret with an application service using the guided CLI on the Docker host:
-
-```bash
-bluegreen secrets add --project myapp --mount kv --service api --name database_password
-```
-
-The CLI displays numbered authorized KV paths and then their available field names. The user selects one of each. The chosen names are saved as a reference; no values are copied to the repository. For an unattended workflow or a development machine without access to the server-local proxy, supply `--path database --field password` explicitly to the same command. The `--mount` flag is only needed for the first reference.
-
-The same CLI updates the `openbao` section of `deploy/bluegreen.yml`, containing **references only**:
-
-```yaml
-openbao:
-  mount: kv
-  secrets:
-    - service: api
-      name: database_password
-      path: database
-      field: password
-```
-
-Verify the references against the running proxy without specifying a socket:
-
-```bash
-bluegreen secrets check --project myapp
-```
-
-The engine reads `kv/data/projects/myapp/database` through the project's OpenBao Proxy, without printing secret values.
-
-### Delivery, rotation and rollback
-
-During `bluegreen deploy`, the engine resolves all required secrets before changing Docker infrastructure. It writes a project-private, versioned host snapshot and a Compose override. The configured application services receive the values as read-only files at `/run/secrets/<name>`, using Docker Compose secrets. Applications must support reading these files; Compose cannot inject their contents into an arbitrary running process's environment.
-
-KV v2 versions contribute to the release identity. On a subsequent deployment, changed secret versions cause the engine to prepare the inactive slot, check health and switch traffic; the previous slot keeps its earlier credentials for rollback.
-
-Snapshots live under `.bluegreen/secrets/` on the Docker host, not in Git or GitHub Actions. They remain on host disk to support restarts and rollback. Docker Compose uses bind mounts for file-backed secrets and does not support UID remapping for those mounts, so the snapshot directories are private while file permissions allow arbitrary container UIDs to read their assigned file mounts. Use host-level disk encryption and restrictive access permissions. Obsolete snapshots are pruned after successful switches.
-
-The CLI-provisioned systemd timer checks OpenBao every five minutes and invokes `bluegreen secrets reconcile` against the **currently active release**. It never deploys the latest published release automatically, nor does a secret-only rotation require registry pull credentials when its immutable image is already present locally. After an explicit rollback, the engine pauses automatic reconciliation until the next manually initiated successful deployment, avoiding automatic reapplication of the rolled-back secret version. A manual `bluegreen deploy` still checks secret versions immediately.
-
-Automatic Ansible installation of Docker, Compose, and OpenBao host prerequisites is a separate concern and is not yet implemented.
-
-### Reproducible real OpenBao integration test
-
-The repository includes a minimal Docker Compose application in [`tests/fixtures/openbao-demo/`](tests/fixtures/openbao-demo/) and a separate [real OpenBao integration workflow](.github/workflows/test-openbao.yml).
-
-On a disposable **Ubuntu/Linux** environment with Go 1.23+, Docker Engine/Compose v2 and permission to create a restricted directory under `/run/bluegreen` (the test uses passwordless `sudo` when not running as root), run from the repository root:
-
-```bash
-BLUEGREEN_REAL_OPENBAO=1 go test -v -timeout 10m ./internal/deploy -run '^TestRealOpenBaoBlueGreen$'
-```
-
-The test starts an ephemeral OpenBao **development-mode** server, provisions a KV v2 mount and a project-scoped AppRole, starts an authenticated Unix-socket proxy, and exercises the public CLI to list KV paths, discover field names, select and check a secret. It deploys the example application through Docker Compose and Caddy, verifies the mounted secret inside the Blue container, updates the KV value, reconciles the Green container, and verifies rollback restores the previous secret version. A forbidden cross-project KV read is also tested. The test removes its containers and temporary files.
-
-**Testing scope:** OpenBao's development mode is insecure and must never be used in production. The integration test launches the proxy directly rather than installing the production systemd unit; `bluegreen secrets setup`, production TLS trust, and deployment against a separately provisioned OpenBao server require host-specific validation.
+The installer-generated credential is provided securely by the administrator, outside Git. The import never modifies the repository. During deployment the project-local read-only proxy resolves the declared references. Dotenv references are delivered as container environment variables; explicit file references remain available at `/run/secrets/<name>`. Application rollback retains its previous secret snapshot. Shared infrastructure credentials require explicit deployment for changes and are not rolled back with the application. Privileged Docker access can inspect environment values, so restrict the deployment account. See [secrets lifecycle](docs/secrets.md) ([Spanish](docs/secrets.es.md)) for the complete contract and validation boundaries.
 
 ## Required Blue-Green validation
 

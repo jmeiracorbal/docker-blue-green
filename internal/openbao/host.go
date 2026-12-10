@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -34,6 +35,8 @@ const (
 type HostConfig struct {
 	Mode string `json:"mode"`
 	Origin string `json:"origin"`
+	PublicHost string `json:"public_host,omitempty"`
+	Network string `json:"network,omitempty"`
 }
 
 // HostHealth reports only public initialization and seal state.
@@ -62,12 +65,34 @@ func SelectHost(external string) (HostConfig, error) {
 	return HostConfig{Mode: "external", Origin: external}, nil
 }
 
+var publicHostPattern=regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
+var managedNetworkPattern=regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
+
+func hostSelection(external,domain,network string)(HostConfig,error){
+	cfg,err:=SelectHost(external)
+	if err!=nil{return cfg,err}
+	if cfg.Mode=="external"{
+		if domain!=""||network!=""{return cfg,errors.New("external OpenBao does not use a managed domain or network")}
+		return cfg,nil
+	}
+	if len(domain)>253||!publicHostPattern.MatchString(domain){return cfg,errors.New("managed OpenBao requires its lowercase HTTPS DNS hostname")}
+	for _,label:=range strings.Split(domain,"."){if len(label)>63{return cfg,errors.New("invalid OpenBao DNS label")}}
+	if !managedNetworkPattern.MatchString(network){return cfg,errors.New("managed OpenBao requires the existing shared Edge network")}
+	cfg.PublicHost,cfg.Network=domain,network
+	return cfg,nil
+}
+
+func (cfg HostConfig) ClientOrigin()string{
+	if cfg.Mode=="managed"{return "https://"+cfg.PublicHost}
+	return cfg.Origin
+}
+
 // PrepareHost starts a persistent, TLS-protected single-node OpenBao instance
 // or verifies an explicitly selected external instance. Initialization and
 // credential provisioning are separate administrative operations. In particular
 // this function never initializes with a root token or unseal keys in logs.
-func PrepareHost(ctx context.Context, external string) (HostConfig, HostHealth, error) {
-	cfg, err := SelectHost(external)
+func PrepareHost(ctx context.Context, external, domain, network string) (HostConfig, HostHealth, error) {
+	cfg, err := hostSelection(external,domain,network)
 	if err != nil { return cfg, HostHealth{}, err }
 	if runtime.GOOS != "linux" || os.Geteuid() != 0 {
 		return cfg, HostHealth{}, errors.New("OpenBao host provisioning requires Linux and root")
@@ -118,7 +143,7 @@ func PrepareHost(ctx context.Context, external string) (HostConfig, HostHealth, 
 	if err := ensureRootParent(filepath.Dir(managedRoot)); err != nil { return cfg, HostHealth{}, err }
 	if err := ensurePrivateDir(managedRoot, 0, 0); err != nil { return cfg, HostHealth{}, err }
 	if err := ensurePrivateDir(filepath.Join(managedRoot, "data"), serverUID, serverUID); err != nil { return cfg, HostHealth{}, err }
-	if err := writeHostFile(filepath.Join(managedRoot, "compose.yml"), []byte(templates.MustString("openbao/compose.yml")), 0600, 0, 0); err != nil { return cfg, HostHealth{}, err }
+	if err := writeHostFile(filepath.Join(managedRoot, "compose.yml"), []byte(fmt.Sprintf(templates.MustString("openbao/compose.yml"),cfg.Network+"-openbao")), 0600, 0, 0); err != nil { return cfg, HostHealth{}, err }
 	if err := writeHostFile(filepath.Join(managedRoot, "server.hcl"), []byte(templates.MustString("openbao/server.hcl")), 0444, 0, 0); err != nil { return cfg, HostHealth{}, err }
 	ca, err := ensureHostTLS(managedRoot)
 	if err != nil { return cfg, HostHealth{}, err }

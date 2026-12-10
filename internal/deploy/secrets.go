@@ -12,6 +12,7 @@ import (
     "path/filepath"
     "sort"
     "strconv"
+    "strings"
 
     "github.com/jmeiracorbal/docker-blue-green/internal/config"
     "github.com/jmeiracorbal/docker-blue-green/internal/openbao"
@@ -25,6 +26,7 @@ type secretSnapshot struct {
     manifest openbao.Manifest
     values []openbao.Resolved
     revision string
+    infrastructure map[string]bool
 }
 
 func (c Controller) loadSecrets(ctx context.Context, root string, r Release) (*secretSnapshot, error) {
@@ -34,15 +36,22 @@ func (c Controller) loadSecrets(ctx context.Context, root string, r Release) (*s
     if cfg.Project != r.Project { return nil, errors.New("release project does not match deploy/bluegreen.yml") }
     manifest, enabled := cfg.Secrets()
     if !enabled { return nil, nil }
-    for _, ref := range manifest.Secrets {
-        if _, exists := r.Images[ref.Service]; !exists {
-            return nil,fmt.Errorf("OpenBao reference targets unknown application service %q",ref.Service)
+    infrastructure,err:=config.InfrastructureServiceNames(root)
+    if err!=nil{return nil,err}
+    for _,ref:=range manifest.Secrets {
+        _,app:=r.Images[ref.Service]
+        shared:=infrastructure[ref.Service]
+        if app==shared || (shared && ref.Environment==""){
+            return nil,fmt.Errorf("invalid OpenBao delivery target %q",ref.Service)
         }
     }
     var values []openbao.Resolved
     if c.SecretResolver != nil {
         values, err = c.SecretResolver(ctx,r.Project,manifest)
     } else {
+        if cfg.OpenBao.Address!="" {
+            if err:=openbao.ValidateProjectOrigin(r.Project,cfg.OpenBao.Address);err!=nil{return nil,err}
+        }
         var client *openbao.Client
         client, err = openbao.NewClient(r.Project)
         if err == nil { values,err=client.Resolve(ctx,r.Project,manifest) }
@@ -69,7 +78,7 @@ func (c Controller) loadSecrets(ctx context.Context, root string, r Release) (*s
     }{manifest,versions})
     if err!=nil{return nil,err}
     digest:=sha256.Sum256(versionManifest)
-    return &secretSnapshot{manifest:manifest,values:values,revision:hex.EncodeToString(digest[:])},nil
+    return &secretSnapshot{manifest:manifest,values:values,revision:hex.EncodeToString(digest[:]),infrastructure:infrastructure},nil
 }
 
 func releaseHashForRevision(r Release, revision string) string {
@@ -88,8 +97,22 @@ func stageSecretOverlay(root,slot string,snapshot *secretSnapshot) (string,error
     if err:=os.MkdirAll(dir,0700);err!=nil{return "",err}
     if err:=os.Chmod(dir,0700);err!=nil{return "",err}
     services:=map[string]map[string]any{}
+    infraServices:=map[string]map[string]any{}
     topSecrets:=map[string]any{}
     for _,v:=range snapshot.values {
+        if v.Reference.Environment!="" {
+            if bytes.IndexByte(v.Data,0)>=0{return "",errors.New("OpenBao environment value contains NUL")}
+            target:=services
+            if snapshot.infrastructure[v.Reference.Service]{target=infraServices}
+            item:=target[v.Reference.Service]
+            if item==nil{item=map[string]any{};target[v.Reference.Service]=item}
+            environment,ok:=item["environment"].(map[string]string)
+            if !ok{environment=map[string]string{};item["environment"]=environment}
+            // Compose interpolates even quoted JSON values. Escape every
+            // literal dollar so no host variable or command is evaluated.
+            environment[v.Reference.Environment]=strings.ReplaceAll(string(v.Data),"$","$$")
+            continue
+        }
         serviceDir:=filepath.Join(dir,v.Reference.Service)
         if err:=os.MkdirAll(serviceDir,0700);err!=nil{return "",err}
         if err:=os.Chmod(serviceDir,0700);err!=nil{return "",err}
@@ -99,8 +122,9 @@ func stageSecretOverlay(root,slot string,snapshot *secretSnapshot) (string,error
         source:=v.Reference.Service+"_"+v.Reference.Name
         topSecrets[source]=map[string]any{"file":secretFile}
         item,ok:=services[v.Reference.Service]
-        if !ok {item=map[string]any{"secrets":[]any{}};services[v.Reference.Service]=item}
-        item["secrets"]=append(item["secrets"].([]any),map[string]string{
+        if !ok {item=map[string]any{};services[v.Reference.Service]=item}
+        items,_:=item["secrets"].([]any)
+        item["secrets"]=append(items,map[string]string{
             "source":source,
             "target":v.Reference.Name,
         })
@@ -110,6 +134,9 @@ func stageSecretOverlay(root,slot string,snapshot *secretSnapshot) (string,error
     if err!=nil{return "",err}
     path:=filepath.Join(dir,"compose.json")
     if err:=writeSnapshotOnce(path,append(data,'\n'),0600);err!=nil{return "",err}
+    infraData,err:=json.MarshalIndent(map[string]any{"services":infraServices},"","  ")
+    if err!=nil{return "",err}
+    if err:=writeSnapshotOnce(filepath.Join(dir,"infrastructure.json"),append(infraData,'\n'),0600);err!=nil{return "",err}
     // Sync every newly created directory entry before the transaction can
     // reference this snapshot. No secret values enter the persisted journal.
     for _,p:=range []string{dir,filepath.Dir(dir),filepath.Join(root,".bluegreen","secrets"),filepath.Join(root,".bluegreen")} {
@@ -125,7 +152,7 @@ func writeSnapshotOnce(path string,data []byte,mode os.FileMode) error {
     verifyExisting:=func() error {
         info,err:=os.Lstat(path)
         if err!=nil{return err}
-        if !info.Mode().IsRegular() {return fmt.Errorf("unsafe secret snapshot: %s",path)}
+        if !info.Mode().IsRegular() || info.Mode().Perm()!=mode {return fmt.Errorf("unsafe secret snapshot: %s",path)}
         existing,err:=os.ReadFile(path)
         if err!=nil{return err}
         if !bytes.Equal(existing,data) {return fmt.Errorf("existing snapshot differs at %s",path)}
@@ -163,5 +190,24 @@ func pruneSnapshots(root string,s State) error {
         }
         if err:=syncDirectory(base);err!=nil{return err}
     }
+    return nil
+}
+
+func (s *secretSnapshot) hasInfrastructureEnvironment()bool{
+    for _,v:=range s.values{
+        if s.infrastructure[v.Reference.Service]&&v.Reference.Environment!=""{return true}
+    }
+    return false
+}
+
+// An automatic application-secret reconciliation must not restart shared
+// stateful services or rotate database credentials under the active slot.
+func checkAutomaticInfrastructureEnvironment(active,next string)error{
+    if active==""||next==""{return errors.New("shared environment requires an explicit deployment")}
+    previous,err:=os.ReadFile(filepath.Join(filepath.Dir(active),"infrastructure.json"))
+    if err!=nil{return errors.New("active shared environment snapshot is unavailable")}
+    updated,err:=os.ReadFile(filepath.Join(filepath.Dir(next),"infrastructure.json"))
+    if err!=nil{return errors.New("new shared environment snapshot is unavailable")}
+    if !bytes.Equal(previous,updated){return errors.New("shared infrastructure environment changed; explicit deployment required")}
     return nil
 }

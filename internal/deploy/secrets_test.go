@@ -151,3 +151,37 @@ func TestAutomaticReconcilerWillNotOverrideConcurrentDeploy(t *testing.T) {
     if err:=c.Deploy(ctx,release("v1"));err!=nil{t.Fatal(err)}
     if len(runner.calls)!=calls{t.Fatal("automatic reconciliation overrode a newer deployment")}
 }
+
+func TestDotenvDeliverySeparatesApplicationAndSharedInfrastructure(t *testing.T){
+	root:=testRoot(t)
+	snapshot:=&secretSnapshot{revision:strings.Repeat("b",64),infrastructure:map[string]bool{"db":true},values:[]openbao.Resolved{
+		{Reference:openbao.Reference{Service:"api",Name:"jwt_secret",Environment:"JWT_SECRET"},Version:1,Data:[]byte("secret$with\nnewline")},
+		{Reference:openbao.Reference{Service:"db",Name:"postgres_password",Environment:"POSTGRES_PASSWORD"},Version:1,Data:[]byte("db-secret")},
+		{Reference:openbao.Reference{Service:"api",Name:"file_secret"},Version:1,Data:[]byte("file-value")},
+	}}
+	overlay,err:=stageSecretOverlay(root,"blue",snapshot)
+	if err!=nil{t.Fatal(err)}
+	app,err:=retainedEnvironment(overlay)
+	if err!=nil{t.Fatal(err)}
+	infra,err:=retainedEnvironment(filepath.Join(filepath.Dir(overlay),"infrastructure.json"))
+	if err!=nil{t.Fatal(err)}
+	if app["api"].Environment["JWT_SECRET"]!="secret$$with\nnewline"||infra["db"].Environment["POSTGRES_PASSWORD"]!="db-secret"||len(app)!=1||len(infra)!=1{t.Fatal("incorrect secret delivery separation")}
+	if info,err:=os.Stat(overlay);err!=nil||info.Mode().Perm()!=0600{t.Fatal("environment overlay not private")}
+	file,err:=os.ReadFile(filepath.Join(filepath.Dir(overlay),"api","file_secret"))
+	if err!=nil||string(file)!="file-value"{t.Fatal("explicit file delivery not preserved")}
+	c:=Controller{SecretOverlay:overlay}
+	if !strings.Contains(strings.Join(c.composeArgs(filepath.Join(root,"deploy","infrastructure","compose.yml"),"up")," "),filepath.Join(filepath.Dir(overlay),"infrastructure.json")){t.Fatal("missing shared overlay")}
+}
+
+func TestAutomaticInfrastructureEnvironmentRequiresExplicitDeployment(t *testing.T){
+	root:=t.TempDir()
+	active:=filepath.Join(root,"active","compose.json")
+	next:=filepath.Join(root,"next","compose.json")
+	for _,path:=range []string{active,next}{
+		if err:=os.MkdirAll(filepath.Dir(path),0700);err!=nil{t.Fatal(err)}
+		if err:=os.WriteFile(filepath.Join(filepath.Dir(path),"infrastructure.json"),[]byte("same"),0600);err!=nil{t.Fatal(err)}
+	}
+	if err:=checkAutomaticInfrastructureEnvironment(active,next);err!=nil{t.Fatal(err)}
+	if err:=os.WriteFile(filepath.Join(filepath.Dir(next),"infrastructure.json"),[]byte("changed"),0600);err!=nil{t.Fatal(err)}
+	if err:=checkAutomaticInfrastructureEnvironment(active,next);err==nil{t.Fatal("automatic infrastructure environment change accepted")}
+}

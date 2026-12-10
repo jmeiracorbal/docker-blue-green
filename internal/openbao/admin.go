@@ -44,7 +44,7 @@ func openHostAdmin() (HostConfig, *adminClient, func(), error) {
 	if cfg.Mode != "managed" && cfg.Mode != "external" { unlock(); return cfg,nil,nil,errors.New("invalid OpenBao host mode") }
 	external := cfg.Origin
 	if cfg.Mode == "managed" { external = "" }
-	expected, err := SelectHost(external)
+	expected, err := hostSelection(external,cfg.PublicHost,cfg.Network)
 	if err != nil || expected != cfg { unlock(); return cfg,nil,nil,errors.New("invalid OpenBao host identity") }
 	var roots *x509.CertPool
 	if cfg.Mode == "managed" {

@@ -38,7 +38,7 @@ func Configure(args []string, input io.Reader, output io.Writer, revision string
     baoAddress:=flags.String("openbao-url","","HTTPS OpenBao origin, recorded before publication")
     baoMount:=flags.String("openbao-mount","","KV v2 mount (kv for managed OpenBao)")
     envFile:=flags.String("env-file","","local dotenv file whose field names are declared, not uploaded")
-    envService:=flags.String("env-service","","application service using the declared dotenv fields")
+    envService:=flags.String("env-service","","Compose service using the declared dotenv fields")
     if err:=flags.Parse(args);err!=nil{return err}
     if flags.NArg()!=0{return errors.New("usage: bluegreen configure [--dir PATH] [--project NAME] [--host HOST --service SERVICE --port PORT] [--registry-host HOST --registry-repository PATH --registry-username USER] [--deploy-host HOST --deploy-user USER --deploy-port PORT --deploy-known-hosts KEY] [--ci-runner-labels LABEL1,LABEL2] [--openbao-url HTTPS_ORIGIN --openbao-mount KV] [--env-file FILE --env-service SERVICE]")}
 
@@ -148,7 +148,7 @@ func Configure(args []string, input io.Reader, output io.Writer, revision string
             switch strings.ToLower(answer){
             case "yes":
                 *envFile=candidate
-                *envService,err=ask("Application service using these fields: ")
+                *envService,err=ask("Compose service using these fields: ")
                 if err!=nil{return err}
                 *baoAddress,err=ask("Planned OpenBao HTTPS origin: ")
                 if err!=nil{return err}
@@ -170,12 +170,16 @@ func Configure(args []string, input io.Reader, output io.Writer, revision string
         return errors.New("OpenBao mount differs from project contract; configure the address and mount together initially")
     }
     if (*envFile=="")!=(*envService==""){return errors.New("provide --env-file and --env-service together")}
+    var environmentUpdate *config.EnvironmentDeclaration
     if *envFile!="" {
         if cfg.OpenBao==nil||cfg.OpenBao.Address==""{return errors.New("configure --openbao-url before declaring dotenv fields")}
+        if cfg.OpenBao.Mount!="kv"{return errors.New("installer-managed dotenv import requires the kv mount")}
         _,names,err:=readDotenv(*envFile,true)
         if err!=nil{return err}
-        refs:=dotenvReferences(*envService,names)
-        cfg,_,err=appendSecretReferences(cfg,cfg.OpenBao.Mount,refs)
+        update,err:=config.DeclareEnvironment(*dir,*envService,*envFile,names,cfg.OpenBao.Secrets)
+        if err!=nil{return err}
+        environmentUpdate=&update
+        cfg,_,err=appendSecretReferences(cfg,cfg.OpenBao.Mount,update.References)
         if err!=nil{return err}
     }
     if err:=cfg.Validate(true);err!=nil{return err}
@@ -184,6 +188,7 @@ func Configure(args []string, input io.Reader, output io.Writer, revision string
     // Validate both managed workflows before changing the project contract.
     workflowUpdates,err:=scaffold.PrepareWorkflowUpdate(*dir,cfg.CI,revision)
     if err!=nil{return err}
+    if environmentUpdate!=nil{if err:=environmentUpdate.Save();err!=nil{return err}}
     if err:=config.SaveIngress(*dir,cfg.Routes);err!=nil{return err}
     if err:=config.Save(*dir,cfg);err!=nil{return err}
     if err:=scaffold.ApplyWorkflowUpdate(*dir,workflowUpdates);err!=nil{return err}

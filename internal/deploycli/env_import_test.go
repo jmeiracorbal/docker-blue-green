@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/jmeiracorbal/docker-blue-green/internal/config"
+	"github.com/jmeiracorbal/docker-blue-green/internal/openbao"
 )
 
 func TestDotenvParserPreservesValuesAndRejectsConflicts(t *testing.T) {
@@ -166,5 +167,15 @@ func TestDeclaredImportGroupsAcrossServices(t *testing.T){
 	cfg:=config.Document{Project:"myapi",OpenBao:&config.OpenBao{Mount:"kv",Address:"https://bao.example.invalid",Secrets:append(dotenvReferences("api",[]string{"DATABASE_PASSWORD"}),dotenvReferences("worker",[]string{"DATABASE_PASSWORD"})...)}}
 	groups,err:=declaredImportGroups(cfg,[]string{"DATABASE_PASSWORD"},map[string]string{"DATABASE_PASSWORD":"test-value"})
 	if err!=nil||len(groups)!=2||groups["env/api"]["DATABASE_PASSWORD"]!="test-value"||groups["env/worker"]["DATABASE_PASSWORD"]!="test-value"{t.Fatalf("unexpected import grouping: %v",err)}
+}
+
+
+// dotenvReferences creates test declarations without a Compose mutation.
+func dotenvReferences(service string,names []string) []openbao.Reference {
+	refs:=make([]openbao.Reference,0,len(names))
+	for _,name:=range names {
+		refs=append(refs,openbao.Reference{Service:service,Name:strings.ToLower(name),Path:"env/"+service,Field:name,Environment:name})
+	}
+	return refs
 }
 

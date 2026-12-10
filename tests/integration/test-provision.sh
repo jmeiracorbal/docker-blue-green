@@ -47,6 +47,7 @@ fi
 tmp=$(mktemp -d "$RUNNER_TEMP/bluegreen-provision.XXXXXXXX")
 recovery_dir=$(sudo mktemp -d /root/bluegreen-recovery-ci.XXXXXXXX)
 recovery="$recovery_dir/recovery.json"
+cp /etc/hosts "$tmp/hosts.original"
 cleanup() {
     local result=$?
     trap - EXIT
@@ -64,6 +65,9 @@ cleanup() {
         sudo rm -rf -- "/etc/bluegreen/openbao/$project" || result=1
     done
     sudo systemctl daemon-reload || result=1
+    if sudo test -f /var/lib/bluegreen/openbao/compose.yml; then
+        sudo docker compose -f /var/lib/bluegreen/openbao/compose.yml down --remove-orphans || result=1
+    fi
     if getent passwd "$account" >/dev/null; then
         if sudo test -f "$base/edge/compose.yml"; then
             sudo docker compose --env-file "$base/edge/.env" -f "$base/edge/compose.yml" down --volumes --remove-orphans || result=1
@@ -100,15 +104,14 @@ cleanup() {
     fi
     sudo rm -rf -- "$recovery_dir" || result=1
     sudo rm -f -- /usr/local/bin/bluegreen-bao || result=1
-    if sudo test -f /var/lib/bluegreen/openbao/compose.yml; then
-        sudo docker compose -f /var/lib/bluegreen/openbao/compose.yml down --remove-orphans || result=1
-    fi
     sudo rm -rf -- /var/lib/bluegreen/openbao /etc/bluegreen/openbao-host || result=1
     sudo rm -f -- "$binary" || result=1
+    sudo cp "$tmp/hosts.original" /etc/hosts || result=1
     rm -rf -- "$tmp" || result=1
     exit "$result"
 }
 trap cleanup EXIT
+printf "\n127.0.0.1 bao.localhost\n" | sudo tee -a /etc/hosts >/dev/null
 for service in docker.socket docker.service containerd.service ssh.socket ssh.service; do
     if [[ "$(systemctl show -p LoadState --value "$service")" == loaded ]]; then
         sudo systemctl stop "$service"
@@ -137,12 +140,25 @@ arch=$(dpkg --print-architecture)
 asset=bluegreen-linux-$arch
 bash "$root/scripts/build-release.sh" "$version" "$tmp/release"
 ssh-keygen -q -t ed25519 -N "" -f "$tmp/ci-key"
+# Finalize a consumer contract before the server exists. It contains no values.
+consumer="$tmp/consumer"
+mkdir "$consumer"
+"$tmp/release/$asset" init --dir "$consumer"
+# The developer supplies the real service healthcheck and ingress contract.
+cp "$root/tests/fixtures/openbao-demo/deploy/compose.yml" "$consumer/deploy/compose.yml"
+printf '%s\n' APP_TOKEN= > "$tmp/declaration.env"
+"$tmp/release/$asset" configure --dir "$consumer" --project first \
+    --host app.localhost --service app --port 80 \
+    --registry-host ghcr.io --registry-repository ci/first --registry-username ci \
+    --openbao-url https://bao.localhost --env-file "$tmp/declaration.env" --env-service app
+"$tmp/release/$asset" config check --dir "$consumer"
+cp "$consumer/deploy/bluegreen.yml" "$tmp/contract.original"
 install_release() {
     local assets=$1 selected=$2 project=$3
     shift 3
     sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT bash "$script" --execute-installer "$assets" \
         --server --version "$selected" --user "$account" --project "$project" \
-        --public-key-file "$tmp/ci-key.pub" --recovery-file "$recovery" "$@" </dev/null
+        --public-key-file "$tmp/ci-key.pub" --recovery-file "$recovery" --openbao-domain bao.localhost "$@" </dev/null
 }
 expect_error() {
     local message=$1 output
@@ -204,7 +220,26 @@ install_release "$tmp/release" "$version" second
 test "$(sudo docker compose -f "$bao_root/compose.yml" ps -q openbao)" = "$bao_id"
 test "$(sudo sha256sum "$bao_root/tls/ca.pem")" = "$bao_ca"
 sudo systemctl is-active --quiet bluegreen-openbao-second.service
-sudo python3 "$root/tests/integration/test-openbao-enrollment.py"
+# The endpoint uses Caddy's locally trusted CA for the .localhost test domain.
+edge_id=$(sudo docker compose --env-file "$base/edge/.env" -f "$base/edge/compose.yml" ps -q caddy)
+public_ca="$tmp/edge-ca.pem"
+for attempt in {1..30}; do
+    if sudo docker cp "$edge_id:/data/caddy/pki/authorities/local/root.crt" "$public_ca" >/dev/null 2>&1 &&
+        curl --silent --cacert "$public_ca" --output /dev/null https://bao.localhost/v1/sys/health; then
+        break
+    fi
+    sleep 1
+done
+test -s "$public_ca"
+test "$(curl --silent --cacert "$public_ca" --output /dev/null --write-out '%{http_code}' https://bao.localhost/v1/sys/health)" = 404
+sudo python3 "$root/tests/integration/test-openbao-enrollment.py" "$recovery_dir" "$public_ca"
+sudo install -m 0600 -o "$(id -u)" -g "$(id -g)" "$recovery_dir/first-writer.json" "$tmp/first-writer.json"
+printf '%s\n' APP_TOKEN=fixture-https-import > "$tmp/selected.env"
+printf 'yes\n' | BAO_WRITER_FILE="$tmp/first-writer.json" BAO_CACERT="$public_ca" \
+    "$binary" secrets import --dir "$consumer" --env-file "$tmp/selected.env"
+cmp "$consumer/deploy/bluegreen.yml" "$tmp/contract.original"
+sudo runuser -u "$account" -- curl --silent --fail --unix-socket /run/bluegreen/first/openbao.sock http://openbao-proxy/v1/kv/data/projects/first/env/app >/dev/null
+test ! -e "$consumer/.env"
 # The production proxy must authenticate with managed CA trust and resolve the seeded field.
 proxy_ready=0
 for attempt in {1..30}; do
@@ -215,7 +250,7 @@ for attempt in {1..30}; do
     sleep 1
 done
 test "$proxy_ready" = 1
-expect_error "already configured differently" sudo "$binary" server openbao --external-openbao https://bao.example.invalid
+expect_error "already configured differently" sudo "$binary" server openbao bootstrap --project first --user "$account" --external-openbao https://bao.example.invalid --admin-token-file "$recovery" --writer-file "$recovery_dir/conflict-writer.json"
 sudo cmp "$base/edge/.env" "$base/second/.env"
 test "$(sudo stat -c '%U:%a' "$base/second/.env")" = "$account:600"
 sudo test ! -e "$base/first/bluegreen"

@@ -120,7 +120,7 @@ Para bloquear una fusión por un error, el responsable del repositorio debe conf
 
 ### Secretos de aplicación opcionales mediante OpenBao
 
-OpenBao no es un requisito para integrar ni desplegar el proyecto. Si la aplicación necesita credenciales centralizadas, el desarrollador declara referencias mediante `bluegreen secrets add`; el administrador del servidor provisiona los valores KV reales, el AppRole restringido y el proxy. El [ciclo de vida de los secretos](secrets.es.md) explica los comandos, responsables, comprobaciones, archivos de solo lectura en contenedores, rotación y rollback. Los secrets del repositorio GitHub pertenecen al proceso CI/CD y se gestionan por separado.
+El instalador provisiona OpenBao gestionado por defecto o integra una instancia externa. El consumo de secretos de aplicación es opcional. El desarrollador declara nombres y dirección HTTPS antes de la PR, y siembra los valores desde local después de fusionar y preparar el servidor. La [guía de inicio](getting-started.md) y el [ciclo de vida de los secretos](secrets.es.md) describen el flujo, entrega por entorno o archivos, rotación y rollback. Los secrets de GitHub se gestionan por separado.
 
 ### Selección declarativa de runners de CI
 

@@ -16,7 +16,8 @@ usage() {
 Usage: bash installer.sh --client [--canary | --version TAG]
        sudo bash installer.sh --server [--canary | --version TAG]
          [--user NAME] [--project NAME] [--public-key-file FILE] [--acme-email EMAIL]
-         [--external-openbao HTTPS_ORIGIN] [--recovery-file FILE | --admin-token-file FILE]
+         [--openbao-domain HOST | --external-openbao HTTPS_ORIGIN]
+         [--recovery-file FILE | --admin-token-file FILE] [--writer-file FILE]
 
 Choose exactly one mode. Client installs the CLI in ~/.local/bin without sudo,
 on Linux (including WSL) or macOS. It does not configure a server or modify
@@ -281,7 +282,7 @@ ask() {
 }
 
 main() (
-    local mode= version= canary=0 account= project= key= email= external_openbao= openbao_mode= recovery_file= admin_token_file= distro codename os arch work asset identity prefix fingerprint target
+    local mode= version= canary=0 account= project= key= email= external_openbao= openbao_domain= openbao_mode= recovery_file= admin_token_file= writer_file= distro codename os arch work asset identity prefix fingerprint target
     while (($#)); do
         case "$1" in
             -h|--help) usage; return ;;
@@ -289,7 +290,7 @@ main() (
                 [[ -z "$mode" ]] || die "Choose exactly one installation mode"
                 mode=${1#--}; shift ;;
             --canary) canary=1; shift ;;
-            --version|--user|--project|--public-key-file|--acme-email|--external-openbao|--recovery-file|--admin-token-file)
+            --version|--user|--project|--public-key-file|--acme-email|--external-openbao|--openbao-domain|--recovery-file|--admin-token-file|--writer-file)
                 [[ $# -ge 2 && -n "$2" && "$2" != --* ]] || die "Missing value for $1"
                 case "$1" in
                     --version) version=$2 ;;
@@ -298,8 +299,10 @@ main() (
                     --public-key-file) key=$2 ;;
                     --acme-email) email=$2 ;;
                     --external-openbao) external_openbao=$2 ;;
+                    --openbao-domain) openbao_domain=$2 ;;
                     --recovery-file) recovery_file=$2 ;;
                     --admin-token-file) admin_token_file=$2 ;;
+                    --writer-file) writer_file=$2 ;;
                 esac
                 shift 2 ;;
             *) die "Unknown argument: $1" ;;
@@ -310,7 +313,7 @@ main() (
     [[ -n "$mode" ]] || die "Specify --client or --server"
     if [[ "$mode" == client ]]; then
         [[ "$EUID" -ne 0 ]] || die "Run client installation as your normal user, without sudo"
-        [[ -z "$account$project$key$email$external_openbao$recovery_file$admin_token_file" ]] || die "Server configuration flags require --server"
+        [[ -z "$account$project$key$email$external_openbao$openbao_domain$recovery_file$admin_token_file$writer_file" ]] || die "Server configuration flags require --server"
         client_platform
         [[ "${HOME:-}" == /* && -d "$HOME" && "$(file_owner "$HOME")" == "$EUID" ]] || die "A user-owned home directory is required"
         target="$HOME/.local/bin/bluegreen"
@@ -330,7 +333,8 @@ main() (
         darwin) command -v shasum >/dev/null || die "shasum is required" ;;
     esac
     if [[ "$mode" == server ]]; then
-        if [[ -z "$external_openbao" ]] && has_terminal; then
+        [[ -z "$external_openbao" || -z "$openbao_domain" ]] || die "Choose managed or external OpenBao"
+        if [[ -z "$external_openbao$openbao_domain" ]] && has_terminal; then
             openbao_mode=$(ask "OpenBao configuration (managed/external)" managed)
             case "$openbao_mode" in
                 managed) ;;
@@ -343,8 +347,12 @@ main() (
             [[ "$external_openbao" == https://* ]] || die "External OpenBao requires HTTPS"
             [[ -z "$recovery_file" ]] || die "External OpenBao requires an administrator token file"
             [[ -n "$admin_token_file" ]] || admin_token_file=$(ask "Absolute path to the protected OpenBao administrator token file")
-        elif [[ -z "$recovery_file$admin_token_file" ]]; then
-            recovery_file=$(ask "Absolute path to administrator recovery file (new or existing)")
+        else
+            [[ -n "$openbao_domain" ]] || openbao_domain=$(ask "Managed OpenBao DNS hostname")
+            [[ "$openbao_domain" =~ ^[a-z0-9][a-z0-9.-]*\.[a-z0-9]+$ && "$openbao_domain" != *..* ]] || die "Invalid OpenBao DNS hostname"
+            if [[ -z "$recovery_file$admin_token_file" ]]; then
+                recovery_file=$(ask "Absolute path to administrator recovery file (new or existing)")
+            fi
         fi
         if [[ -n "$recovery_file" ]]; then
             [[ "$recovery_file" == /* ]] || die "Recovery file requires an absolute path"
@@ -355,7 +363,12 @@ main() (
         [[ -n "$project" ]] || project=$(ask "Project identifier")
         [[ -n "$key" ]] || key=$(ask "Path to the CI Ed25519 public key")
         [[ "$account" =~ ^[a-z_][a-z0-9_-]{0,30}$ && "$account" != root ]] || die "Invalid deployment account"
-        [[ "$project" =~ ^[a-z][a-z0-9_-]{0,62}$ && "$project" != edge ]] || die "Invalid project identifier"
+        [[ "$project" =~ ^[a-z][a-z0-9_-]{0,62}$ && "$project" != edge && "$project" != bluegreen-openbao ]] || die "Invalid project identifier"
+        if [[ -z "$writer_file" ]]; then
+            local custody_file=${recovery_file:-$admin_token_file}
+            writer_file="${custody_file%/*}/$project-writer.json"
+        fi
+        [[ "$writer_file" == /* && "$writer_file" != "$recovery_file" && "$writer_file" != "$admin_token_file" ]] || die "Writer credential needs a separate absolute path"
         [[ -f "$key" && -r "$key" ]] || die "SSH public key file is required"
         key=$(realpath -- "$key")
         if [[ -z "$email" ]] && has_terminal; then email=$(ask "ACME email (leave empty only if Edge is already configured)"); fi
@@ -414,7 +427,8 @@ main() (
     local -a args=(server project --project "$project")
     [[ -z "$email" ]] || args+=(--acme-email "$email")
     runuser -u "$account" -- /usr/local/bin/bluegreen "${args[@]}"
-    local -a bao_args=(server openbao bootstrap --project "$project" --user "$account")
+    local -a bao_args=(server openbao bootstrap --project "$project" --user "$account" --writer-file "$writer_file")
+    [[ -z "$openbao_domain" ]] || bao_args+=(--openbao-domain "$openbao_domain")
     [[ -z "$external_openbao" ]] || bao_args+=(--external-openbao "$external_openbao")
     [[ -z "$recovery_file" ]] || bao_args+=(--recovery-file "$recovery_file")
     [[ -z "$admin_token_file" ]] || bao_args+=(--admin-token-file "$admin_token_file")

@@ -17,6 +17,7 @@ import (
     "time"
 
     "github.com/jmeiracorbal/docker-blue-green/internal/openbao"
+    "github.com/jmeiracorbal/docker-blue-green/internal/config"
 )
 
 // TestRealOpenBaoBlueGreen integrates a real OpenBao server, authenticated
@@ -30,8 +31,9 @@ func TestRealOpenBaoBlueGreen(t *testing.T) {
     defer cancel()
     const project = "bgopenbaoit"
     const devToken = "ci-disposable-openbao-root"
-    const firstSecret = "demo-first-version"
-    const secondSecret = "demo-second-version"
+    const firstSecret = "demo-first-$literal"
+    const secondSecret = "demo-second-$literal"
+    const sharedSecret = "demo-shared-version"
     const image = "ghcr.io/openbao/openbao:2.7.1"
 
     command := func(env []string, name string, args ...string) (string, error) {
@@ -190,6 +192,29 @@ listener "unix" {
     checked:=invokeCLI("","secrets","check","--project",project,"--dir",projectRoot)
     if !strings.Contains(checked,"1 OpenBao secret references verified"){t.Fatalf("KV reference verification failed: %s",checked)}
 
+    mustRun(adminEnv,bao,"kv","put","-mount=kv","projects/"+project+"/infrastructure","password="+sharedSecret)
+    // The same versioned KV snapshot delivers explicit files and real
+    // environment variables. Shared infrastructure has its own overlay.
+    cfg,err:=config.Load(projectRoot)
+    if err!=nil{t.Fatal(err)}
+    cfg.OpenBao.Secrets=append(cfg.OpenBao.Secrets,
+        openbao.Reference{Service:"app",Name:"database_env",Path:"database",Field:"password",Environment:"DATABASE_PASSWORD"},
+        openbao.Reference{Service:"db",Name:"database_env",Path:"infrastructure",Field:"password",Environment:"POSTGRES_PASSWORD"})
+    if err:=config.Save(projectRoot,cfg);err!=nil{t.Fatal(err)}
+    infraPath:=filepath.Join(projectRoot,"deploy","infrastructure","compose.yml")
+    if err:=os.MkdirAll(filepath.Dir(infraPath),0755);err!=nil{t.Fatal(err)}
+    infraCompose:=`name: "${PROJECT_NAME}-infrastructure"
+services:
+  db:
+    image: nginx:1.27-alpine
+    healthcheck:
+      test: ["CMD", "true"]
+      interval: 1s
+      timeout: 1s
+      retries: 5
+`
+    if err:=os.WriteFile(infraPath,[]byte(infraCompose),0644);err!=nil{t.Fatal(err)}
+
     applicationDigest:=mustRun(nil,"docker","image","inspect","--format","{{index .RepoDigests 0}}","nginx:1.27-alpine")
     httpListener,err:=net.Listen("tcp","127.0.0.1:0");if err!=nil{t.Fatal(err)}
     httpPort:=httpListener.Addr().(*net.TCPAddr).Port;httpListener.Close()
@@ -218,6 +243,8 @@ listener "unix" {
             _=ExecRunner{}.Run(context.Background(),projectRoot,env,"docker","compose","--env-file",envFile,
                 "-f",filepath.Join(projectRoot,"deploy","compose.yml"),"down","--remove-orphans")
         }
+        _=ExecRunner{}.Run(context.Background(),projectRoot,cleanupController.environment(release,"blue"),"docker",
+            "compose","--env-file",envFile,"-f",infraPath,"down","--volumes","--remove-orphans")
         edgeRoot:=filepath.Join(filepath.Dir(projectRoot),"edge")
         _=ExecRunner{}.Run(context.Background(),projectRoot,cleanupController.environment(release,"blue"),"docker",
             "compose","--env-file",filepath.Join(edgeRoot,".env"),"-f",filepath.Join(edgeRoot,"compose.yml"),
@@ -255,16 +282,25 @@ listener "unix" {
         return mustRun(nil,"docker","exec",container,"cat","/run/secrets/database_password")
     }
 
+    containerEnv:=func(composeProject,service,key string)string{
+        t.Helper()
+        id:=mustRun(nil,"docker","ps","-q","--filter","label=com.docker.compose.project="+composeProject,"--filter","label=com.docker.compose.service="+service)
+        if id==""{t.Fatal("missing container for environment verification")}
+        return mustRun(nil,"docker","exec",id,"printenv",key)
+    }
     invokeCLI("","deploy","--dir",projectRoot,"--release",releaseFile,"--env-file",envFile)
     probe()
     if actual:=slotSecret("blue");actual!=firstSecret{t.Fatalf("blue did not mount initial KV secret")}
+    if containerEnv(project+"-blue","app","DATABASE_PASSWORD")!=firstSecret||containerEnv(project+"-infrastructure","db","POSTGRES_PASSWORD")!=sharedSecret{t.Fatal("initial environment delivery failed")}
     mustRun(adminEnv,bao,"kv","put","-mount=kv","projects/"+project+"/database","password="+secondSecret)
     invokeCLI("","secrets","reconcile","--project",project,"--dir",projectRoot)
     probe()
     if actual:=slotSecret("green");actual!=secondSecret{t.Fatalf("green did not receive rotated KV secret")}
+    if containerEnv(project+"-green","app","DATABASE_PASSWORD")!=secondSecret||containerEnv(project+"-infrastructure","db","POSTGRES_PASSWORD")!=sharedSecret{t.Fatal("environment rotation failed")}
     invokeCLI("","rollback","--project",project,"--dir",projectRoot,"--env-file",envFile)
     probe()
     if actual:=slotSecret("blue");actual!=firstSecret{t.Fatalf("rollback did not preserve old secret")}
+    if containerEnv(project+"-blue","app","DATABASE_PASSWORD")!=firstSecret||containerEnv(project+"-infrastructure","db","POSTGRES_PASSWORD")!=sharedSecret{t.Fatal("rollback changed shared infrastructure or lost retained environment")}
     invokeCLI("","secrets","reconcile","--project",project,"--dir",projectRoot)
     if actual:=slotSecret("blue");actual!=firstSecret{t.Fatalf("reconciliation undid explicit rollback")}
 }

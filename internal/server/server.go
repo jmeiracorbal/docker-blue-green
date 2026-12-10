@@ -23,7 +23,6 @@ import (
 	"github.com/jmeiracorbal/docker-blue-green/internal/config"
 	"github.com/jmeiracorbal/docker-blue-green/internal/deploy"
 	"github.com/jmeiracorbal/docker-blue-green/internal/edge"
-	"github.com/jmeiracorbal/docker-blue-green/internal/openbao"
 )
 
 var accountPattern = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,30}$`)
@@ -34,67 +33,7 @@ func Run(ctx context.Context, args []string, input io.Reader, out io.Writer) err
 	}
 	switch args[0] {
 	case "openbao":
-		if len(args)>1 && args[1]=="bootstrap" {
-			flags:=flag.NewFlagSet("server openbao bootstrap",flag.ContinueOnError)
-			flags.SetOutput(out)
-			project:=flags.String("project","","project identifier")
-			account:=flags.String("user","","deployment user")
-			external:=flags.String("external-openbao","","existing HTTPS OpenBao origin")
-			recovery:=flags.String("recovery-file","","administrator-managed recovery bundle")
-			token:=flags.String("admin-token-file","","protected OpenBao administration token file")
-			if err:=flags.Parse(args[2:]);err!=nil{return err}
-			if flags.NArg()!=0||*project==""||*account==""||((*recovery=="")==(*token=="")){return errors.New("usage: sudo bluegreen server openbao bootstrap --project NAME --user NAME (--recovery-file FILE | --admin-token-file FILE) [--external-openbao HTTPS_ORIGIN]")}
-			if *external!="" && *recovery!=""{return errors.New("external OpenBao requires an administrator token file")}
-			cfg,health,err:=openbao.PrepareHost(ctx,*external)
-			if err!=nil{return err}
-			if cfg.Mode=="managed" {
-				if !health.Initialized {
-					if *recovery==""{return errors.New("new managed OpenBao requires a protected recovery destination")}
-					if err:=openbao.InitializeManaged(ctx,*recovery);err!=nil{return err}
-				}else if health.Sealed {
-					if *recovery==""{return errors.New("sealed managed OpenBao requires the administrator recovery material")}
-					if err:=openbao.UnsealManaged(ctx,*recovery);err!=nil{return err}
-				}
-			}
-			if err:=openbao.EnrollProject(ctx,openbao.ProjectEnrollment{Project:*project,DeployUser:*account,RecoveryFile:*recovery,AdminTokenFile:*token});err!=nil{return err}
-			_,err=fmt.Fprintln(out,"OpenBao initialized and project identities provisioned.")
-			return err
-		}
-		if len(args)>1 && args[1]=="enroll" {
-			flags:=flag.NewFlagSet("server openbao enroll",flag.ContinueOnError)
-			flags.SetOutput(out)
-			project:=flags.String("project","","project identifier")
-			account:=flags.String("user","","deployment user")
-			recovery:=flags.String("recovery-file","","administrator-managed recovery bundle")
-			token:=flags.String("admin-token-file","","protected OpenBao administration token file")
-			if err:=flags.Parse(args[2:]);err!=nil{return err}
-			if flags.NArg()!=0||*project==""||*account==""{return errors.New("usage: sudo bluegreen server openbao enroll --project NAME --user NAME (--recovery-file FILE | --admin-token-file FILE)")}
-			if err:=openbao.EnrollProject(ctx,openbao.ProjectEnrollment{Project:*project,DeployUser:*account,RecoveryFile:*recovery,AdminTokenFile:*token});err!=nil{return err}
-			_,err:=fmt.Fprintln(out,"OpenBao project identities and read-only proxy provisioned.")
-			return err
-		}
-		if len(args)>1 && (args[1]=="initialize" || args[1]=="unseal") {
-			action:=args[1]
-			flags:=flag.NewFlagSet("server openbao "+action,flag.ContinueOnError)
-			flags.SetOutput(out)
-			recovery:=flags.String("recovery-file","","absolute path to protected administrator recovery file")
-			if err:=flags.Parse(args[2:]);err!=nil{return err}
-			if flags.NArg()!=0||*recovery==""{return fmt.Errorf("usage: sudo bluegreen server openbao %s --recovery-file FILE",action)}
-			var err error
-			if action=="initialize"{err=openbao.InitializeManaged(ctx,*recovery)}else{err=openbao.UnsealManaged(ctx,*recovery)}
-			if err!=nil{return err}
-			_,err=fmt.Fprintln(out,"Managed OpenBao initialized and unsealed. Keep recovery material under administrator custody.")
-			return err
-		}
-		flags := flag.NewFlagSet("server openbao", flag.ContinueOnError)
-		flags.SetOutput(out)
-		external := flags.String("external-openbao", "", "existing HTTPS OpenBao origin")
-		if err := flags.Parse(args[1:]); err != nil { return err }
-		if flags.NArg() != 0 { return errors.New("usage: sudo bluegreen server openbao [--external-openbao HTTPS_ORIGIN]") }
-		cfg, health, err := openbao.PrepareHost(ctx, *external)
-		if err != nil { return err }
-		_, err = fmt.Fprintf(out, "OpenBao %s: %s (initialized=%t, sealed=%t)\n", cfg.Mode, cfg.Origin, health.Initialized, health.Sealed)
-		return err
+		return runOpenBao(ctx,args[1:],out)
 	case "setup":
 		flags := flag.NewFlagSet("server setup", flag.ContinueOnError)
 		flags.SetOutput(out)

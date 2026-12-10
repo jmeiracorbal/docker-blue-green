@@ -25,6 +25,7 @@ type ProjectEnrollment struct {
 	DeployUser string
 	RecoveryFile string
 	AdminTokenFile string
+	WriterFile string
 }
 
 type projectRole struct {
@@ -121,7 +122,7 @@ func (a *adminClient) ensureRole(ctx context.Context,role projectRole)error {
 	switch status {
 	case http.StatusOK:
 		return nil
-	case http.StatusBadRequest,http.StatusNotFound:
+	case http.StatusNoContent:
 		return a.put(ctx,path+"/custom-secret-id",map[string]string{"secret_id":role.SecretID},nil)
 	default:
 		return fmt.Errorf("OpenBao secret ID lookup failed (HTTP %d)",status)
@@ -132,7 +133,8 @@ func (a *adminClient) ensureRole(ctx context.Context,role projectRole)error {
 // identity. Both use the same host-selected OpenBao and a single KV mount.
 // Administrative access is required only here, never by deploy/reconcile.
 func EnrollProject(ctx context.Context,p ProjectEnrollment)error {
-	if !projectName.MatchString(p.Project){return errors.New("invalid project identifier")}
+	if !projectName.MatchString(p.Project)||p.Project=="bluegreen-openbao"{return errors.New("invalid project identifier")}
+	if err:=recoveryPath(p.WriterFile);err!=nil{return fmt.Errorf("writer credential destination: %w",err)}
 	if (p.RecoveryFile=="")== (p.AdminTokenFile==""){return errors.New("provide exactly one administrator credential file")}
 	account,err:=user.Lookup(p.DeployUser)
 	if err!=nil{return errors.New("deployment account does not exist")}
@@ -198,7 +200,11 @@ func EnrollProject(ctx context.Context,p ProjectEnrollment)error {
 	}
 	if err:=publishProjectIdentities(cfg,state,gid);err!=nil{return err}
 	dir:=filepath.Join("/etc/bluegreen/openbao",p.Project)
-	return ProvisionProxy(ProxyProvision{Project:p.Project,ServerURL:cfg.Origin,DeployUser:p.DeployUser,RoleIDFile:filepath.Join(dir,"role_id"),SecretIDFile:filepath.Join(dir,"secret_id")})
+	if err:=ProvisionProxy(ProxyProvision{Project:p.Project,ServerURL:cfg.Origin,DeployUser:p.DeployUser,RoleIDFile:filepath.Join(dir,"role_id"),SecretIDFile:filepath.Join(dir,"secret_id")});err!=nil{return err}
+	credential:=WriterCredential{Project:p.Project,Address:cfg.ClientOrigin(),RoleID:state.Writer.RoleID,SecretID:state.Writer.SecretID}
+	raw,err:=json.MarshalIndent(credential,"","  ")
+	if err!=nil{return err}
+	return writeHostFile(p.WriterFile,append(raw,'\n'),0600,0,0)
 }
 
 func publishProjectIdentities(cfg HostConfig,state projectEnrollmentState,gid int)error {
@@ -223,8 +229,7 @@ func publishProjectIdentities(cfg HostConfig,state projectEnrollmentState,gid in
 	// to silently replace any existing identity.
 	for _,f:=range []struct{name,value string}{
 		{"role_id",state.Reader.RoleID},{"secret_id",state.Reader.SecretID},
-		{"writer_role_id",state.Writer.RoleID},{"writer_secret_id",state.Writer.SecretID},
-		{"origin",cfg.Origin},
+		{"origin",cfg.Origin},{"client_origin",cfg.ClientOrigin()},
 	}{
 		if err:=writeHostFile(filepath.Join(dir,f.name),[]byte(f.value),0640,0,gid);err!=nil{return err}
 	}
