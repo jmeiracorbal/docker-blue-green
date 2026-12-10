@@ -56,15 +56,16 @@ func readIdentity(path string) ([]byte, error) {
 
 // RenderProxy renders one isolated systemd-managed proxy configuration.
 // The proxy uses its own AppRole identity; application containers never see it.
-func RenderProxy(p ProxyProvision, executable string) (string, string, error) {
+func RenderProxy(p ProxyProvision, executable string, groupID int) (string, string, error) {
     if err := ValidateProvision(p); err != nil { return "", "", err }
     if !filepath.IsAbs(executable) || strings.ContainsAny(executable, "\n\r") { return "", "", errors.New("invalid OpenBao executable path") }
+    if groupID < 0 { return "", "", errors.New("invalid deployment group") }
     configDir := "/etc/bluegreen/openbao/" + p.Project
     socket, _ := ProxySocketPath(p.Project)
     caSetting := ""
     if p.ServerURL == ManagedOrigin { caSetting = fmt.Sprintf("  ca_cert = %q\n",configDir+"/ca.pem") }
-    cfg := fmt.Sprintf(templates.MustString("openbao/proxy.hcl.tmpl"), p.ServerURL, caSetting, configDir+"/role_id", configDir+"/secret_id", socket)
-    unit := fmt.Sprintf(templates.MustString("openbao/proxy.service.tmpl"), p.Project, p.DeployUser, executable, configDir, p.Project)
+    cfg := fmt.Sprintf(templates.MustString("openbao/proxy.hcl.tmpl"), p.ServerURL, caSetting, configDir+"/role_id", configDir+"/secret_id", socket, p.DeployUser, strconv.Itoa(groupID))
+    unit := fmt.Sprintf(templates.MustString("openbao/proxy.service.tmpl"), p.Project, p.DeployUser, executable, configDir, configDir, p.Project)
     return cfg, unit, nil
 }
 
@@ -90,15 +91,17 @@ func ProvisionProxy(p ProxyProvision) error {
     if err != nil { return err }
     account, err := user.Lookup(p.DeployUser)
     if err != nil { return fmt.Errorf("deployment user does not exist: %w", err) }
+    uid, err := strconv.Atoi(account.Uid)
+    if err != nil || uid < 1000 || uid == 65534 { return errors.New("invalid deployment account") }
     gid, err := strconv.Atoi(account.Gid)
-    if err != nil { return err }
+    if err != nil || gid < 0 { return errors.New("invalid deployment group") }
     reconcileUnit, reconcileTimer, err := RenderReconciler(p, account.HomeDir)
     if err != nil { return err }
     role, err := readIdentity(p.RoleIDFile)
     if err != nil { return err }
     secret, err := readIdentity(p.SecretIDFile)
     if err != nil { return err }
-    cfg, unit, err := RenderProxy(p, executable)
+    cfg, unit, err := RenderProxy(p, executable, gid)
     if err != nil { return err }
     configDir := "/etc/bluegreen/openbao/" + p.Project
     unitFile := "/etc/systemd/system/bluegreen-openbao-" + p.Project + ".service"
@@ -127,15 +130,36 @@ func ProvisionProxy(p ProxyProvision) error {
         if filepath.Dir(f.path) == configDir { ownerGroup = gid }
         if err := writeHostFile(f.path, f.value, f.mode, 0, ownerGroup); err != nil { return err }
     }
-    for _, args := range [][]string{
-        {"daemon-reload"},
-        {"enable", "--now", "bluegreen-openbao-"+p.Project+".service"},
-        {"enable", "--now", "bluegreen-secrets-"+p.Project+".timer"},
-    } {
-        cmd := exec.Command("systemctl", args...)
-        output, err := cmd.CombinedOutput()
-        if err != nil { return fmt.Errorf("systemctl %s: %w: %s", args[0], err, strings.TrimSpace(string(output))) }
+    proxyUnit := "bluegreen-openbao-"+p.Project+".service"
+    timerUnit := "bluegreen-secrets-"+p.Project+".timer"
+    if err := runSystemctl("daemon-reload"); err != nil { return err }
+    if err := runSystemctl("enable", "--now", proxyUnit); err != nil { return err }
+    // A successful systemctl start is not evidence that OpenBao parsed its
+    // configuration, opened its socket, and completed project auto-auth.
+    if err := waitProxyReady(context.Background(), p.Project, uid, gid); err != nil {
+        return fmt.Errorf("%w; %s", err, unitState(proxyUnit))
+    }
+    if err := runSystemctl("enable", "--now", timerUnit); err != nil { return err }
+    if err := runSystemctl("is-active", "--quiet", timerUnit); err != nil {
+        return fmt.Errorf("%w; %s", err, unitState(timerUnit))
     }
     return nil
 }
 
+
+func runSystemctl(args ...string) error {
+    cmd := exec.Command("/usr/bin/systemctl", args...)
+    output, err := cmd.CombinedOutput()
+    if err != nil {
+        return fmt.Errorf("systemctl %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(output)))
+    }
+    return nil
+}
+
+// Include only systemd state fields, never process environments or responses
+// containing OpenBao tokens.
+func unitState(unit string) string {
+    out, err := exec.Command("/usr/bin/systemctl", "show", "--property=ActiveState,SubState,Result,ExecMainCode,ExecMainStatus,NRestarts", unit).Output()
+    if err != nil { return unit + ": state unavailable" }
+    return unit + ": " + strings.Join(strings.Fields(string(out)), " ")
+}

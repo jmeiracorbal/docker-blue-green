@@ -51,6 +51,18 @@ cp /etc/hosts "$tmp/hosts.original"
 cleanup() {
     local result=$?
     trap - EXIT
+    if (( result != 0 )); then
+        echo "Provisioning failed (exit $result); systemd diagnostics:" >&2
+        for project in first second; do
+            for unit in "bluegreen-openbao-$project.service" "bluegreen-secrets-$project.timer"; do
+                if sudo test -f "/etc/systemd/system/$unit"; then
+                    sudo systemctl show "$unit" -p ActiveState -p SubState -p Result -p ExecMainStatus -p NRestarts >&2 || true
+                    # This disposable runner holds only generated test identities.
+                    sudo journalctl -u "$unit" --no-pager -n 40 >&2 || true
+                fi
+            done
+        done
+    fi
     for project in first second; do
         for unit in "bluegreen-secrets-$project.timer" "bluegreen-secrets-$project.service" "bluegreen-openbao-$project.service"; do
             if sudo test -f "/etc/systemd/system/$unit"; then
@@ -212,6 +224,8 @@ test "$(sudo stat -c '%u:%G:%a' /etc/bluegreen/openbao/first)" = "0:$(id -gn "$a
 test "$(sudo stat -c '%u:%G:%a' /etc/bluegreen/openbao/first/proxy.hcl)" = "0:$(id -gn "$account"):640"
 sudo systemctl is-active --quiet bluegreen-openbao-first.service
 sudo systemctl is-active --quiet bluegreen-secrets-first.timer
+test "$(sudo stat -c '%U:%a' /run/bluegreen/first/openbao.sock)" = "$account:600"
+sudo runuser -u "$account" -- curl --silent --show-error --fail --unix-socket /run/bluegreen/first/openbao.sock http://openbao-proxy/v1/auth/token/lookup-self >/dev/null
 test "$(sudo docker port "$bao_id" 8200/tcp)" = 127.0.0.1:8200
 bao_ca=$(sudo sha256sum "$bao_root/tls/ca.pem")
 
@@ -228,7 +242,8 @@ sudo systemctl is-active --quiet bluegreen-openbao-second.service
 edge_id=$(sudo docker compose --env-file "$base/edge/.env" -f "$base/edge/compose.yml" ps -q caddy)
 public_ca="$tmp/edge-ca.pem"
 for attempt in {1..30}; do
-    if sudo docker cp "$edge_id:/data/caddy/pki/authorities/local/root.crt" "$public_ca" >/dev/null 2>&1 &&
+    if sudo docker cp "$edge_id:/data/caddy/pki/authorities/local/root.crt" "$tmp/edge-ca.root.pem" >/dev/null 2>&1 &&
+        sudo install -m 0644 -o "$(id -u)" -g "$(id -g)" "$tmp/edge-ca.root.pem" "$public_ca" &&
         curl --silent --cacert "$public_ca" --output /dev/null https://bao.localhost/v1/sys/health; then
         break
     fi
@@ -244,16 +259,9 @@ printf 'yes\n' | BAO_WRITER_FILE="$tmp/first-writer.json" BAO_CACERT="$public_ca
 cmp "$consumer/deploy/bluegreen.yml" "$tmp/contract.original"
 sudo runuser -u "$account" -- curl --silent --fail --unix-socket /run/bluegreen/first/openbao.sock http://openbao-proxy/v1/kv/data/projects/first/env/app >/dev/null
 test ! -e "$consumer/.env"
-# The production proxy must authenticate with managed CA trust and resolve the seeded field.
-proxy_ready=0
-for attempt in {1..30}; do
-    if sudo runuser -u "$account" -- curl --silent --fail --unix-socket /run/bluegreen/first/openbao.sock http://openbao-proxy/v1/kv/data/projects/first/env/backend >/dev/null 2>&1; then
-        proxy_ready=1
-        break
-    fi
-    sleep 1
-done
-test "$proxy_ready" = 1
+# The installer has already verified authenticated readiness. Both seeded
+# objects must be readable through the real project's private socket.
+sudo runuser -u "$account" -- curl --silent --show-error --fail --unix-socket /run/bluegreen/first/openbao.sock http://openbao-proxy/v1/kv/data/projects/first/env/backend >/dev/null
 expect_error "already configured differently" sudo "$binary" server openbao bootstrap --project first --user "$account" --external-openbao https://bao.example.invalid --admin-token-file "$recovery" --writer-file "$recovery_dir/conflict-writer.json"
 sudo cmp "$base/edge/.env" "$base/second/.env"
 test "$(sudo stat -c '%U:%a' "$base/second/.env")" = "$account:600"

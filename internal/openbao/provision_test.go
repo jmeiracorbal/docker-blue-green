@@ -12,7 +12,7 @@ func TestRenderProjectProxy(t *testing.T) {
         Project: "project-a", ServerURL: "https://openbao.internal:8200",
         DeployUser: "deploy-a", RoleIDFile: "/secure/role", SecretIDFile: "/secure/secret",
     }
-    cfg, unit, err := RenderProxy(p, "/usr/local/bin/bao")
+    cfg, unit, err := RenderProxy(p, "/usr/local/bin/bao", 1234)
     if err != nil { t.Fatal(err) }
     for _, want := range []string{
         `address = "/run/bluegreen/project-a/openbao.sock"`,
@@ -20,10 +20,12 @@ func TestRenderProjectProxy(t *testing.T) {
         `use_auto_auth_token = "force"`,
         "remove_secret_id_file_after_reading = false",
         `socket_mode = "0600"`,
+        `socket_user = "deploy-a"`,
+        `socket_group = "1234"`,
     } {
         if !strings.Contains(cfg, want) { t.Errorf("config is missing %q", want) }
     }
-    for _, want := range []string{"User=deploy-a", "RuntimeDirectory=bluegreen/project-a", "UMask=0077", "NoNewPrivileges=yes"} {
+    for _, want := range []string{"Type=exec", "User=deploy-a", "Environment=HOME=/etc/bluegreen/openbao/project-a", "Environment=BAO_CONFIG_PATH=/dev/null", "Environment=BAO_TOKEN_PATH=/dev/null", "UnsetEnvironment=BAO_TOKEN VAULT_TOKEN", "ProtectHome=true", "RuntimeDirectory=bluegreen/project-a", "UMask=0077", "NoNewPrivileges=yes"} {
         if !strings.Contains(unit, want) { t.Errorf("unit is missing %q", want) }
     }
     if strings.Contains(cfg, "secure/role") || strings.Contains(cfg, "secure/secret") {
@@ -46,7 +48,7 @@ func TestRejectUnsafeProxySetup(t *testing.T) {
     for _, p := range tests {
         if err := ValidateProvision(p); err == nil { t.Errorf("unsafe proxy configuration allowed: %+v", p) }
     }
-    if _, _, err := RenderProxy(valid, "relative/bao"); err == nil { t.Fatal("accepted relative executable") }
+    if _, _, err := RenderProxy(valid, "relative/bao", 1234); err == nil { t.Fatal("accepted relative executable") }
 }
 
 func TestAppRoleFileMustBePrivate(t *testing.T) {
