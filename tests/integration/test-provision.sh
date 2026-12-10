@@ -45,9 +45,25 @@ if command -v docker >/dev/null; then
 fi
 [[ -z "${SSH_CONNECTION:-}" ]] || exit 1
 tmp=$(mktemp -d "$RUNNER_TEMP/bluegreen-provision.XXXXXXXX")
+recovery_dir=$(sudo mktemp -d /root/bluegreen-recovery-ci.XXXXXXXX)
+recovery="$recovery_dir/recovery.json"
 cleanup() {
     local result=$?
     trap - EXIT
+    for project in first second; do
+        for unit in "bluegreen-secrets-$project.timer" "bluegreen-secrets-$project.service" "bluegreen-openbao-$project.service"; do
+            if sudo test -f "/etc/systemd/system/$unit"; then
+                if [[ "$unit" == bluegreen-secrets-*.service ]]; then
+                    sudo systemctl stop "$unit" || result=1
+                else
+                    sudo systemctl disable --now "$unit" || result=1
+                fi
+                sudo rm -f -- "/etc/systemd/system/$unit" || result=1
+            fi
+        done
+        sudo rm -rf -- "/etc/bluegreen/openbao/$project" || result=1
+    done
+    sudo systemctl daemon-reload || result=1
     if getent passwd "$account" >/dev/null; then
         if sudo test -f "$base/edge/compose.yml"; then
             sudo docker compose --env-file "$base/edge/.env" -f "$base/edge/compose.yml" down --volumes --remove-orphans || result=1
@@ -82,6 +98,8 @@ cleanup() {
             result=1
         fi
     fi
+    sudo rm -rf -- "$recovery_dir" || result=1
+    sudo rm -f -- /usr/local/bin/bluegreen-bao || result=1
     if sudo test -f /var/lib/bluegreen/openbao/compose.yml; then
         sudo docker compose -f /var/lib/bluegreen/openbao/compose.yml down --remove-orphans || result=1
     fi
@@ -124,7 +142,7 @@ install_release() {
     shift 3
     sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT bash "$script" --execute-installer "$assets" \
         --server --version "$selected" --user "$account" --project "$project" \
-        --public-key-file "$tmp/ci-key.pub" "$@" </dev/null
+        --public-key-file "$tmp/ci-key.pub" --recovery-file "$recovery" "$@" </dev/null
 }
 expect_error() {
     local message=$1 output
@@ -164,13 +182,16 @@ test "$(sudo stat -c '%u:%a' "$binary")" = 0:755
 test "$(sudo stat -c '%U:%a' "$home/.ssh/authorized_keys")" = "$account:600"
 test "$(sudo cat "$home/.ssh/authorized_keys" | wc -l)" = 1
 
-# The default shared OpenBao starts on loopback with persistent Raft storage
-# and a trusted dedicated CA. No credentials have been initialized in this step.
+# The default shared OpenBao starts on loopback with persistent Raft storage,
+# a trusted dedicated CA, initialized and unsealed with operator custody.
 bao_root=/var/lib/bluegreen/openbao
 bao_id=$(sudo docker compose -f "$bao_root/compose.yml" ps -q openbao)
 [[ -n "$bao_id" ]]
 health=$(sudo curl --silent --show-error --cacert "$bao_root/tls/ca.pem" https://127.0.0.1:8200/v1/sys/health)
-jq -e '.initialized == false and .sealed == true' <<< "$health"
+jq -e '.initialized == true and .sealed == false' <<< "$health"
+test "$(sudo stat -c '%u:%a' "$recovery")" = 0:600
+sudo systemctl is-active --quiet bluegreen-openbao-first.service
+sudo systemctl is-active --quiet bluegreen-secrets-first.timer
 test "$(sudo docker port "$bao_id" 8200/tcp)" = 127.0.0.1:8200
 bao_ca=$(sudo sha256sum "$bao_root/tls/ca.pem")
 
@@ -182,6 +203,18 @@ test "$(sudo sha256sum "$binary" "$base/first/.env" "$home/.ssh/authorized_keys"
 install_release "$tmp/release" "$version" second
 test "$(sudo docker compose -f "$bao_root/compose.yml" ps -q openbao)" = "$bao_id"
 test "$(sudo sha256sum "$bao_root/tls/ca.pem")" = "$bao_ca"
+sudo systemctl is-active --quiet bluegreen-openbao-second.service
+sudo python3 "$root/tests/integration/test-openbao-enrollment.py"
+# The production proxy must authenticate with managed CA trust and resolve the seeded field.
+proxy_ready=0
+for attempt in {1..30}; do
+    if sudo runuser -u "$account" -- curl --silent --fail --unix-socket /run/bluegreen/first/openbao.sock http://openbao-proxy/v1/kv/data/projects/first/env/backend >/dev/null 2>&1; then
+        proxy_ready=1
+        break
+    fi
+    sleep 1
+done
+test "$proxy_ready" = 1
 expect_error "already configured differently" sudo "$binary" server openbao --external-openbao https://bao.example.invalid
 sudo cmp "$base/edge/.env" "$base/second/.env"
 test "$(sudo stat -c '%U:%a' "$base/second/.env")" = "$account:600"

@@ -1,6 +1,7 @@
 package openbao
 
 import (
+    "context"
     "errors"
     "fmt"
     "io"
@@ -60,7 +61,9 @@ func RenderProxy(p ProxyProvision, executable string) (string, string, error) {
     if !filepath.IsAbs(executable) || strings.ContainsAny(executable, "\n\r") { return "", "", errors.New("invalid OpenBao executable path") }
     configDir := "/etc/bluegreen/openbao/" + p.Project
     socket, _ := ProxySocketPath(p.Project)
-    cfg := fmt.Sprintf(templates.MustString("openbao/proxy.hcl.tmpl"), p.ServerURL, configDir+"/role_id", configDir+"/secret_id", socket)
+    caSetting := ""
+    if p.ServerURL == ManagedOrigin { caSetting = fmt.Sprintf("  ca_cert = %q\n",configDir+"/ca.pem") }
+    cfg := fmt.Sprintf(templates.MustString("openbao/proxy.hcl.tmpl"), p.ServerURL, caSetting, configDir+"/role_id", configDir+"/secret_id", socket)
     unit := fmt.Sprintf(templates.MustString("openbao/proxy.service.tmpl"), p.Project, p.DeployUser, executable, configDir, p.Project)
     return cfg, unit, nil
 }
@@ -83,9 +86,7 @@ func ProvisionProxy(p ProxyProvision) error {
     if err := ValidateProvision(p); err != nil { return err }
     if os.Geteuid() != 0 { return errors.New("proxy setup requires root privileges (sudo)") }
     if _, err := os.Stat("/run/systemd/system"); err != nil { return errors.New("systemd is required to manage OpenBao Proxy") }
-    executable, err := exec.LookPath("bao")
-    if err != nil { return errors.New("OpenBao binary (bao) is not installed") }
-    executable, err = filepath.Abs(executable)
+    executable, err := installProxyExecutable(context.Background())
     if err != nil { return err }
     account, err := user.Lookup(p.DeployUser)
     if err != nil { return fmt.Errorf("deployment user does not exist: %w", err) }
@@ -110,6 +111,11 @@ func ProvisionProxy(p ProxyProvision) error {
         {unitFile, []byte(unit), 0644},
         {reconcileUnitFile, []byte(reconcileUnit), 0644},
         {reconcileTimerFile, []byte(reconcileTimer), 0644},
+    }
+    if p.ServerURL==ManagedOrigin {
+        ca,err:=ensureHostTLS(managedRoot)
+        if err!=nil{return err}
+        content=append(content,struct{path string;value []byte;mode os.FileMode}{configDir+"/ca.pem",ca,0640})
     }
     // All existing files must match before any write. Partial installations are
     // idempotently repairable; divergent configuration is never overwritten.

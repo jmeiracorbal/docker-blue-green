@@ -1,6 +1,6 @@
 # Ciclo de vida de los secretos
 
-El instalador de servidor selecciona una instancia OpenBao gestionada por defecto, o una externa mediante `--external-openbao HTTPS_ORIGIN`. La instancia gestionada utiliza almacenamiento Raft persistente y TLS local. El aprovisionamiento inicial del servicio no inicializa ni desbloquea el almacén; la creación de identidades y el flujo de importación SSH todavía requieren completar la integración. Los pasos de credenciales de esta guía describen el contrato existente y no constituyen una inicialización automática de la instancia gestionada.
+El instalador de servidor selecciona una instancia OpenBao gestionada por defecto, o una externa mediante `--external-openbao HTTPS_ORIGIN`. La instancia gestionada utiliza almacenamiento Raft persistente y TLS local. El instalador inicializa y desbloquea la instancia gestionada con un fichero de recuperación explícito del administrador (`--recovery-file FILE`), crea los AppRoles de lectura y escritura por proyecto e instala el proxy. Una instancia externa requiere `--admin-token-file FILE`. Los ficheros deben quedar bajo custodia del administrador, fuera de los directorios gestionados. El desbloqueo posterior a un reinicio requiere `sudo bluegreen server openbao unseal --recovery-file FILE`. El flujo de importación SSH y la entrega automática de variables siguen pendientes.
 
 [README principal](../README.md) · [Ciclo de despliegue](README.es.md) · [English](secrets.md) · **Español**
 

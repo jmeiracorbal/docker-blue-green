@@ -1,6 +1,6 @@
 # Secrets lifecycle
 
-The server installer selects managed OpenBao by default, or an external instance with `--external-openbao HTTPS_ORIGIN`. Managed OpenBao uses persistent Raft storage and local TLS. Service provisioning does not initialize or unseal it; scoped identity creation and the SSH import flow still require integration. The credential steps below describe the existing contract, not automatic initialization of the managed instance.
+The server installer selects managed OpenBao by default, or an external instance with `--external-openbao HTTPS_ORIGIN`. Managed OpenBao uses persistent Raft storage and local TLS. The installer initializes and unseals the managed instance with an explicitly designated administrator recovery file (`--recovery-file FILE`), creates scoped reader and writer AppRoles, and installs the project proxy. External enrollment uses `--admin-token-file FILE`. The recovery file must remain under administrator custody outside managed directories; redistribute the Shamir shares to independent offline custodians. After a restart, run `sudo bluegreen server openbao unseal --recovery-file FILE` on the deployment server. SSH import and automatic environment delivery remain pending. The manual setup sections below describe independently provisioned credentials, not the normal managed installer flow.
 
 [Main README](../README.md) · [Deployment lifecycle](README.md) · **English** · [Español](secrets.es.md)
 
