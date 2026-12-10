@@ -8,9 +8,9 @@ For a practical walkthrough from an existing API and PostgreSQL project to the f
 
 ## 1. Preconditions and ownership
 
-The developer needs Go 1.23 or newer, Docker Engine with Compose v2, an existing application repository and a Docker Compose definition. The repository owns its application, long-lived infrastructure and declarative ingress. `docker-blue-green` owns the generated deployment contract and workflows; on the destination Docker host it manages a **single shared Edge/Caddy** installation for all projects.
+The developer needs Git, Bash, curl, Docker Compose v2 for importing an existing Compose project, and the installed Blue-Green client. Go is needed only for source builds. The repository owns its application, long-lived infrastructure and declarative ingress. `docker-blue-green` owns the generated deployment contract and workflows; on the destination Docker host it manages a **single shared Edge/Caddy** installation for all projects.
 
-The deployment server must be Linux AMD64 or ARM64 with local Docker Engine, Docker Compose v2 and systemd. The installer currently implements Debian 12/13 and Ubuntu 22.04/24.04; Ubuntu 24.04 is covered by the native acceptance matrix. macOS is a development CLI target, not a deployment host. See the [platform compatibility matrix](../README.md#supported-platforms) for validation status and planned distributions. The [one-line installer](../README.md#linux-server-installer) selects the latest stable release by default, the latest published prerelease with `--canary`, or an exact tag with `--version TAG`.
+The deployment server must be Linux AMD64 or ARM64 with local Docker Engine, Docker Compose v2 and systemd. The installer currently implements Debian 12/13 and Ubuntu 22.04/24.04; Ubuntu 24.04 is covered by the native acceptance matrix. macOS and WSL are client targets, not deployment hosts. See the [platform compatibility matrix](../README.md#supported-platforms) for validation status and planned distributions. The [one-line installer](../README.md#installation) requires an explicit `--client` or `--server` mode and selects the latest stable release by default, the latest published prerelease with `--canary`, or an exact tag with `--version TAG`.
 
 Docker host configuration, TLS state and any OpenBao installation are not created by a pull-request validation. If a different Caddy instance already owns ports 80/443, it requires a controlled handover; the engine does not silently adopt it.
 
@@ -33,11 +33,10 @@ volumes:
   postgres_data:
 ```
 
-Choose a published engine release that contains the installer and its binary assets. Replace `...` with the full source commit of that release (the same commit reported by `bluegreen version` on the deployment host). With Go installed and its binary directory on your PATH, install the revision-stamped CLI:
+Install the client from the same published engine release as the server. On Linux, macOS or WSL, run as your normal user, without sudo. Ensure `$HOME/.local/bin` is on your shell PATH. Use `--canary` for prereleases (requires jq) or `--version TAG` for an exact release. No Go compiler or server provisioning is required.
 
 ```bash
-ENGINE_REF=... # Full commit shown by bluegreen version on the server
-go install -ldflags "-X github.com/jmeiracorbal/docker-blue-green/internal/buildinfo.revision=$ENGINE_REF" "github.com/jmeiracorbal/docker-blue-green/cmd/bluegreen@$ENGINE_REF"
+curl -fsSL https://raw.githubusercontent.com/jmeiracorbal/docker-blue-green/main/installer.sh | bash -s -- --client
 bluegreen init
 ```
 

@@ -42,30 +42,42 @@ stage=$(mktemp -d "$parent/.bluegreen-release.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 
 package=github.com/jmeiracorbal/docker-blue-green/internal/buildinfo
-for arch in amd64 arm64; do
-    binary="$stage/bluegreen-linux-$arch"
-    CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build \
+for platform in linux darwin; do
+  for arch in amd64 arm64; do
+    binary="$stage/bluegreen-$platform-$arch"
+    CGO_ENABLED=0 GOOS="$platform" GOARCH="$arch" go build \
         -trimpath -buildvcs=true \
         -ldflags "-X $package.version=$version -X $package.revision=$revision" \
         -o "$binary" ./cmd/bluegreen
 
     metadata=$(go version -m "$binary")
-    grep -Fqx $'\tbuild\tGOOS=linux' <<< "$metadata"
+    grep -Fqx $'\tbuild\tGOOS='"$platform" <<< "$metadata"
     grep -Fqx $'\tbuild\tGOARCH='"$arch" <<< "$metadata"
     grep -Fqx $'\tbuild\tCGO_ENABLED=0' <<< "$metadata"
     grep -Fqx $'\tbuild\tvcs.revision='"$revision" <<< "$metadata"
     grep -Fqx $'\tbuild\tvcs.modified=false' <<< "$metadata"
 
-    header=$(readelf -h "$binary")
-    case "$arch" in
-        amd64) grep -Eq 'Machine:[[:space:]]+Advanced Micro Devices X86-64$' <<< "$header" ;;
-        arm64) grep -Eq 'Machine:[[:space:]]+AArch64$' <<< "$header" ;;
-    esac
+    if [[ "$platform" == linux ]]; then
+        header=$(readelf -h "$binary")
+        case "$arch" in
+            amd64) grep -Eq 'Machine:[[:space:]]+Advanced Micro Devices X86-64$' <<< "$header" ;;
+            arm64) grep -Eq 'Machine:[[:space:]]+AArch64$' <<< "$header" ;;
+        esac
+    else
+        header=$(file -b "$binary")
+        grep -Fq 'Mach-O 64-bit' <<< "$header"
+        grep -Fq 'executable' <<< "$header"
+        case "$arch" in
+            amd64) grep -Fq 'x86_64' <<< "$header" ;;
+            arm64) grep -Fq 'arm64' <<< "$header" ;;
+        esac
+    fi
+  done
 done
 
 (
     cd "$stage"
-    sha256sum bluegreen-linux-amd64 bluegreen-linux-arm64 > SHA256SUMS
+    sha256sum bluegreen-linux-amd64 bluegreen-linux-arm64 bluegreen-darwin-amd64 bluegreen-darwin-arm64 > SHA256SUMS
     sha256sum --check --strict SHA256SUMS
 )
 

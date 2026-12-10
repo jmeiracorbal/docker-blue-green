@@ -6,9 +6,9 @@ Esta guía describe el flujo **implementado** para incorporar una aplicación Do
 
 ## 1. Requisitos y responsabilidades
 
-El desarrollador necesita Go 1.23 o posterior, Docker Engine con Compose v2, un repositorio de aplicación y su definición Compose. El repositorio declara sus servicios, infraestructura persistente y rutas públicas. `docker-blue-green` genera el contrato y los workflows; en el servidor administra **una única instalación compartida de Edge/Caddy** para todos los proyectos.
+El desarrollador necesita Git, Bash, curl y Docker Compose v2 para importar proyectos existentes. Go solo es necesario para compilar desde código fuente.
 
-El servidor de despliegue debe utilizar Linux AMD64 o ARM64, Docker Engine local, Docker Compose v2 y systemd. El instalador implementa actualmente Debian 12/13 y Ubuntu 22.04/24.04; Ubuntu 24.04 dispone de una matriz de aceptación nativa. macOS se contempla como plataforma del CLI de desarrollo, no como servidor de despliegue. Consulta la [matriz de compatibilidad](../README.md#supported-platforms) para distinguir la cobertura validada de las distribuciones previstas. El [instalador en una línea](../README.md#linux-server-installer) selecciona la última release estable por defecto, la última prerelease publicada con `--canary` o una etiqueta exacta con `--version TAG`.
+El servidor de despliegue debe utilizar Linux AMD64 o ARM64, Docker Engine local, Docker Compose v2 y systemd. El instalador implementa actualmente Debian 12/13 y Ubuntu 22.04/24.04; Ubuntu 24.04 dispone de una matriz de aceptación nativa. macOS y Windows mediante WSL se admiten exclusivamente como clientes; no son servidores de despliegue. Consulta la [matriz de compatibilidad](../README.md#supported-platforms) para distinguir la cobertura validada de las distribuciones previstas. El [instalador en una línea](../README.md#installation) distingue explícitamente `--client` y `--server`, y selecciona la última release estable por defecto, la última prerelease publicada con `--canary` o una etiqueta exacta con `--version TAG`.
 
 La validación de una PR no configura el servidor Docker ni instala OpenBao. Si el host ya utiliza un Caddy ajeno que ocupa 80/443, hay que migrar su propiedad y sus rutas de forma controlada: el motor no lo adopta automáticamente.
 
@@ -31,11 +31,10 @@ volumes:
   postgres_data:
 ```
 
-Selecciona una release del motor compatible con el instalador. Sustituye `...` por el SHA completo de esa release, que debe coincidir con `bluegreen version` en el servidor. Instala el CLI identificado con ese commit y ejecuta el inicializador desde la raíz del repositorio:
+Selecciona la misma release del motor que utiliza el servidor. Instala el CLI en Linux, macOS o WSL como usuario normal, sin sudo. El instalador no modifica el servidor ni el repositorio. Añade `$HOME/.local/bin` al PATH de tu shell si no lo está. Para una beta añade `--canary` (requiere jq) o selecciona una etiqueta exacta con `--version TAG`.
 
 ```bash
-ENGINE_REF=... # Commit completo mostrado por bluegreen version en el servidor
-go install -ldflags "-X github.com/jmeiracorbal/docker-blue-green/internal/buildinfo.revision=$ENGINE_REF" "github.com/jmeiracorbal/docker-blue-green/cmd/bluegreen@$ENGINE_REF"
+curl -fsSL https://raw.githubusercontent.com/jmeiracorbal/docker-blue-green/main/installer.sh | bash -s -- --client
 bluegreen init
 ```
 

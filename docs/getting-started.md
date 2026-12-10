@@ -6,7 +6,7 @@ Suppose a user has an application called `miapi`, uses Docker Compose, hosts the
 
 This guide follows the complete user experience, distinguishing the actions the user performs from the operations Blue-Green automates. It assumes an existing GitHub repository, a Linux deployment host, an OCI registry account, Docker Engine with Compose v2, and Go 1.23 or later on the development machine. Hostnames, account names and email addresses below are examples; replace them with your own.
 
-The server contract requires Linux AMD64 or ARM64, local Docker Engine, Docker Compose v2 and systemd. Check the [supported platform matrix](../README.md#supported-platforms) before provisioning the host. The [one-line installer](../README.md#linux-server-installer) selects the latest stable release by default, the latest published prerelease with `--canary`, or an exact tag with `--version TAG`. macOS is a development CLI target only, with native validation pending.
+The server contract requires Linux AMD64 or ARM64, local Docker Engine, Docker Compose v2 and systemd. Check the [supported platform matrix](../README.md#supported-platforms) before provisioning the host. The [one-line installer](../README.md#installation) requires an explicit `--client` or `--server` mode and selects the latest stable release by default, the latest published prerelease with `--canary`, or an exact tag with `--version TAG`. macOS and WSL are supported in client mode only.
 
 ## 1. Start with an existing project
 
@@ -29,11 +29,10 @@ The API listens on container port 8080 and has an application-specific Docker he
 
 ## 2. Initialize Blue-Green
 
-Choose a published engine release that contains the installer and its binary assets. Replace `...` with the full source commit of that release (the same commit reported by `bluegreen version` on the deployment host). With Go installed and its binary directory on your PATH, install the revision-stamped CLI:
+Install the client from the same published engine release as the server. On Linux, macOS or WSL, run as your normal user, without sudo. Ensure `$HOME/.local/bin` is on your shell PATH. Use `--canary` for prereleases (requires jq) or `--version TAG` for an exact release. No Go compiler or server provisioning is required.
 
 ```bash
-ENGINE_REF=... # Full commit shown by bluegreen version on the server
-go install -ldflags "-X github.com/jmeiracorbal/docker-blue-green/internal/buildinfo.revision=$ENGINE_REF" "github.com/jmeiracorbal/docker-blue-green/cmd/bluegreen@$ENGINE_REF"
+curl -fsSL https://raw.githubusercontent.com/jmeiracorbal/docker-blue-green/main/installer.sh | bash -s -- --client
 ```
 
 From the root of the application repository, run:

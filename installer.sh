@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# Blue-Green Linux bootstrap. Project and Edge provisioning belong to Go.
+# Blue-Green client and Linux server installer. Provisioning belongs to Go.
 set -euo pipefail
-export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export LC_ALL=C
 umask 077
 
@@ -14,17 +13,22 @@ die() { printf '%s\n' "Error: $*" >&2; exit 1; }
 
 usage() {
     cat <<'HELP'
-Usage: sudo bash installer.sh [--canary | --version TAG] [--user NAME]
-    [--project NAME] [--public-key-file FILE] [--acme-email EMAIL]
+Usage: bash installer.sh --client [--canary | --version TAG]
+       sudo bash installer.sh --server [--canary | --version TAG]
+         [--user NAME] [--project NAME] [--public-key-file FILE] [--acme-email EMAIL]
 
-Without arguments the installer asks for the missing configuration.
+Choose exactly one mode. Client installs the CLI in ~/.local/bin without sudo,
+on Linux (including WSL) or macOS. It does not configure a server or modify
+a repository. Server mode requires root, supported Linux and systemd.
+Server mode asks for missing deployment configuration.
 Use one dedicated deployment account per host. Only its SSH public key
 is required; never supply the private key. Docker access is root-equivalent.
 The first project requires an ACME email; later projects reuse shared Edge.
 Without a release flag, select the latest published stable release.
 --canary selects the most recently published prerelease (alpha, beta or RC).
 --version TAG selects an exact published release. These flags are exclusive.
-The canary lookup uses jq, installed from APT if missing.
+Canary lookup requires jq: install it beforehand for client mode;
+server mode installs it from APT if missing.
 Existing Docker installations and project configuration are preserved.
 HELP
 }
@@ -91,17 +95,59 @@ resolve_release() {
 
 verify_asset() {
     local manifest=$1 binary=$2 name=$3 line
-    [[ "$name" == bluegreen-linux-amd64 || "$name" == bluegreen-linux-arm64 ]] || die "Invalid asset name"
+    case "$name" in
+        bluegreen-linux-amd64|bluegreen-linux-arm64|bluegreen-darwin-amd64|bluegreen-darwin-arm64) ;;
+        *) die "Invalid asset name" ;;
+    esac
     [[ "$(basename "$binary")" == "$name" && -f "$binary" && ! -L "$binary" ]] || die "Missing binary"
     # Exactly one entry for the selected asset; do not pass arbitrary paths
     # from a downloaded manifest to sha256sum.
     line=$(awk -v name="$name" '$2 == name {print; count++} END {if (count != 1) exit 1}' "$manifest") || die "Missing or duplicate checksum entry"
     [[ "$line" =~ ^[0-9a-f]{64}\ \ $name$ ]] || die "Malformed checksum entry"
-    (cd "$(dirname "$binary")" && printf "%s\n" "$line" | sha256sum --check --strict) || die "Binary integrity check failed"
+    local actual
+    actual=$(checksum "$binary") || die "Binary integrity check failed"
+    [[ "$actual" == "${line%% *}" ]] || die "Binary integrity check failed"
 }
 
-platform() {
-    [[ "$(uname -s)" == Linux ]] || die "Linux is required"
+checksum() {
+    case "$(uname -s)" in
+        Linux) sha256sum "$1" | awk '{print $1}' ;;
+        Darwin) shasum -a 256 "$1" | awk '{print $1}' ;;
+        *) die "Unsupported checksum platform" ;;
+    esac
+}
+
+file_owner() {
+    case "$(uname -s)" in
+        Linux) stat -c '%u' "$1" ;;
+        Darwin) stat -f '%u' "$1" ;;
+    esac
+}
+
+file_mode() {
+    case "$(uname -s)" in
+        Linux) stat -c '%a' "$1" ;;
+        Darwin) stat -f '%Lp' "$1" ;;
+    esac
+}
+
+client_platform() {
+    case "$(uname -s)" in
+        Linux) distro=linux; os=linux ;;
+        Darwin) distro=macOS; os=darwin ;;
+        *) die "Client requires Linux (including WSL) or macOS" ;;
+    esac
+    case "$(uname -m)" in
+        x86_64) arch=amd64 ;;
+        aarch64|arm64) arch=arm64 ;;
+        *) die "Unsupported client architecture" ;;
+    esac
+}
+
+server_platform() {
+    [[ "$(uname -s)" == Linux ]] || die "Linux is required for server mode"
+    if uname -r | grep -qi microsoft; then die "WSL is supported in client mode only"; fi
+    os=linux
     # /etc/os-release is the operating system's own trusted configuration.
     [[ -r /etc/os-release ]] || die "Missing /etc/os-release"
     # shellcheck disable=SC1091
@@ -133,7 +179,7 @@ apt_install() {
 install_managed_file() (
     local source=$1 target=$2 mode=$3 staged
     if [[ -e "$target" || -L "$target" ]]; then
-        [[ -f "$target" && ! -L "$target" && "$(stat -c "%u" "$target")" == 0 ]] &&
+        [[ -f "$target" && ! -L "$target" && "$(file_owner "$target")" == "$EUID" ]] &&
             cmp -s "$source" "$target" || die "Existing file differs or is unsafe: $target"
         return
     fi
@@ -207,8 +253,8 @@ install_ssh() {
 check_installed_binary() {
     local source=$1 target=$2
     if [[ -e "$target" || -L "$target" ]]; then
-        [[ -f "$target" && ! -L "$target" && "$(stat -c "%u" "$target")" == 0 ]] || die "Unsafe existing binary: $target"
-        [[ "$(stat -c "%a" "$target")" == 755 ]] || die "Unexpected binary permissions"
+        [[ -f "$target" && ! -L "$target" && "$(file_owner "$target")" == "$EUID" ]] || die "Unsafe existing binary: $target"
+        [[ "$(file_mode "$target")" == 755 ]] || die "Unexpected binary permissions"
         cmp -s "$source" "$target" || die "A different Blue-Green binary is installed; select its release or perform an explicit upgrade"
     fi
 }
@@ -230,10 +276,13 @@ ask() {
 }
 
 main() (
-    local version= canary=0 account= project= key= email= distro codename arch work asset identity prefix fingerprint
+    local mode= version= canary=0 account= project= key= email= distro codename os arch work asset identity prefix fingerprint target
     while (($#)); do
         case "$1" in
             -h|--help) usage; return ;;
+            --client|--server)
+                [[ -z "$mode" ]] || die "Choose exactly one installation mode"
+                mode=${1#--}; shift ;;
             --canary) canary=1; shift ;;
             --version|--user|--project|--public-key-file|--acme-email)
                 [[ $# -ge 2 && -n "$2" && "$2" != --* ]] || die "Missing value for $1"
@@ -250,34 +299,53 @@ main() (
     done
     [[ "$canary" == 0 || -z "$version" ]] || die "--canary and --version are mutually exclusive"
     [[ -z "$version" || "$version" =~ $VERSION_PATTERN ]] || die "Invalid release tag: $version"
-    [[ "$EUID" -eq 0 ]] || die "Run the installer using sudo or as root"
-    platform
-    unset DOCKER_HOST DOCKER_CONTEXT DOCKER_CONFIG
+    [[ -n "$mode" ]] || die "Specify --client or --server"
+    if [[ "$mode" == client ]]; then
+        [[ "$EUID" -ne 0 ]] || die "Run client installation as your normal user, without sudo"
+        [[ -z "$account$project$key$email" ]] || die "Server configuration flags require --server"
+        client_platform
+        [[ "${HOME:-}" == /* && -d "$HOME" && "$(file_owner "$HOME")" == "$EUID" ]] || die "A user-owned home directory is required"
+        target="$HOME/.local/bin/bluegreen"
+        if [[ "$canary" == 1 ]]; then
+            command -v jq >/dev/null || die "jq is required for client canary selection"
+        fi
+    else
+        [[ "$EUID" -eq 0 ]] || die "Run server installation using sudo or as root"
+        export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+        server_platform
+        unset DOCKER_HOST DOCKER_CONTEXT DOCKER_CONFIG
+        target=/usr/local/bin/bluegreen
+    fi
     command -v curl >/dev/null || die "curl is required to download release assets"
-    command -v sha256sum >/dev/null || die "sha256sum is required"
-    [[ -n "$account" ]] || account=$(ask "Deployment account" deploy)
-    [[ -n "$project" ]] || project=$(ask "Project identifier")
-    [[ -n "$key" ]] || key=$(ask "Path to the CI Ed25519 public key")
-    [[ "$account" =~ ^[a-z_][a-z0-9_-]{0,30}$ && "$account" != root ]] || die "Invalid deployment account"
-    [[ "$project" =~ ^[a-z][a-z0-9_-]{0,62}$ && "$project" != edge ]] || die "Invalid project identifier"
-    [[ -f "$key" && -r "$key" ]] || die "SSH public key file is required"
-    key=$(realpath -- "$key")
-    if [[ -z "$email" ]] && has_terminal; then email=$(ask "ACME email (leave empty only if Edge is already configured)"); fi
-    if [[ -n "$email" ]]; then [[ "$email" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+$ ]] || die "Invalid ACME email"; fi
-    # Serialize host bootstrap, including package and executable installation.
-    # Never change permissions of the system-wide /run/lock directory.
-    local lock_dir=/run/bluegreen-installer
-    [[ ! -L "$lock_dir" ]] || die "Unsafe installer lock directory"
-    install -d -m 0700 "$lock_dir"
-    [[ -d "$lock_dir" && "$(stat -c "%u:%a" "$lock_dir")" == 0:700 ]] || die "Unsafe installer lock directory"
-    exec 9>"$lock_dir/lock"
-    flock -n 9 || die "Another Blue-Green installer is running"
-    if [[ "$canary" == 1 ]] && ! command -v jq >/dev/null; then
-        apt-get update
-        apt_install jq
+    case "$os" in
+        linux) command -v sha256sum >/dev/null || die "sha256sum is required" ;;
+        darwin) command -v shasum >/dev/null || die "shasum is required" ;;
+    esac
+    if [[ "$mode" == server ]]; then
+        [[ -n "$account" ]] || account=$(ask "Deployment account" deploy)
+        [[ -n "$project" ]] || project=$(ask "Project identifier")
+        [[ -n "$key" ]] || key=$(ask "Path to the CI Ed25519 public key")
+        [[ "$account" =~ ^[a-z_][a-z0-9_-]{0,30}$ && "$account" != root ]] || die "Invalid deployment account"
+        [[ "$project" =~ ^[a-z][a-z0-9_-]{0,62}$ && "$project" != edge ]] || die "Invalid project identifier"
+        [[ -f "$key" && -r "$key" ]] || die "SSH public key file is required"
+        key=$(realpath -- "$key")
+        if [[ -z "$email" ]] && has_terminal; then email=$(ask "ACME email (leave empty only if Edge is already configured)"); fi
+        if [[ -n "$email" ]]; then [[ "$email" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+$ ]] || die "Invalid ACME email"; fi
+        # Serialize host bootstrap, including package and executable installation.
+        # Never change permissions of the system-wide /run/lock directory.
+        local lock_dir=/run/bluegreen-installer
+        [[ ! -L "$lock_dir" ]] || die "Unsafe installer lock directory"
+        install -d -m 0700 "$lock_dir"
+        [[ -d "$lock_dir" && "$(stat -c "%u:%a" "$lock_dir")" == 0:700 ]] || die "Unsafe installer lock directory"
+        exec 9>"$lock_dir/lock"
+        flock -n 9 || die "Another Blue-Green installer is running"
+        if [[ "$canary" == 1 ]] && ! command -v jq >/dev/null; then
+            apt-get update
+            apt_install jq
+        fi
     fi
     version=$(resolve_release "$version" "$canary")
-    asset="bluegreen-linux-$arch"
+    asset="bluegreen-$os-$arch"
     work=$(mktemp -d /tmp/bluegreen-install.XXXXXXXX)
     trap 'rm -rf -- "$work"' EXIT
     trap 'exit 130' INT
@@ -290,11 +358,29 @@ main() (
     prefix="bluegreen $version "
     [[ "$identity" == "$prefix"* && "${identity#"$prefix"}" =~ ^\([0-9a-f]{40}\)$ ]] || die "Binary version does not match the selected release"
     printf "Installing %s on %s/%s\n" "$identity" "$distro" "$arch"
-    check_installed_binary "$work/$asset" /usr/local/bin/bluegreen
+    check_installed_binary "$work/$asset" "$target"
+    if [[ "$mode" == client ]]; then
+        local directory
+        for directory in "$HOME/.local" "$HOME/.local/bin"; do
+            if [[ ! -e "$directory" && ! -L "$directory" ]]; then
+                mkdir -m 0755 "$directory"
+            fi
+            [[ -d "$directory" && ! -L "$directory" && "$(file_owner "$directory")" == "$EUID" ]] ||
+                die "Unsafe client directory: $directory"
+        done
+        install_managed_file "$work/$asset" "$target" 0755
+        printf 'Client CLI installed at %s\n' "$target"
+        case ":$PATH:" in
+            *":$HOME/.local/bin:"*) ;;
+            *) printf '%s\n' 'Add $HOME/.local/bin to your shell PATH before using bluegreen.' ;;
+        esac
+        printf '%s\n' 'Run bluegreen init and bluegreen configure from your application repository.'
+        return
+    fi
     install_docker
     install_ssh
     install -d -m 0755 /usr/local/bin
-    install_managed_file "$work/$asset" /usr/local/bin/bluegreen 0755
+    install_managed_file "$work/$asset" "$target" 0755
     /usr/local/bin/bluegreen server setup --user "$account" --public-key-file "$key"
     local -a args=(server project --project "$project")
     [[ -z "$email" ]] || args+=(--acme-email "$email")
