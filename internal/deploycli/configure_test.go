@@ -221,3 +221,24 @@ func TestConfigureRunnerLabelsFromProjectContract(t *testing.T) {
         t.Fatalf("runner label replacement failed: %+v, %v",cfg,err)
     }
 }
+
+func TestConfigureDeclaresDotenvWithoutValues(t *testing.T) {
+    root:=t.TempDir()
+    prepareProject(t,root,"api")
+    if err:=saveConfigured(root,config.Document{Version:1});err!=nil{t.Fatal(err)}
+    dotenv:=filepath.Join(root,".env")
+    if err:=os.WriteFile(dotenv,[]byte("DATABASE_PASSWORD=private-fixture\nJWT_SECRET=\n"),0600);err!=nil{t.Fatal(err)}
+    args:=[]string{"--dir",root,"--project","myapp","--host","api.example.com","--service","api","--port","8000",
+        "--registry-host","ghcr.io","--registry-repository","team/myapp","--registry-username","ci-publisher",
+        "--openbao-url","https://bao.example.invalid","--env-file",dotenv,"--env-service","api"}
+    var output bytes.Buffer
+    if err:=configureTest(args,strings.NewReader(""),&output);err!=nil{t.Fatal(err)}
+    before,err:=os.ReadFile(config.Path(root));if err!=nil{t.Fatal(err)}
+    cfg,err:=config.Load(root)
+    if err!=nil||cfg.OpenBao==nil||cfg.OpenBao.Address!="https://bao.example.invalid"||len(cfg.OpenBao.Secrets)!=2{
+        t.Fatalf("dotenv declaration missing: %v",err)
+    }
+    if strings.Contains(string(before),"private-fixture")||strings.Contains(output.String(),"private-fixture"){t.Fatal("dotenv value leaked")}
+    if err:=configureTest(args,strings.NewReader(""),&output);err!=nil{t.Fatal(err)}
+    after,err:=os.ReadFile(config.Path(root));if err!=nil||!bytes.Equal(before,after){t.Fatal("configure is not idempotent")}
+}

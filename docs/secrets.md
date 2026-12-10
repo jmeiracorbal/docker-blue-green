@@ -1,6 +1,6 @@
 # Secrets lifecycle
 
-The server installer selects managed OpenBao by default, or an external instance with `--external-openbao HTTPS_ORIGIN`. Managed OpenBao uses persistent Raft storage and local TLS. The installer initializes and unseals the managed instance with an explicitly designated administrator recovery file (`--recovery-file FILE`), creates scoped reader and writer AppRoles, and installs the project proxy. External enrollment uses `--admin-token-file FILE`. The recovery file must remain under administrator custody outside managed directories; redistribute the Shamir shares to independent offline custodians. After a restart, run `sudo bluegreen server openbao unseal --recovery-file FILE` on the deployment server. SSH import and automatic environment delivery remain pending. The manual setup sections below describe independently provisioned credentials, not the normal managed installer flow.
+The server installer selects managed OpenBao by default, or an external instance with `--external-openbao HTTPS_ORIGIN`. Managed OpenBao uses persistent Raft storage and local TLS. The installer initializes and unseals the managed instance with an explicitly designated administrator recovery file (`--recovery-file FILE`), creates scoped reader and writer AppRoles, and installs the project proxy. External enrollment uses `--admin-token-file FILE`. The recovery file must remain under administrator custody outside managed directories; redistribute the Shamir shares to independent offline custodians. After a restart, run `sudo bluegreen server openbao unseal --recovery-file FILE` on the deployment server. Direct HTTPS import now uses the declared project address. Managed external HTTPS ingress and automatic environment delivery remain pending. The manual setup sections below describe independently provisioned credentials, not the normal managed installer flow.
 
 [Main README](../README.md) · [Deployment lifecycle](README.md) · **English** · [Español](secrets.es.md)
 
@@ -11,7 +11,7 @@ The implemented secrets lifecycle has **two independent concerns**: GitHub Actio
 | Activity | Developer | GitHub Actions | Server / OpenBao administrator |
 | --- | --- | --- | --- |
 | Integrate the application | `bluegreen init`, `bluegreen configure` | Validates generated contract | Prepares Docker host independently |
-| Add application credentials | Uses `bluegreen secrets import` or declares `secrets add` references | Validates references without values | Creates scoped identities and policies; may provision KV manually |
+| Add application credentials | Declares references in `configure` or `secrets add`, then seeds values with `secrets import` after merge | Validates references without values | Creates scoped identities and policies; may provision KV manually |
 | Configure OpenBao | No host credentials required | Never configures the proxy | Runs `sudo bluegreen secrets setup` |
 | Check readiness | `bluegreen secrets plan` | Checks configured GitHub repository secret presence | Runs `bluegreen secrets check` against the project proxy |
 | Consume credentials | Reads `/run/secrets/<name>` in the application | Never receives OpenBao values | Engine resolves values and mounts read-only files |
@@ -83,19 +83,27 @@ The pull-request workflow verifies the service target and reference structure. I
 
 ### Importing an explicitly selected .env file
 
-The developer can import an existing dotenv file **from the local workstation** and register all its references in a single operation:
+From the local repository, before the initial commit, declare only the variable names and the intended OpenBao HTTPS origin:
 
 ```bash
-bluegreen secrets import --env-file .env --service api --mount kv
+bluegreen configure --openbao-url https://bao.example.com --env-file .env --env-service api
 ```
 
-`--dir` selects the project root (default `.`). The command reads only the indicated regular file, validates every assignment, prints the field **names** and destination, then requires an explicit `yes` confirmation before connecting to OpenBao. All entries are imported; prepare a separate, limited dotenv file when only some variables belong in OpenBao. The original file is not modified.
+The address and references are stored in `deploy/bluegreen.yml`. Configuration never connects to OpenBao or persists values. A dotenv template with empty assignments can be used to declare names. Declare the files and target services before merging the PR.
 
-The developer needs an **HTTPS** OpenBao endpoint (`BAO_ADDR`) and a locally authenticated **write-scoped** session. The importer accepts the standard `BAO_TOKEN`, `BAO_TOKEN_PATH` or default `~/.vault-token` login session, plus `BAO_CACERT` for a private CA. Never place a token in CLI flags or the repository. The developer identity needs `read`, `create` and, for authorized updates, `update` capabilities on the project's KV v2 data path; the server-side AppRole retains **read-only** permissions.
+After merging the PR, configuring GitHub secrets and provisioning the server, run from the local repository root:
 
-For project `myapi` and service `api`, all fields are stored in the **single** KV v2 object `kv/data/projects/myapi/env/api`. The `DATABASE_PASSWORD` field is referenced as `service: api`, `name: database_password`, `path: env/api`, `field: DATABASE_PASSWORD`, producing the container file `/run/secrets/database_password`. All names are normalized and checked for collisions before any write. Existing unrelated KV fields are preserved.
+```bash
+bluegreen secrets import --env-file .env
+```
 
-Identical repeated imports create **no new KV version**. Changes to existing fields fail unless the developer explicitly adds `--update`; every write uses KV v2 CAS to reject concurrent modifications. If KV succeeds but the local YAML cannot be saved, the command reports the partial failure; repeating the same import reconciles the references without another KV version. The import does **not** install OpenBao, populate CI secrets, create environment variables inside containers, or read `.env` automatically during `init`.
+The importer uses the stored HTTPS origin, never SSH or `BAO_ADDR`. Supply a project-scoped write credential via exactly one of `BAO_TOKEN` or the protected file identified by `BAO_TOKEN_PATH`; `BAO_CACERT` supports a private CA. Never store authentication credentials in Git. The deployment AppRole is read-only.
+
+Only field names and destination paths appear in the confirmation. Undeclared fields fail before any connection. The repository and original dotenv remain unchanged; no second PR is needed. A field declared for multiple services is written to each corresponding service path.
+
+For `miapi` and `api`, fields are written to `kv/data/projects/miapi/env/api`. Writes use CAS. Identical repeated imports create no additional KV version; changes require `--update`. Multiple service paths are not a single transaction: a failure identifies the path and preserves previously imported data.
+
+At this stage the existing reference delivery remains read-only files at `/run/secrets/<name>`. Automatic environment delivery and managed external HTTPS ingress are pending; do not treat this draft as complete production onboarding.
 
 ### Manual provisioning of existing .env variables
 

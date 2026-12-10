@@ -8,6 +8,18 @@ This guide follows the complete user experience, distinguishing the actions the 
 
 The server contract requires Linux AMD64 or ARM64, local Docker Engine, Docker Compose v2 and systemd. Check the [supported platform matrix](../README.md#supported-platforms) before provisioning the host. The [one-line installer](../README.md#installation) requires an explicit `--client` or `--server` mode and selects the latest stable release by default, the latest published prerelease with `--canary`, or an exact tag with `--version TAG`. macOS and WSL are supported in client mode only.
 
+## Onboarding contract
+
+The supported user journey must keep the following responsibilities separate. The repository is finalized before secret values are seeded. This is the contract for the managed OpenBao draft, not a claim that every stage is already released.
+
+1. **Developer workstation, repository root:** install the client, run `bluegreen init`, `bluegreen configure` and `bluegreen config check`. Declare required dotenv field names and the planned OpenBao HTTPS origin in `deploy/bluegreen.yml` without any values. Commit, push and open a PR.
+2. **GitHub:** configure the required Actions repository secrets and merge the validated PR into the main branch.
+3. **Deployment server:** run the server installer. Choose managed OpenBao (default) or an explicitly configured external HTTPS origin. Prepare Docker, SSH, Edge and project-scoped secret identities. The developer's local configuration does not provision this host.
+4. **Developer workstation, repository root:** if the application has a dotenv, run `bluegreen secrets import --env-file .env`. Use the previously declared HTTPS origin, never SSH; seed values into the declared paths without changing tracked files. Authentication material remains outside Git. This step requires a reachable, trusted HTTPS endpoint.
+5. **GitHub:** publish an application release from the merged main commit. The generated workflow builds and publishes the OCI images and deploys through Blue-Green.
+
+Managed external HTTPS ingress and automatic container environment delivery remain unfinished in the draft; the existing deployment contract delivers secret files. The final acceptance test must exercise the complete sequence, including applications and persistent infrastructure.
+
 ## 1. Start with an existing project
 
 The user starts with their usual project:

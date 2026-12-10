@@ -19,7 +19,7 @@ import (
 
 var dotenvKey = regexp.MustCompile("^[A-Za-z_][A-Za-z0-9_]*$")
 
-// appendSecretReferences is shared by secrets add and secrets import.
+// appendSecretReferences is shared by secrets add and configure.
 // Neither path bypasses the contract's duplicate and service validations.
 func appendSecretReferences(cfg config.Document, mount string, refs []openbao.Reference) (config.Document, int, error) {
 	if cfg.OpenBao == nil {
@@ -53,71 +53,76 @@ func appendSecretReferences(cfg config.Document, mount string, refs []openbao.Re
 	return cfg, added, nil
 }
 
-func importSecrets(args []string, input io.Reader, out io.Writer) error {
-	flags := flag.NewFlagSet("secrets import", flag.ContinueOnError)
-	flags.SetOutput(io.Discard)
-	dir := flags.String("dir", ".", "project directory")
-	project := flags.String("project", "", "optional project confirmation")
-	mount := flags.String("mount", "", "existing KV v2 mount")
-	service := flags.String("service", "", "application Compose service")
-	envFile := flags.String("env-file", "", "explicit local dotenv file")
-	update := flags.Bool("update", false, "authorize changes to existing KV v2 fields")
-	if err := flags.Parse(args); err != nil { return err }
-	if flags.NArg() != 0 || *envFile == "" || *service == "" {
-		return errors.New("usage: bluegreen secrets import --env-file FILE --service SERVICE [--mount KV] [--update] [--project NAME] [--dir PATH]")
+// dotenvReferences declares names only. It never writes values to Git.
+func dotenvReferences(service string,names []string) []openbao.Reference {
+	refs:=make([]openbao.Reference,0,len(names))
+	for _,name:=range names {
+		refs=append(refs,openbao.Reference{Service:service,Name:strings.ToLower(name),Path:"env/"+service,Field:name})
 	}
-	cfg, err := config.Load(*dir)
-	if err != nil { return err }
-	if err := matchProject(cfg, *project); err != nil { return err }
-	effectiveMount, err := configuredMount(cfg, *mount)
-	if err != nil { return err }
-	values, names, err := readDotenv(*envFile)
-	if err != nil { return err }
-	refs := make([]openbao.Reference, 0, len(names))
-	for _, name := range names {
-		refs = append(refs, openbao.Reference{
-			Service: *service, Name: strings.ToLower(name),
-			Path: "env/" + *service, Field: name,
-		})
-	}
-	next, added, err := appendSecretReferences(cfg, effectiveMount, refs)
-	if err != nil { return err }
-	if err := next.ValidateApplicationServices(*dir); err != nil { return err }
-	if _, err := os.Stat(config.Path(*dir)); err != nil { return err }
+	return refs
+}
 
-	if _, err := fmt.Fprintf(out, "Project: %s\nService: %s\nOpenBao: %s/data/projects/%s/env/%s\nFields (%d):\n",
-		cfg.Project, *service, effectiveMount, cfg.Project, *service, len(names)); err != nil { return err }
-	for _, name := range names {
-		if _, err := fmt.Fprintln(out, name); err != nil { return err }
+func importSecrets(args []string, input io.Reader, out io.Writer) error {
+	flags:=flag.NewFlagSet("secrets import",flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	dir:=flags.String("dir",".","project directory")
+	envFile:=flags.String("env-file","","explicit local dotenv file")
+	update:=flags.Bool("update",false,"authorize changes to existing KV v2 fields")
+	if err:=flags.Parse(args);err!=nil{return err}
+	if flags.NArg()!=0||*envFile==""{return errors.New("usage: bluegreen secrets import --env-file FILE [--update] [--dir PATH]")}
+	cfg,err:=config.Load(*dir)
+	if err!=nil{return err}
+	if err:=matchProject(cfg,"");err!=nil{return err}
+	if cfg.OpenBao==nil||cfg.OpenBao.Address==""{return errors.New("declare the OpenBao HTTPS address and dotenv references using bluegreen configure before committing")}
+	if err:=cfg.ValidateApplicationServices(*dir);err!=nil{return err}
+	values,names,err:=readDotenv(*envFile,false)
+	if err!=nil{return err}
+	groups,err:=declaredImportGroups(cfg,names,values)
+	if err!=nil{return err}
+	paths:=make([]string,0,len(groups))
+	for path:=range groups{paths=append(paths,path)}
+	sort.Strings(paths)
+	if _,err:=fmt.Fprintf(out,"Project: %s\nOpenBao: %s\n",cfg.Project,cfg.OpenBao.Address);err!=nil{return err}
+	for _,path:=range paths{
+		fields:=make([]string,0,len(groups[path]))
+		for name:=range groups[path]{fields=append(fields,name)}
+		sort.Strings(fields)
+		if _,err:=fmt.Fprintf(out,"%s/data/projects/%s/%s: %s\n",cfg.OpenBao.Mount,cfg.Project,path,strings.Join(fields,", "));err!=nil{return err}
 	}
-	if *update {
-		if _, err := fmt.Fprintln(out, "Existing fields may be updated (CAS enabled)."); err != nil { return err }
-	}
-	if _, err := fmt.Fprint(out, "Transmit these fields to OpenBao? Type yes to confirm: "); err != nil { return err }
-	answer, err := bufio.NewReader(input).ReadString('\n')
-	if err != nil && !(errors.Is(err, io.EOF) && answer != "") {
-		return errors.New("import cancelled: confirmation not received")
-	}
-	if strings.TrimSpace(answer) != "yes" {
-		return errors.New("import cancelled")
-	}
-	writer, err := openbao.NewWriter()
-	if err != nil { return err }
-	written, err := writer.PutFields(context.Background(), cfg.Project, effectiveMount, "env/" + *service, values, *update)
-	if err != nil { return err }
-	if added > 0 {
-		if err := config.Save(*dir, next); err != nil {
-			return fmt.Errorf("OpenBao may contain the imported values, but the local contract could not be saved: %w", err)
+	if *update{if _,err:=fmt.Fprintln(out,"Existing fields may be updated (CAS enabled).");err!=nil{return err}}
+	if _,err:=fmt.Fprint(out,"Transmit these declared fields to OpenBao? Type yes to confirm: ");err!=nil{return err}
+	answer,err:=bufio.NewReader(input).ReadString('\n')
+	if err!=nil&&!(errors.Is(err,io.EOF)&&answer!=""){return errors.New("import cancelled: confirmation not received")}
+	if strings.TrimSpace(answer)!="yes"{return errors.New("import cancelled")}
+	writer,err:=openbao.NewWriter(cfg.OpenBao.Address)
+	if err!=nil{return err}
+	for _,path:=range paths{
+		if _,err:=writer.PutFields(context.Background(),cfg.Project,cfg.OpenBao.Mount,path,groups[path],*update);err!=nil{
+			return fmt.Errorf("import %s failed: %w",path,err)
 		}
 	}
-	_, err = fmt.Fprintf(out, "OpenBao import complete: %d fields, %d new references, KV write: %t\n",
-		len(names), added, written)
+	_,err=fmt.Fprintf(out,"OpenBao import complete: %d fields across %d declared paths. Repository unchanged.\n",len(names),len(paths))
 	return err
+}
+
+func declaredImportGroups(cfg config.Document,names []string,values map[string]string)(map[string]map[string]string,error){
+	groups:=map[string]map[string]string{}
+	for _,name:=range names {
+		found:=false
+		for _,ref:=range cfg.OpenBao.Secrets {
+			if ref.Field!=name||ref.Path!="env/"+ref.Service||ref.Name!=strings.ToLower(name){continue}
+			if groups[ref.Path]==nil{groups[ref.Path]=map[string]string{}}
+			groups[ref.Path][name]=values[name]
+			found=true
+		}
+		if !found{return nil,fmt.Errorf("dotenv field %s is not declared; configure and commit its reference first",name)}
+	}
+	return groups,nil
 }
 
 // readDotenv deliberately does not run a shell, expand variables or read
 // implicit .env files. Only regular explicitly named files are accepted.
-func readDotenv(path string) (map[string]string, []string, error) {
+func readDotenv(path string, namesOnly bool) (map[string]string, []string, error) {
 	info, err := os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() {
 		return nil, nil, errors.New("dotenv input must be an existing regular file")
@@ -145,9 +150,10 @@ func readDotenv(path string) (map[string]string, []string, error) {
 		if !ok || !dotenvKey.MatchString(key) {
 			return nil, nil, fmt.Errorf("invalid dotenv assignment on line %d", line)
 		}
-		value, err := parseDotenvValue(raw)
-		if err != nil {
-			return nil, nil, fmt.Errorf("invalid dotenv value on line %d", line)
+		value:=""
+		if !namesOnly {
+			value,err=parseDotenvValue(raw)
+			if err!=nil{return nil,nil,fmt.Errorf("invalid dotenv value on line %d",line)}
 		}
 		if _, exists := values[key]; exists || normalized[strings.ToLower(key)] {
 			return nil, nil, fmt.Errorf("duplicate or colliding dotenv name on line %d", line)

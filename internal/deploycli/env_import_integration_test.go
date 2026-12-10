@@ -108,37 +108,25 @@ func TestRealOpenBaoDotenvImport(t *testing.T) {
 	project := prepareImportFixture(t)
 	envFile := filepath.Join(project, "selected.env")
 	if err := os.WriteFile(envFile, []byte("DATABASE_PASSWORD=import-test-one\n"), 0600); err != nil { t.Fatal(err) }
-	t.Setenv("BAO_ADDR", address)
+	declareImportFixture(t,project,address,"DATABASE_PASSWORD")
+	t.Setenv("BAO_TOKEN_PATH","")
 	t.Setenv("BAO_CACERT", caPath)
 	t.Setenv("BAO_TOKEN", limitedToken)
-	args := []string{"--dir", project, "--service", "api", "--mount", "kv", "--env-file", envFile}
+	args := []string{"--dir", project, "--env-file", envFile}
 	var out bytes.Buffer
 
-	// Force a local contract save failure after genuine OpenBao accepts
-	// the first KV version. A retry must reconcile YAML without re-writing KV.
-	contract := config.Path(project)
-	backing := filepath.Join(project, "deploy", ".original-bluegreen.yml")
-	if err := os.Rename(contract, backing); err != nil { t.Fatal(err) }
-	if err := os.Symlink(backing, contract); err != nil { t.Fatal(err) }
-	err = importSecrets(args, strings.NewReader("yes\n"), &out)
-	if err == nil || !strings.Contains(err.Error(), "local contract could not be saved") {
-		t.Fatalf("expected partial persistence after successful KV write: %v", err)
-	}
-	if strings.Contains(err.Error(), "import-test-one") || strings.Contains(out.String(), "import-test-one") {
-		t.Fatal("partial-persistence failure exposed a secret value")
-	}
-	unchanged, err := config.Load(project)
-	if err != nil || unchanged.OpenBao != nil {
-		t.Fatalf("failed persistence changed the local contract: %v", err)
-	}
-	if err := os.Remove(contract); err != nil { t.Fatal(err) }
-	if err := os.Rename(backing, contract); err != nil { t.Fatal(err) }
+	// The local contract is finalized before OpenBao is accessed.
+	contract:=config.Path(project)
+	before,err:=os.ReadFile(contract)
+	if err!=nil{t.Fatal(err)}
 
 	for i := 0; i < 2; i++ {
 		out.Reset()
 		if err := importSecrets(args, strings.NewReader("yes\n"), &out); err != nil { t.Fatal(err) }
 		if strings.Contains(out.String(), "import-test-one") { t.Fatal("CLI output exposed an imported value") }
 	}
+	after,err:=os.ReadFile(contract)
+	if err!=nil||!bytes.Equal(before,after){t.Fatal("import modified the finalized contract")}
 	secret := "projects/myapi/env/api"
 	metadata := func() int {
 		t.Helper()

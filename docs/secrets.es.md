@@ -1,6 +1,6 @@
 # Ciclo de vida de los secretos
 
-El instalador de servidor selecciona una instancia OpenBao gestionada por defecto, o una externa mediante `--external-openbao HTTPS_ORIGIN`. La instancia gestionada utiliza almacenamiento Raft persistente y TLS local. El instalador inicializa y desbloquea la instancia gestionada con un fichero de recuperación explícito del administrador (`--recovery-file FILE`), crea los AppRoles de lectura y escritura por proyecto e instala el proxy. Una instancia externa requiere `--admin-token-file FILE`. Los ficheros deben quedar bajo custodia del administrador, fuera de los directorios gestionados. El desbloqueo posterior a un reinicio requiere `sudo bluegreen server openbao unseal --recovery-file FILE`. El flujo de importación SSH y la entrega automática de variables siguen pendientes.
+El instalador de servidor selecciona una instancia OpenBao gestionada por defecto, o una externa mediante `--external-openbao HTTPS_ORIGIN`. La instancia gestionada utiliza almacenamiento Raft persistente y TLS local. El instalador inicializa y desbloquea la instancia gestionada con un fichero de recuperación explícito del administrador (`--recovery-file FILE`), crea los AppRoles de lectura y escritura por proyecto e instala el proxy. Una instancia externa requiere `--admin-token-file FILE`. Los ficheros deben quedar bajo custodia del administrador, fuera de los directorios gestionados. El desbloqueo posterior a un reinicio requiere `sudo bluegreen server openbao unseal --recovery-file FILE`. La importación directa por HTTPS utiliza la dirección declarada en el proyecto. El acceso HTTPS externo a la instancia gestionada y la entrega automática de variables siguen pendientes.
 
 [README principal](../README.md) · [Ciclo de despliegue](README.es.md) · [English](secrets.md) · **Español**
 
@@ -13,7 +13,7 @@ El ciclo de vida de los secretos implementado en **docker-blue-green** distingue
 | Operación | Desarrollador | GitHub Actions | Administrador del servidor / OpenBao |
 | --- | --- | --- | --- |
 | Integrar la aplicación | `bluegreen init`, `bluegreen configure` | Valida el contrato generado | Prepara el host Docker por separado |
-| Incorporar un secreto | Utiliza `bluegreen secrets import` o declara referencias con `secrets add` | Comprueba referencias sin valores | Configura identidades y políticas acotadas; puede provisionar KV manualmente |
+| Incorporar un secreto | Declara referencias con `configure` o `secrets add` antes del merge y siembra valores con `secrets import` después | Comprueba referencias sin valores | Configura identidades y políticas acotadas; puede provisionar KV manualmente |
 | Configurar OpenBao | No necesita credenciales del host | No configura el proxy | Ejecuta `sudo bluegreen secrets setup` |
 | Comprobar requisitos | `bluegreen secrets plan` | Comprueba presencia de secrets GitHub | `bluegreen secrets check` comprueba KV real mediante el proxy |
 | Entregar credenciales | La aplicación lee `/run/secrets/<nombre>` | Nunca recibe valores OpenBao | El motor monta archivos versionados de solo lectura |
@@ -89,19 +89,27 @@ La PR comprueba la estructura y el servicio destino. **No confirma** que la clav
 
 ### Importar un archivo .env seleccionado desde el equipo local
 
-El desarrollador puede importar un archivo dotenv existente **desde su equipo** y registrar todas las referencias en una sola operación:
+Desde el repositorio local, antes del commit inicial, el desarrollador declara únicamente los nombres de las variables y la dirección HTTPS prevista de OpenBao:
 
 ```bash
-bluegreen secrets import --env-file .env --service api --mount kv
+bluegreen configure --openbao-url https://bao.example.com --env-file .env --env-service api
 ```
 
-`--dir` identifica la raíz del proyecto (por defecto `.`). Solo se lee el archivo regular indicado explícitamente. Se validan todas las asignaciones, se muestran exclusivamente los **nombres** y el destino y se exige escribir `yes` para confirmar antes de conectar con OpenBao. Se importan todas las entradas; si solo se quieren subir determinadas variables, se prepara otro dotenv limitado. Nunca se modifica el archivo original.
+La dirección y las referencias se guardan en `deploy/bluegreen.yml`. El comando no conecta con OpenBao ni guarda valores. Es válido declarar los nombres desde una plantilla dotenv que no contenga valores. Para cada servicio con variables propias, se declara su archivo y servicio antes de fusionar la PR.
 
-El desarrollador necesita un OpenBao **HTTPS** (`BAO_ADDR`) y una sesión local autorizada para escritura. Se admite `BAO_TOKEN`, `BAO_TOKEN_PATH` o el archivo de sesión predeterminado `~/.vault-token`; `BAO_CACERT` permite configurar una CA privada. El token no se proporciona por argumentos ni se almacena en Git. La identidad del desarrollador debe disponer de permisos `read`, `create` y, para actualizaciones autorizadas, `update` sobre la ruta KV v2 del proyecto; la AppRole del servidor conserva exclusivamente permisos de **lectura**.
+Después de fusionar la PR, configurar los secrets de GitHub y aprovisionar el servidor, desde la raíz del repositorio local:
 
-Para `miapi` y el servicio `api`, todos los campos se escriben en un único objeto `kv/data/projects/miapi/env/api`. `DATABASE_PASSWORD` produce la referencia `service: api`, `name: database_password`, `path: env/api` y `field: DATABASE_PASSWORD`, y el archivo `/run/secrets/database_password` dentro del contenedor. Los nombres y las colisiones se validan antes de escribir, y los campos KV ajenos a la importación se conservan.
+```bash
+bluegreen secrets import --env-file .env
+```
 
-Repetir una importación idéntica **no crea una versión adicional**. Cambiar campos existentes exige añadir `--update`, y todas las escrituras utilizan CAS de KV v2 para rechazar concurrencia. Si OpenBao acepta los datos pero falla el guardado local de YAML, se informa del fallo parcial; repetir la importación reconcilia las referencias sin crear otra versión. El comando no instala OpenBao, no crea secrets de CI, no inyecta variables de entorno en los contenedores ni lee `.env` automáticamente en `init`.
+El comando utiliza la dirección HTTPS persistida en el contrato, sin SSH, sin volver a solicitarla y sin consultar `BAO_ADDR`. Se requiere una credencial de escritura acotada al proyecto mediante `BAO_TOKEN` o un archivo privado indicado en `BAO_TOKEN_PATH`, no ambos. Para una CA privada se admite `BAO_CACERT`. Nunca se guarda una credencial de autenticación en Git. La AppRole del servidor conserva solo permisos de lectura.
+
+Se muestran los nombres y los destinos, nunca los valores. La importación exige confirmación explícita. Los campos no declarados se rechazan antes de conectar, las referencias existentes no se modifican y no se requiere una segunda PR. Si una variable está declarada en varios servicios, se importa el mismo valor a las rutas de cada servicio correspondiente.
+
+Para `miapi` y `api`, los campos se guardan en `kv/data/projects/miapi/env/api`. Las escrituras utilizan CAS; repetir la importación idéntica no crea nuevas versiones. Para modificar valores existentes se requiere `--update`. Las escrituras por servicio no constituyen una transacción global: si una falla, se informa de la ruta fallida y los valores ya importados se conservan.
+
+En esta etapa, la entrega de las referencias existentes sigue siendo mediante archivos `/run/secrets/<name>`. La entrega automática como variables de entorno y el acceso HTTPS desde el exterior a la instancia gestionada aún no están implementados. No publicar una release productiva con este flujo hasta completar y validar esas etapas.
 
 ### Aprovisionamiento manual de variables .env
 

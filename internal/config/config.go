@@ -78,6 +78,7 @@ type LifecycleStep struct {
 }
 
 type OpenBao struct {
+    Address string `yaml:"address,omitempty"`
     Mount string `yaml:"mount"`
     Secrets []openbao.Reference `yaml:"secrets"`
 }
@@ -340,6 +341,9 @@ func (cfg Document) Validate(complete bool) error {
         }
     }
     if cfg.OpenBao != nil {
+        if cfg.OpenBao.Address!="" {
+            if err:=openbao.ValidateOrigin(cfg.OpenBao.Address);err!=nil{return err}
+        }
         if !mountPattern.MatchString(cfg.OpenBao.Mount) {
             return errors.New("OpenBao KV v2 mount must be configured")
         }

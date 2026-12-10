@@ -102,8 +102,17 @@ func (a *adminClient) put(ctx context.Context,path string,body any,dest any) err
 }
 
 func (a *adminClient) status(ctx context.Context) (HostHealth,error) {
-	raw,status,err:=a.request(ctx,http.MethodGet,"sys/health",nil)
-	if err!=nil{return HostHealth{},err}
+	wait,cancel:=context.WithTimeout(ctx,60*time.Second)
+	defer cancel()
+	var raw []byte
+	var status int
+	for {
+		var err error
+		raw,status,err=a.request(wait,http.MethodGet,"sys/health",nil)
+		if err!=nil{return HostHealth{},err}
+		if status!=http.StatusTooManyRequests{break}
+		select{case <-wait.Done():return HostHealth{},errors.New("OpenBao did not elect an active leader");case <-time.After(time.Second):}
+	}
 	if status!=200 && status!=501 && status!=503 {return HostHealth{},fmt.Errorf("unexpected OpenBao health status: HTTP %d",status)}
 	var p struct{Initialized *bool `json:"initialized"`; Sealed *bool `json:"sealed"`}
 	if err:=json.Unmarshal(raw,&p);err!=nil||p.Initialized==nil||p.Sealed==nil{return HostHealth{},errors.New("invalid OpenBao health response")}

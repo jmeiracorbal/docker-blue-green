@@ -10,9 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 )
@@ -24,34 +22,24 @@ type Writer struct {
 	token string
 }
 
-// NewWriter accepts the standard BAO_ADDR, BAO_TOKEN, BAO_TOKEN_PATH and
-// BAO_CACERT settings. No credentials are accepted as command-line arguments.
-func NewWriter() (*Writer, error) {
-	address := strings.TrimSpace(os.Getenv("BAO_ADDR"))
-	u, err := url.Parse(address)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" ||
-		u.User != nil || (u.Path != "" && u.Path != "/") ||
-		u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" {
-		return nil, errors.New("BAO_ADDR must be an HTTPS OpenBao origin")
-	}
+// NewWriter uses only the explicit, repository-declared HTTPS origin.
+// Authentication is independent of the address and is never persisted in Git.
+func NewWriter(address string) (*Writer, error) {
+	if err := ValidateOrigin(address); err != nil { return nil,err }
 	token := strings.TrimSpace(os.Getenv("BAO_TOKEN"))
-	if token == "" {
-		path := os.Getenv("BAO_TOKEN_PATH")
-		if path == "" {
-			home, err := os.UserHomeDir()
-			if err != nil { return nil, errors.New("cannot locate the OpenBao login session") }
-			path = filepath.Join(home, ".vault-token")
+	path := os.Getenv("BAO_TOKEN_PATH")
+	if token!="" && path!="" { return nil,errors.New("set only one of BAO_TOKEN and BAO_TOKEN_PATH") }
+	if path!="" {
+		info,err:=os.Lstat(path)
+		if err!=nil||!info.Mode().IsRegular()||info.Mode().Perm()&0077!=0||info.Size()>16<<10{
+			return nil,errors.New("OpenBao token file must be a protected regular file")
 		}
-		info, err := os.Lstat(path)
-		if err != nil || !info.Mode().IsRegular() {
-			return nil, errors.New("OpenBao login token file is unavailable or not regular")
-		}
-		data, err := os.ReadFile(path)
-		if err != nil { return nil, errors.New("cannot read the OpenBao login session") }
-		token = strings.TrimSpace(string(data))
+		raw,err:=os.ReadFile(path)
+		if err!=nil{return nil,errors.New("cannot read the OpenBao token")}
+		token=strings.TrimSpace(string(raw))
 	}
-	if token == "" || strings.ContainsAny(token, " \t\r\n") {
-		return nil, errors.New("an authenticated OpenBao session is required")
+	if token==""||strings.ContainsAny(token," \t\r\n"){
+		return nil,errors.New("provide a project-scoped OpenBao token via BAO_TOKEN or BAO_TOKEN_PATH")
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	if caPath := os.Getenv("BAO_CACERT"); caPath != "" {
@@ -76,7 +64,7 @@ func NewWriter() (*Writer, error) {
 				return errors.New("OpenBao redirects are forbidden")
 			},
 		},
-		base: strings.TrimRight(u.String(), "/"),
+		base: strings.TrimRight(address, "/"),
 		token: token,
 	}, nil
 }

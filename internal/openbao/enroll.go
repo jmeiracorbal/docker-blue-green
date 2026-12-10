@@ -204,7 +204,7 @@ func EnrollProject(ctx context.Context,p ProjectEnrollment)error {
 func publishProjectIdentities(cfg HostConfig,state projectEnrollmentState,gid int)error {
 	// The root-owned enrollment record remains authoritative and makes
 	// interrupted provisioning repeatable without minting new credentials.
-	// The proxy and SSH importer will read only their own project identity.
+	// The proxy uses its project identity; the writer is authorized separately.
 	if err:=ensureRootParent("/etc/bluegreen");err!=nil{return err}
 	parent:="/etc/bluegreen/openbao"
 	if err:=os.Mkdir(parent,0755);err!=nil&&!errors.Is(err,os.ErrExist){return err}

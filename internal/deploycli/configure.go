@@ -6,10 +6,13 @@ import (
     "flag"
     "fmt"
     "io"
+    "os"
+    "path/filepath"
     "strconv"
     "strings"
 
     "github.com/jmeiracorbal/docker-blue-green/internal/config"
+    "github.com/jmeiracorbal/docker-blue-green/internal/openbao"
     "github.com/jmeiracorbal/docker-blue-green/internal/scaffold"
 )
 
@@ -32,8 +35,12 @@ func Configure(args []string, input io.Reader, output io.Writer, revision string
     deployKnownHosts:=flags.String("deploy-known-hosts","","verified OpenSSH known_hosts line")
     deployDisabled:=flags.Bool("deploy-disabled",false,"disable remote deployment")
     ciRunnerLabels:=flags.String("ci-runner-labels","","comma-separated GitHub Actions runner labels")
+    baoAddress:=flags.String("openbao-url","","HTTPS OpenBao origin, recorded before publication")
+    baoMount:=flags.String("openbao-mount","","KV v2 mount (kv for managed OpenBao)")
+    envFile:=flags.String("env-file","","local dotenv file whose field names are declared, not uploaded")
+    envService:=flags.String("env-service","","application service using the declared dotenv fields")
     if err:=flags.Parse(args);err!=nil{return err}
-    if flags.NArg()!=0{return errors.New("usage: bluegreen configure [--dir PATH] [--project NAME] [--host HOST --service SERVICE --port PORT] [--registry-host HOST --registry-repository PATH --registry-username USER] [--deploy-host HOST --deploy-user USER --deploy-port PORT --deploy-known-hosts KEY] [--ci-runner-labels LABEL1,LABEL2]")}
+    if flags.NArg()!=0{return errors.New("usage: bluegreen configure [--dir PATH] [--project NAME] [--host HOST --service SERVICE --port PORT] [--registry-host HOST --registry-repository PATH --registry-username USER] [--deploy-host HOST --deploy-user USER --deploy-port PORT --deploy-known-hosts KEY] [--ci-runner-labels LABEL1,LABEL2] [--openbao-url HTTPS_ORIGIN --openbao-mount KV] [--env-file FILE --env-service SERVICE]")}
 
     cfg,err:=config.Load(*dir)
     if err!=nil{return err}
@@ -129,6 +136,47 @@ func Configure(args []string, input io.Reader, output io.Writer, revision string
         labels:=strings.Split(*ciRunnerLabels,",")
         for i,label:=range labels { labels[i]=strings.TrimSpace(label) }
         cfg.CI=&config.CI{RunnerLabels:labels}
+    }
+    // The local dotenv is only inspected when the developer explicitly opts
+    // in. Do not contact the server or persist values during configuration.
+    if interactive && *envFile=="" && cfg.OpenBao==nil {
+        candidate:=filepath.Join(*dir,".env")
+        if info,statErr:=os.Lstat(candidate);statErr==nil {
+            if !info.Mode().IsRegular(){return errors.New("local .env must be a regular file")}
+            answer,askErr:=ask("Declare fields from the local .env? (yes/no): ")
+            if askErr!=nil{return askErr}
+            switch strings.ToLower(answer){
+            case "yes":
+                *envFile=candidate
+                *envService,err=ask("Application service using these fields: ")
+                if err!=nil{return err}
+                *baoAddress,err=ask("Planned OpenBao HTTPS origin: ")
+                if err!=nil{return err}
+            case "no":
+            default:return errors.New("answer yes or no for dotenv declaration")
+            }
+        }else if !errors.Is(statErr,os.ErrNotExist){return statErr}
+    }
+    if *baoAddress!="" {
+        if err:=openbao.ValidateOrigin(*baoAddress);err!=nil{return err}
+        if cfg.OpenBao==nil {
+            mount:=*baoMount
+            if mount==""{mount="kv"}
+            cfg.OpenBao=&config.OpenBao{Mount:mount}
+        }
+        cfg.OpenBao.Address=strings.TrimRight(*baoAddress,"/")
+    }
+    if *baoMount!="" && (cfg.OpenBao==nil || cfg.OpenBao.Mount!=*baoMount){
+        return errors.New("OpenBao mount differs from project contract; configure the address and mount together initially")
+    }
+    if (*envFile=="")!=(*envService==""){return errors.New("provide --env-file and --env-service together")}
+    if *envFile!="" {
+        if cfg.OpenBao==nil||cfg.OpenBao.Address==""{return errors.New("configure --openbao-url before declaring dotenv fields")}
+        _,names,err:=readDotenv(*envFile,true)
+        if err!=nil{return err}
+        refs:=dotenvReferences(*envService,names)
+        cfg,_,err=appendSecretReferences(cfg,cfg.OpenBao.Mount,refs)
+        if err!=nil{return err}
     }
     if err:=cfg.Validate(true);err!=nil{return err}
     if err:=cfg.ValidateApplicationServices(*dir);err!=nil{return err}

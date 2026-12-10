@@ -65,7 +65,7 @@ func TestWriterKVv2CASIdempotenceAndUpdates(t *testing.T) {
 	defer server.Close()
 	setWriterTestEnvironment(t, server)
 
-	writer, err := NewWriter()
+	writer, err := NewWriter(server.URL)
 	if err != nil { t.Fatal(err) }
 	ctx := context.Background()
 	imported := map[string]string{"DATABASE_PASSWORD": "redacted-example", "JWT_SECRET": "another-example"}
@@ -97,11 +97,11 @@ func TestWriterKVv2CASIdempotenceAndUpdates(t *testing.T) {
 func TestWriterRejectsInsecureConnectionAndNoSession(t *testing.T) {
 	t.Setenv("BAO_ADDR", "http://localhost:8200")
 	t.Setenv("BAO_TOKEN", "session")
-	if _, err := NewWriter(); err == nil { t.Fatal("accepted HTTP") }
+	if _, err := NewWriter("http://localhost:8200"); err == nil { t.Fatal("accepted HTTP") }
 	t.Setenv("BAO_ADDR", "https://localhost:8200")
 	t.Setenv("BAO_TOKEN", "")
 	t.Setenv("BAO_TOKEN_PATH", filepath.Join(t.TempDir(), "missing"))
-	if _, err := NewWriter(); err == nil { t.Fatal("accepted absent authentication") }
+	if _, err := NewWriter("https://localhost:8200"); err == nil { t.Fatal("accepted absent authentication") }
 }
 
 func TestWriterNeverLeaksValuesInErrors(t *testing.T) {
@@ -111,7 +111,7 @@ func TestWriterNeverLeaksValuesInErrors(t *testing.T) {
 	}))
 	defer server.Close()
 	setWriterTestEnvironment(t, server)
-	writer, err := NewWriter()
+	writer, err := NewWriter(server.URL)
 	if err != nil { t.Fatal(err) }
 	_, err = writer.PutFields(context.Background(), "myapi", "kv", "env/api",
 		map[string]string{"JWT_SECRET": "sensitive-client-value"}, false)
@@ -130,5 +130,6 @@ func setWriterTestEnvironment(t *testing.T, server *httptest.Server) {
 	if err := os.WriteFile(path, pemBytes, 0600); err != nil { t.Fatal(err) }
 	t.Setenv("BAO_ADDR", server.URL)
 	t.Setenv("BAO_TOKEN", "test-token")
+	t.Setenv("BAO_TOKEN_PATH", "")
 	t.Setenv("BAO_CACERT", path)
 }
