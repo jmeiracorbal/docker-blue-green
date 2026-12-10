@@ -206,6 +206,10 @@ bao_id=$(sudo docker compose -f "$bao_root/compose.yml" ps -q openbao)
 health=$(sudo curl --silent --show-error --cacert "$bao_root/tls/ca.pem" https://127.0.0.1:8200/v1/sys/health)
 jq -e '.initialized == true and .sealed == false' <<< "$health"
 test "$(sudo stat -c '%u:%a' "$recovery")" = 0:600
+test "$(sudo stat -c '%u:%a' /etc/bluegreen)" = 0:755
+test "$(sudo stat -c '%u:%a' /etc/bluegreen/openbao)" = 0:755
+test "$(sudo stat -c '%u:%G:%a' /etc/bluegreen/openbao/first)" = "0:$(id -gn "$account"):750"
+test "$(sudo stat -c '%u:%G:%a' /etc/bluegreen/openbao/first/proxy.hcl)" = "0:$(id -gn "$account"):640"
 sudo systemctl is-active --quiet bluegreen-openbao-first.service
 sudo systemctl is-active --quiet bluegreen-secrets-first.timer
 test "$(sudo docker port "$bao_id" 8200/tcp)" = 127.0.0.1:8200

@@ -6,7 +6,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -47,5 +50,50 @@ func TestManagedHostTLSHealth(t *testing.T) {
 	}
 	if _, err := readHealth(context.Background(), server.URL, nil); err == nil || !strings.Contains(err.Error(), "trusted HTTPS") {
 		t.Fatal("accepted untrusted server certificate")
+	}
+}
+
+func TestHostDirectoryPermissionsUnderInstallerUmask(t *testing.T) {
+	previous := syscall.Umask(0077)
+	defer syscall.Umask(previous)
+	root := t.TempDir()
+	uid, gid := os.Getuid(), os.Getgid()
+	parent := filepath.Join(root, "parent")
+	project := filepath.Join(parent, "project")
+	for _, dir := range []struct {
+		path string
+		mode os.FileMode
+	}{
+		{parent, 0755},
+		{project, 0750},
+		{filepath.Join(root, "private"), 0700},
+	} {
+		if err := ensureHostDir(dir.path, dir.mode, uid, gid); err != nil {
+			t.Fatal(err)
+		}
+		if err := ensureHostDir(dir.path, dir.mode, uid, gid); err != nil {
+			t.Fatalf("repeated provisioning: %v", err)
+		}
+		info, err := os.Lstat(dir.path)
+		if err != nil || info.Mode().Perm() != dir.mode {
+			t.Fatalf("unexpected directory permissions: %v, %v", info, err)
+		}
+	}
+	if err := os.Chmod(project, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureHostDir(project, 0750, uid, gid); err == nil {
+		t.Fatal("accepted a directory with divergent permissions")
+	}
+	info, err := os.Lstat(project)
+	if err != nil || info.Mode().Perm() != 0700 {
+		t.Fatal("changed permissions on an existing directory")
+	}
+	link := filepath.Join(root, "link")
+	if err := os.Symlink(parent, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureHostDir(link, 0755, uid, gid); err == nil {
+		t.Fatal("accepted a symlink")
 	}
 }

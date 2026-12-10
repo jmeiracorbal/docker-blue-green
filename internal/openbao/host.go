@@ -180,32 +180,39 @@ func saveHost(path string, cfg HostConfig) error {
 	return writeHostFile(path, append(raw, '\n'), 0600, 0, 0)
 }
 
-// The root-owned parents must not be writable by unprivileged accounts.
+// The root-owned parents must be traversable but not writable by
+// unprivileged accounts.
 func ensureRootParent(path string) error {
 	if path != "/etc/bluegreen" && path != "/var/lib/bluegreen" {
 		return errors.New("unexpected OpenBao parent directory")
 	}
-	if err := os.Mkdir(path, 0755); err != nil && !errors.Is(err, os.ErrExist) { return err }
-	info, err := os.Lstat(path)
-	if err != nil { return err }
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || !info.IsDir() || stat.Uid != 0 || info.Mode().Perm()&0022 != 0 {
-		return fmt.Errorf("unsafe OpenBao parent directory: %s", path)
-	}
-	return nil
+	return ensureHostDir(path, 0755, 0, 0)
 }
 
-// Never chmod/chown an existing path, follow symlinks, or replace a managed file.
 func ensurePrivateDir(path string, uid, gid int) error {
-	created := false
-	if err := os.Mkdir(path, 0700); err == nil { created = true } else if !errors.Is(err, os.ErrExist) { return err }
-	if created {
-		if err := os.Chown(path, uid, gid); err != nil { return err }
+	return ensureHostDir(path, 0700, uid, gid)
+}
+
+// Create with restrictive permissions first, then set the exact intended mode.
+// The installer uses umask 0077; mkdir alone cannot grant group traversal.
+// Existing directories must already match the contract and are never changed.
+func ensureHostDir(path string, mode os.FileMode, uid, gid int) error {
+	if err := os.Mkdir(path, 0700); err == nil {
+		if err := os.Chown(path, uid, gid); err != nil {
+			return err
+		}
+		if err := os.Chmod(path, mode); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, os.ErrExist) {
+		return err
 	}
 	info, err := os.Lstat(path)
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || !info.IsDir() || info.Mode().Perm() != 0700 || int(stat.Uid) != uid || int(stat.Gid) != gid {
+	if !ok || !info.IsDir() || info.Mode() != mode|os.ModeDir || int(stat.Uid) != uid || int(stat.Gid) != gid {
 		return fmt.Errorf("unsafe OpenBao directory: %s", path)
 	}
 	return nil

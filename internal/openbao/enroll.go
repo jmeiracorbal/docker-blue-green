@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 
 	"github.com/jmeiracorbal/docker-blue-green/templates"
 )
@@ -213,18 +212,13 @@ func publishProjectIdentities(cfg HostConfig,state projectEnrollmentState,gid in
 	// The proxy uses its project identity; the writer is authorized separately.
 	if err:=ensureRootParent("/etc/bluegreen");err!=nil{return err}
 	parent:="/etc/bluegreen/openbao"
-	if err:=os.Mkdir(parent,0755);err!=nil&&!errors.Is(err,os.ErrExist){return err}
-	info,err:=os.Lstat(parent)
-	if err!=nil{return err}
-	if !info.IsDir()||info.Mode().Perm()&0022!=0||info.Sys().(*syscall.Stat_t).Uid!=0{return errors.New("unsafe project identity parent")}
-	dir:=filepath.Join(parent,state.Project)
-	if err:=os.Mkdir(dir,0750);err==nil {
-		if err:=os.Chown(dir,0,gid);err!=nil{return err}
-	}else if !errors.Is(err,os.ErrExist){return err}
-	info,err=os.Lstat(dir)
-	if err!=nil{return err}
-	stat,ok:=info.Sys().(*syscall.Stat_t)
-	if !ok||!info.IsDir()||info.Mode().Perm()!=0750||stat.Uid!=0||int(stat.Gid)!=gid{return errors.New("unsafe project identity directory")}
+	if err := ensureHostDir(parent, 0755, 0, 0); err != nil {
+		return err
+	}
+	dir := filepath.Join(parent, state.Project)
+	if err := ensureHostDir(dir, 0750, 0, gid); err != nil {
+		return err
+	}
 	// writeHostFile verifies owner, group, permissions and bytes and refuses
 	// to silently replace any existing identity.
 	for _,f:=range []struct{name,value string}{

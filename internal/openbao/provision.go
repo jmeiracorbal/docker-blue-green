@@ -117,32 +117,15 @@ func ProvisionProxy(p ProxyProvision) error {
         if err!=nil{return err}
         content=append(content,struct{path string;value []byte;mode os.FileMode}{configDir+"/ca.pem",ca,0640})
     }
-    // All existing files must match before any write. Partial installations are
-    // idempotently repairable; divergent configuration is never overwritten.
+    // Enrollment and the proxy share the same directory and file contract.
+    // Never repair permissions or ownership on existing paths implicitly.
+    if err := ensureRootParent("/etc/bluegreen"); err != nil { return err }
+    if err := ensureHostDir("/etc/bluegreen/openbao", 0755, 0, 0); err != nil { return err }
+    if err := ensureHostDir(configDir, 0750, 0, gid); err != nil { return err }
     for _, f := range content {
-        b, err := os.ReadFile(f.path)
-        if err == nil && string(b) != string(f.value) {
-            return fmt.Errorf("existing OpenBao configuration differs: %s", f.path)
-        }
-        if err != nil && !errors.Is(err, os.ErrNotExist) { return err }
-    }
-    // Parent directories contain no secrets. They must be traversable by
-    // the unprivileged service account; the per-project directory is private.
-    for _, parent := range []string{"/etc/bluegreen", "/etc/bluegreen/openbao"} {
-        if err := os.MkdirAll(parent, 0755); err != nil { return err }
-        if err := os.Chmod(parent, 0755); err != nil { return err }
-    }
-    if err := os.MkdirAll(configDir, 0750); err != nil { return err }
-    if err := os.Chown(configDir, 0, gid); err != nil { return err }
-    if err := os.Chmod(configDir, 0750); err != nil { return err }
-    for _, f := range content {
-        created, err := os.OpenFile(f.path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, f.mode)
-        if errors.Is(err, os.ErrExist) { continue }
-        if err != nil { return err }
-        if _, err = created.Write(f.value); err != nil { created.Close(); return err }
-        if err = created.Close(); err != nil { return err }
-        if err = os.Chown(f.path, 0, gid); err != nil { return err }
-        if err = os.Chmod(f.path, f.mode); err != nil { return err }
+        ownerGroup := 0
+        if filepath.Dir(f.path) == configDir { ownerGroup = gid }
+        if err := writeHostFile(f.path, f.value, f.mode, 0, ownerGroup); err != nil { return err }
     }
     for _, args := range [][]string{
         {"daemon-reload"},
