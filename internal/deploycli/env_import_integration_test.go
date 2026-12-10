@@ -98,20 +98,25 @@ func TestRealOpenBaoDotenvImport(t *testing.T) {
 	must(adminEnv, bao, "secrets", "enable", "-path=kv", "-version=2", "kv")
 
 	policyPath := filepath.Join(root, "writer.hcl")
-	policy := `path "kv/data/projects/myapi/*" {
+	policy := `path "kv/data/projects/myapi/env/*" {
   capabilities = ["create", "read", "update"]
+}
+path "auth/token/revoke-self" {
+  capabilities = ["update"]
 }`
 	if err := os.WriteFile(policyPath, []byte(policy), 0600); err != nil { t.Fatal(err) }
 	must(adminEnv, bao, "policy", "write", "import-writer", policyPath)
-	limitedToken := must(adminEnv, bao, "token", "create", "-policy=import-writer", "-field=token")
+	must(adminEnv, bao, "auth", "enable", "approle")
+	must(adminEnv, bao, "write", "auth/approle/role/import-writer", "token_policies=import-writer", "token_no_default_policy=true", "token_ttl=900", "token_max_ttl=3600")
+	roleID:=must(adminEnv,bao,"read","-field=role_id","auth/approle/role/import-writer/role-id")
+	secretID:=must(adminEnv,bao,"write","-f","-field=secret_id","auth/approle/role/import-writer/secret-id")
 
 	project := prepareImportFixture(t)
 	envFile := filepath.Join(project, "selected.env")
 	if err := os.WriteFile(envFile, []byte("DATABASE_PASSWORD=import-test-one\n"), 0600); err != nil { t.Fatal(err) }
 	declareImportFixture(t,project,address,"DATABASE_PASSWORD")
-	t.Setenv("BAO_TOKEN_PATH","")
 	t.Setenv("BAO_CACERT", caPath)
-	t.Setenv("BAO_TOKEN", limitedToken)
+	setImportWriterCredential(t,address,roleID,secretID)
 	args := []string{"--dir", project, "--env-file", envFile}
 	var out bytes.Buffer
 

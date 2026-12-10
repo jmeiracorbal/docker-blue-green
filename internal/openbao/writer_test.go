@@ -22,6 +22,16 @@ func TestWriterKVv2CASIdempotenceAndUpdates(t *testing.T) {
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
+		if r.URL.Path == "/v1/auth/approle/login" {
+			if r.Header.Get("X-Vault-Token")!="" {t.Error("ambient token used")}
+			_ = json.NewEncoder(w).Encode(map[string]any{"auth":map[string]string{"client_token":"test-token"}})
+			return
+		}
+		if r.URL.Path == "/v1/auth/token/revoke-self" {
+			if r.Header.Get("X-Vault-Token")!="test-token"{t.Error("wrong token revoked")}
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		if r.URL.Path != "/v1/kv/data/projects/myapi/env/api" {
 			t.Errorf("unexpected path: %s", r.URL.Path)
 			http.Error(w, "not found", http.StatusNotFound)
@@ -67,6 +77,7 @@ func TestWriterKVv2CASIdempotenceAndUpdates(t *testing.T) {
 
 	writer, err := NewWriter(server.URL,"myapi")
 	if err != nil { t.Fatal(err) }
+	defer func(){if err:=writer.Close();err!=nil{t.Error(err)}}()
 	ctx := context.Background()
 	imported := map[string]string{"DATABASE_PASSWORD": "redacted-example", "JWT_SECRET": "another-example"}
 	changed, err := writer.PutFields(ctx, "myapi", "kv", "env/api", imported, false)
@@ -94,18 +105,21 @@ func TestWriterKVv2CASIdempotenceAndUpdates(t *testing.T) {
 	}
 }
 
-func TestWriterRejectsInsecureConnectionAndNoSession(t *testing.T) {
-	t.Setenv("BAO_ADDR", "http://localhost:8200")
-	t.Setenv("BAO_TOKEN", "session")
-	if _, err := NewWriter("http://localhost:8200","myapi"); err == nil { t.Fatal("accepted HTTP") }
-	t.Setenv("BAO_ADDR", "https://localhost:8200")
-	t.Setenv("BAO_TOKEN", "")
-	t.Setenv("BAO_TOKEN_PATH", filepath.Join(t.TempDir(), "missing"))
-	if _, err := NewWriter("https://localhost:8200","myapi"); err == nil { t.Fatal("accepted absent authentication") }
+func TestWriterRejectsInsecureConnectionAndNoCredential(t *testing.T) {
+	t.Setenv("BAO_WRITER_FILE","")
+	t.Setenv("BAO_TOKEN","ambient-token")
+	t.Setenv("BAO_TOKEN_PATH",filepath.Join(t.TempDir(),"missing"))
+	if _,err:=NewWriter("http://localhost:8200","myapi");err==nil{t.Fatal("accepted HTTP")}
+	if _,err:=NewWriter("https://localhost:8200","myapi");err==nil||!strings.Contains(err.Error(),"BAO_WRITER_FILE"){t.Fatal("accepted ambient authentication")}
 }
 
 func TestWriterNeverLeaksValuesInErrors(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path=="/v1/auth/approle/login"{
+			_ = json.NewEncoder(w).Encode(map[string]any{"auth":map[string]string{"client_token":"test-token"}})
+			return
+		}
+		if r.URL.Path=="/v1/auth/token/revoke-self"{w.WriteHeader(204);return}
 		w.WriteHeader(http.StatusForbidden)
 		_, _ = w.Write([]byte("sensitive-server-response"))
 	}))
@@ -113,6 +127,7 @@ func TestWriterNeverLeaksValuesInErrors(t *testing.T) {
 	setWriterTestEnvironment(t, server)
 	writer, err := NewWriter(server.URL,"myapi")
 	if err != nil { t.Fatal(err) }
+	defer func(){if err:=writer.Close();err!=nil{t.Error(err)}}()
 	_, err = writer.PutFields(context.Background(), "myapi", "kv", "env/api",
 		map[string]string{"JWT_SECRET": "sensitive-client-value"}, false)
 	if err == nil || strings.Contains(err.Error(), "sensitive-") {
@@ -128,10 +143,11 @@ func setWriterTestEnvironment(t *testing.T, server *httptest.Server) {
 	pemBytes := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: parsed.Raw})
 	path := filepath.Join(t.TempDir(), "ca.pem")
 	if err := os.WriteFile(path, pemBytes, 0600); err != nil { t.Fatal(err) }
-	t.Setenv("BAO_ADDR", server.URL)
-	t.Setenv("BAO_TOKEN", "test-token")
-	t.Setenv("BAO_TOKEN_PATH", "")
-	t.Setenv("BAO_WRITER_FILE", "")
+	credential:=filepath.Join(t.TempDir(),"writer.json")
+	raw,err:=json.Marshal(WriterCredential{Project:"myapi",Address:server.URL,RoleID:"fixture-role-id",SecretID:"fixture-secret-id"})
+	if err!=nil{t.Fatal(err)}
+	if err:=os.WriteFile(credential,raw,0600);err!=nil{t.Fatal(err)}
+	t.Setenv("BAO_WRITER_FILE",credential)
 	t.Setenv("BAO_CACERT", path)
 }
 
@@ -157,12 +173,6 @@ func TestWriterAuthenticatesWithBoundCredentialAndRevokes(t *testing.T){
 	}))
 	defer server.Close()
 	setWriterTestEnvironment(t,server)
-	t.Setenv("BAO_TOKEN","")
-	path:=filepath.Join(t.TempDir(),"writer.json")
-	raw,err:=json.Marshal(WriterCredential{Project:"myapi",Address:server.URL,RoleID:"fixture-role-id",SecretID:"fixture-secret-id"})
-	if err!=nil{t.Fatal(err)}
-	if err:=os.WriteFile(path,raw,0600);err!=nil{t.Fatal(err)}
-	t.Setenv("BAO_WRITER_FILE",path)
 	if _,err:=NewWriter(server.URL,"other");err==nil{t.Fatal("accepted credential for a different project")}
 	w,err:=NewWriter(server.URL,"myapi")
 	if err!=nil{t.Fatal(err)}

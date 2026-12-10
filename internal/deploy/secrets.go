@@ -49,9 +49,7 @@ func (c Controller) loadSecrets(ctx context.Context, root string, r Release) (*s
     if c.SecretResolver != nil {
         values, err = c.SecretResolver(ctx,r.Project,manifest)
     } else {
-        if cfg.OpenBao.Address!="" {
-            if err:=openbao.ValidateProjectOrigin(r.Project,cfg.OpenBao.Address);err!=nil{return nil,err}
-        }
+        if err:=openbao.ValidateProjectOrigin(r.Project,cfg.OpenBao.Address);err!=nil{return nil,err}
         var client *openbao.Client
         client, err = openbao.NewClient(r.Project)
         if err == nil { values,err=client.Resolve(ctx,r.Project,manifest) }

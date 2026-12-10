@@ -17,7 +17,7 @@ import (
 )
 
 // Configure is the same interactive entry point for every Compose project.
-// It edits project identity and routes in deploy/bluegreen.yml only.
+// It writes the declarative project contract, generated Compose and managed workflows.
 func Configure(args []string, input io.Reader, output io.Writer, revision string) error {
     flags:=flag.NewFlagSet("configure",flag.ContinueOnError)
     flags.SetOutput(io.Discard)
@@ -36,11 +36,10 @@ func Configure(args []string, input io.Reader, output io.Writer, revision string
     deployDisabled:=flags.Bool("deploy-disabled",false,"disable remote deployment")
     ciRunnerLabels:=flags.String("ci-runner-labels","","comma-separated GitHub Actions runner labels")
     baoAddress:=flags.String("openbao-url","","HTTPS OpenBao origin, recorded before publication")
-    baoMount:=flags.String("openbao-mount","","KV v2 mount (kv for managed OpenBao)")
     envFile:=flags.String("env-file","","local dotenv file whose field names are declared, not uploaded")
     envService:=flags.String("env-service","","Compose service using the declared dotenv fields")
     if err:=flags.Parse(args);err!=nil{return err}
-    if flags.NArg()!=0{return errors.New("usage: bluegreen configure [--dir PATH] [--project NAME] [--host HOST --service SERVICE --port PORT] [--registry-host HOST --registry-repository PATH --registry-username USER] [--deploy-host HOST --deploy-user USER --deploy-port PORT --deploy-known-hosts KEY] [--ci-runner-labels LABEL1,LABEL2] [--openbao-url HTTPS_ORIGIN --openbao-mount KV] [--env-file FILE --env-service SERVICE]")}
+    if flags.NArg()!=0{return errors.New("usage: bluegreen configure [--dir PATH] [--project NAME] [--host HOST --service SERVICE --port PORT] [--registry-host HOST --registry-repository PATH --registry-username USER] [--deploy-host HOST --deploy-user USER --deploy-port PORT --deploy-known-hosts KEY] [--ci-runner-labels LABEL1,LABEL2] [--openbao-url HTTPS_ORIGIN] [--env-file FILE --env-service SERVICE]")}
 
     cfg,err:=config.Load(*dir)
     if err!=nil{return err}
@@ -160,26 +159,20 @@ func Configure(args []string, input io.Reader, output io.Writer, revision string
     if *baoAddress!="" {
         if err:=openbao.ValidateOrigin(*baoAddress);err!=nil{return err}
         if cfg.OpenBao==nil {
-            mount:=*baoMount
-            if mount==""{mount="kv"}
-            cfg.OpenBao=&config.OpenBao{Mount:mount}
+            cfg.OpenBao=&config.OpenBao{Mount:openbao.KVMount}
         }
         cfg.OpenBao.Address=strings.TrimRight(*baoAddress,"/")
-    }
-    if *baoMount!="" && (cfg.OpenBao==nil || cfg.OpenBao.Mount!=*baoMount){
-        return errors.New("OpenBao mount differs from project contract; configure the address and mount together initially")
     }
     if (*envFile=="")!=(*envService==""){return errors.New("provide --env-file and --env-service together")}
     var environmentUpdate *config.EnvironmentDeclaration
     if *envFile!="" {
         if cfg.OpenBao==nil||cfg.OpenBao.Address==""{return errors.New("configure --openbao-url before declaring dotenv fields")}
-        if cfg.OpenBao.Mount!="kv"{return errors.New("installer-managed dotenv import requires the kv mount")}
         _,names,err:=readDotenv(*envFile,true)
         if err!=nil{return err}
         update,err:=config.DeclareEnvironment(*dir,*envService,*envFile,names,cfg.OpenBao.Secrets)
         if err!=nil{return err}
         environmentUpdate=&update
-        cfg,_,err=appendSecretReferences(cfg,cfg.OpenBao.Mount,update.References)
+        cfg,_,err=appendSecretReferences(cfg,update.References)
         if err!=nil{return err}
     }
     if err:=cfg.Validate(true);err!=nil{return err}

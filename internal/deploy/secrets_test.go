@@ -16,7 +16,7 @@ func openbaoFixture(t *testing.T, root string) {
     t.Helper()
     cfg,err:=config.Load(root)
     if err!=nil{t.Fatal(err)}
-    cfg.OpenBao=&config.OpenBao{Mount:"kv",Secrets:[]openbao.Reference{{
+    cfg.OpenBao=&config.OpenBao{Address:"https://bao.example.invalid",Mount:"kv",Secrets:[]openbao.Reference{{
         Service:"api",Name:"database_password",Path:"db",Field:"password",
     }}}
     if err:=config.Save(root,cfg);err!=nil{t.Fatal(err)}

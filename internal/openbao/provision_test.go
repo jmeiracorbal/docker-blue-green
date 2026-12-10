@@ -1,18 +1,16 @@
 package openbao
 
 import (
-    "os"
-    "path/filepath"
     "strings"
     "testing"
 )
 
 func TestRenderProjectProxy(t *testing.T) {
-    p := ProxyProvision{
+    p := proxyProvision{
         Project: "project-a", ServerURL: "https://openbao.internal:8200",
-        DeployUser: "deploy-a", RoleIDFile: "/secure/role", SecretIDFile: "/secure/secret",
+        DeployUser: "deploy-a",
     }
-    cfg, unit, err := RenderProxy(p, "/usr/local/bin/bao", 1234)
+    cfg, unit, err := renderProxy(p, "/usr/local/bin/bao", 1234)
     if err != nil { t.Fatal(err) }
     for _, want := range []string{
         `address = "/run/bluegreen/project-a/openbao.sock"`,
@@ -28,44 +26,35 @@ func TestRenderProjectProxy(t *testing.T) {
     for _, want := range []string{"Type=exec", "User=deploy-a", "Environment=HOME=/etc/bluegreen/openbao/project-a", "Environment=BAO_CONFIG_PATH=/dev/null", "Environment=BAO_TOKEN_PATH=/dev/null", "UnsetEnvironment=BAO_TOKEN VAULT_TOKEN", "ProtectHome=true", "RuntimeDirectory=bluegreen/project-a", "UMask=0077", "NoNewPrivileges=yes"} {
         if !strings.Contains(unit, want) { t.Errorf("unit is missing %q", want) }
     }
-    if strings.Contains(cfg, "secure/role") || strings.Contains(cfg, "secure/secret") {
-        t.Error("source identity file paths leaked into provisioned config")
+    if !strings.Contains(cfg, `role_id_file_path = "/etc/bluegreen/openbao/project-a/role_id"`) ||
+        !strings.Contains(cfg, `secret_id_file_path = "/etc/bluegreen/openbao/project-a/secret_id"`) {
+        t.Error("proxy does not use enrolled identity paths")
     }
 }
 
 func TestRejectUnsafeProxySetup(t *testing.T) {
-    valid := ProxyProvision{
+    valid := proxyProvision{
         Project:"project-a", ServerURL:"https://bao.internal",
-        DeployUser:"deploy", RoleIDFile:"/tmp/role", SecretIDFile:"/tmp/secret",
+        DeployUser:"deploy",
     }
-    tests := []ProxyProvision{
-        {Project:"../escape", ServerURL:valid.ServerURL, DeployUser:valid.DeployUser, RoleIDFile:valid.RoleIDFile, SecretIDFile:valid.SecretIDFile},
-        {Project:valid.Project, ServerURL:"http://bao.internal", DeployUser:valid.DeployUser, RoleIDFile:valid.RoleIDFile, SecretIDFile:valid.SecretIDFile},
-        {Project:valid.Project, ServerURL:"https://user:password@bao.internal", DeployUser:valid.DeployUser, RoleIDFile:valid.RoleIDFile, SecretIDFile:valid.SecretIDFile},
-        {Project:valid.Project, ServerURL:valid.ServerURL, DeployUser:"deploy;rm -rf /", RoleIDFile:valid.RoleIDFile, SecretIDFile:valid.SecretIDFile},
-        {Project:valid.Project, ServerURL:valid.ServerURL, DeployUser:valid.DeployUser, RoleIDFile:valid.RoleIDFile, SecretIDFile:valid.RoleIDFile},
+    tests := []proxyProvision{
+        {Project:"../escape", ServerURL:valid.ServerURL, DeployUser:valid.DeployUser},
+        {Project:valid.Project, ServerURL:"http://bao.internal", DeployUser:valid.DeployUser},
+        {Project:valid.Project, ServerURL:"https://user:password@bao.internal", DeployUser:valid.DeployUser},
+        {Project:valid.Project, ServerURL:valid.ServerURL, DeployUser:"deploy;rm -rf /"},
     }
     for _, p := range tests {
-        if err := ValidateProvision(p); err == nil { t.Errorf("unsafe proxy configuration allowed: %+v", p) }
+        if err := validateProvision(p); err == nil { t.Errorf("unsafe proxy configuration allowed: %+v", p) }
     }
-    if _, _, err := RenderProxy(valid, "relative/bao", 1234); err == nil { t.Fatal("accepted relative executable") }
-}
-
-func TestAppRoleFileMustBePrivate(t *testing.T) {
-    file := filepath.Join(t.TempDir(), "secret_id")
-    if err := os.WriteFile(file, []byte("abcdefgh-12345678"), 0644); err != nil { t.Fatal(err) }
-    if _, err := readIdentity(file); err == nil { t.Fatal("world-readable AppRole accepted") }
-    if err := os.Chmod(file, 0600); err != nil { t.Fatal(err) }
-    b, err := readIdentity(file)
-    if err != nil || string(b) != "abcdefgh-12345678" { t.Fatalf("invalid credential: %v", err) }
+    if _, _, err := renderProxy(valid, "relative/bao", 1234); err == nil { t.Fatal("accepted relative executable") }
 }
 
 func TestRenderReconciliationTimer(t *testing.T) {
-    p := ProxyProvision{
+    p := proxyProvision{
         Project:"myapp",ServerURL:"https://openbao.internal",
-        DeployUser:"deploy",RoleIDFile:"/secure/role",SecretIDFile:"/secure/secret",
+        DeployUser:"deploy",
     }
-    unit,timer,err:=RenderReconciler(p,"/home/deploy")
+    unit,timer,err:=renderReconciler(p,"/home/deploy")
     if err!=nil{t.Fatal(err)}
     for _,want:=range []string{
         "User=deploy",
@@ -79,5 +68,5 @@ func TestRenderReconciliationTimer(t *testing.T) {
     if !strings.Contains(timer,"OnCalendar=*:0/5") || !strings.Contains(timer,"bluegreen-secrets-myapp.service") {
         t.Fatalf("invalid timer: %s",timer)
     }
-    if _,_,err:=RenderReconciler(p,"relative/home");err==nil {t.Fatal("accepted relative home")}
+    if _,_,err:=renderReconciler(p,"relative/home");err==nil {t.Fatal("accepted relative home")}
 }

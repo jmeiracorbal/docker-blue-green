@@ -171,6 +171,25 @@ listener "unix" {
 
     projectRoot:=t.TempDir()
     if err:=os.CopyFS(projectRoot,os.DirFS("../../tests/fixtures/openbao-demo"));err!=nil{t.Fatal(err)}
+    // The test proxy uses a disposable loopback dev server; the repository
+    // still declares the enrolled public HTTPS origin as in production.
+    const enrolledOrigin="https://bao.integration.invalid"
+    enrollmentDir:=filepath.Join("/etc/bluegreen/openbao",project)
+    if _,err:=os.Lstat(enrollmentDir);!os.IsNotExist(err){t.Fatal("integration enrollment already exists or is inaccessible")}
+    mustRun(nil,"sudo","install","-d","-m","0755","/etc/bluegreen/openbao")
+    mustRun(nil,"sudo","mkdir","-m","0750",enrollmentDir)
+    t.Cleanup(func(){
+        if out,err:=exec.Command("sudo","rm","-f",filepath.Join(enrollmentDir,"client_origin")).CombinedOutput();err!=nil{t.Errorf("remove integration origin: %v: %s",err,out)}
+        if out,err:=exec.Command("sudo","rmdir",enrollmentDir).CombinedOutput();err!=nil{t.Errorf("remove integration enrollment: %v: %s",err,out)}
+    })
+    mustRun(nil,"sudo","chgrp",strconv.Itoa(os.Getgid()),enrollmentDir)
+    originFile:=filepath.Join(temporary,"client_origin")
+    if err:=os.WriteFile(originFile,[]byte(enrolledOrigin),0600);err!=nil{t.Fatal(err)}
+    mustRun(nil,"sudo","install","-o","0","-g",strconv.Itoa(os.Getgid()),"-m","0640",originFile,filepath.Join(enrollmentDir,"client_origin"))
+    initial,err:=config.Load(projectRoot)
+    if err!=nil{t.Fatal(err)}
+    initial.OpenBao=&config.OpenBao{Address:enrolledOrigin,Mount:openbao.KVMount}
+    if err:=config.Save(projectRoot,initial);err!=nil{t.Fatal(err)}
     cli:=filepath.Join(temporary,"bluegreen")
     mustRun(nil,"go","build","-o",cli,"../../cmd/bluegreen")
     invokeCLI:=func(stdin string,args ...string)string{
@@ -182,11 +201,11 @@ listener "unix" {
         if err!=nil{t.Fatalf("bluegreen command failed: %v: %s",err,strings.TrimSpace(string(output)))}
         return string(output)
     }
-    listed:=invokeCLI("","secrets","list","--project",project,"--mount","kv","--dir",projectRoot)
+    listed:=invokeCLI("","secrets","list","--project",project,"--dir",projectRoot)
     if strings.TrimSpace(listed)!="database" {t.Fatalf("unexpected KV paths: %q",listed)}
-    fields:=invokeCLI("","secrets","fields","--project",project,"--mount","kv","--path","database","--dir",projectRoot)
+    fields:=invokeCLI("","secrets","fields","--project",project,"--path","database","--dir",projectRoot)
     if strings.TrimSpace(fields)!="password" {t.Fatalf("unexpected KV fields: %q",fields)}
-    selected:=invokeCLI("1\n1\n","secrets","add","--project",project,"--mount","kv",
+    selected:=invokeCLI("1\n1\n","secrets","add","--project",project,
         "--service","app","--name","database_password","--dir",projectRoot)
     if !strings.Contains(selected,"OpenBao secret reference configured") {t.Fatalf("KV association failed: %s",selected)}
     checked:=invokeCLI("","secrets","check","--project",project,"--dir",projectRoot)

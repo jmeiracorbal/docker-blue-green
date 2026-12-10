@@ -21,17 +21,13 @@ var dotenvKey = regexp.MustCompile("^[A-Za-z_][A-Za-z0-9_]*$")
 
 // appendSecretReferences is shared by secrets add and configure.
 // Neither path bypasses the contract's duplicate and service validations.
-func appendSecretReferences(cfg config.Document, mount string, refs []openbao.Reference) (config.Document, int, error) {
+func appendSecretReferences(cfg config.Document, refs []openbao.Reference) (config.Document, int, error) {
 	if cfg.OpenBao == nil {
-		cfg.OpenBao = &config.OpenBao{Mount: mount}
-	} else {
-		cloned := *cfg.OpenBao
-		cloned.Secrets = append([]openbao.Reference(nil), cloned.Secrets...)
-		cfg.OpenBao = &cloned
-		if mount != cloned.Mount {
-			return config.Document{}, 0, errors.New("OpenBao mount differs from deploy/bluegreen.yml")
-		}
+		return config.Document{}, 0, errors.New("configure the OpenBao HTTPS origin before adding references")
 	}
+	cloned := *cfg.OpenBao
+	cloned.Secrets = append([]openbao.Reference(nil), cloned.Secrets...)
+	cfg.OpenBao = &cloned
 	added := 0
 	for _, ref := range refs {
 		found := false
@@ -64,7 +60,7 @@ func importSecrets(args []string, input io.Reader, out io.Writer) (result error)
 	cfg,err:=config.Load(*dir)
 	if err!=nil{return err}
 	if err:=matchProject(cfg,"");err!=nil{return err}
-	if cfg.OpenBao==nil||cfg.OpenBao.Address==""{return errors.New("declare the OpenBao HTTPS address and dotenv references using bluegreen configure before committing")}
+	if cfg.OpenBao==nil{return errors.New("declare the OpenBao HTTPS address and dotenv references using bluegreen configure before committing")}
 	if err:=cfg.ValidateApplicationServices(*dir);err!=nil{return err}
 	values,names,err:=readDotenv(*envFile,false)
 	if err!=nil{return err}

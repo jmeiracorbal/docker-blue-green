@@ -197,9 +197,7 @@ func EnrollProject(ctx context.Context,p ProjectEnrollment)error {
 		if err:=a.ensurePolicy(ctx,role.Name,rolePolicy(p.Project,i==1));err!=nil{return err}
 		if err:=a.ensureRole(ctx,role);err!=nil{return err}
 	}
-	if err:=publishProjectIdentities(cfg,state,gid);err!=nil{return err}
-	dir:=filepath.Join("/etc/bluegreen/openbao",p.Project)
-	if err:=ProvisionProxy(ProxyProvision{Project:p.Project,ServerURL:cfg.Origin,DeployUser:p.DeployUser,RoleIDFile:filepath.Join(dir,"role_id"),SecretIDFile:filepath.Join(dir,"secret_id")});err!=nil{return err}
+	if err:=provisionProxy(ctx,cfg,state,uid,gid);err!=nil{return err}
 	credential:=WriterCredential{Project:p.Project,Address:cfg.ClientOrigin(),RoleID:state.Writer.RoleID,SecretID:state.Writer.SecretID}
 	raw,err:=json.MarshalIndent(credential,"","  ")
 	if err!=nil{return err}
@@ -223,7 +221,7 @@ func publishProjectIdentities(cfg HostConfig,state projectEnrollmentState,gid in
 	// to silently replace any existing identity.
 	for _,f:=range []struct{name,value string}{
 		{"role_id",state.Reader.RoleID},{"secret_id",state.Reader.SecretID},
-		{"origin",cfg.Origin},{"client_origin",cfg.ClientOrigin()},
+		{"client_origin",cfg.ClientOrigin()},
 	}{
 		if err:=writeHostFile(filepath.Join(dir,f.name),[]byte(f.value),0640,0,gid);err!=nil{return err}
 	}

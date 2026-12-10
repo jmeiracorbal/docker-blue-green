@@ -72,6 +72,14 @@ func TestImportWritesOnceWithoutChangingReferences(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
+		if r.URL.Path=="/v1/auth/approle/login"{
+			_ = json.NewEncoder(w).Encode(map[string]any{"auth":map[string]string{"client_token":"test-token"}})
+			return
+		}
+		if r.URL.Path=="/v1/auth/token/revoke-self"{
+			if r.Header.Get("X-Vault-Token")!="test-token"{t.Error("wrong token revoked")}
+			w.WriteHeader(204);return
+		}
 		if r.URL.Path != "/v1/kv/data/projects/myapi/env/api" {
 			http.NotFound(w, r)
 			return
@@ -109,8 +117,7 @@ func TestImportWritesOnceWithoutChangingReferences(t *testing.T) {
 	before,err:=os.ReadFile(config.Path(root));if err!=nil{t.Fatal(err)}
 	// The configured endpoint is authoritative, regardless of shell settings.
 	t.Setenv("BAO_ADDR", "https://must-not-be-used.invalid")
-	t.Setenv("BAO_TOKEN_PATH","")
-	t.Setenv("BAO_TOKEN", "test-token")
+	setImportWriterCredential(t,server.URL,"fixture-role-id","fixture-secret-id")
 	t.Setenv("BAO_CACERT", ca)
 	args := []string{"--dir", root, "--env-file", envFile}
 	var out bytes.Buffer
@@ -179,3 +186,12 @@ func dotenvReferences(service string,names []string) []openbao.Reference {
 	return refs
 }
 
+
+func setImportWriterCredential(t *testing.T,address,role,secret string){
+	t.Helper()
+	path:=filepath.Join(t.TempDir(),"writer.json")
+	raw,err:=json.Marshal(openbao.WriterCredential{Project:"myapi",Address:address,RoleID:role,SecretID:secret})
+	if err!=nil{t.Fatal(err)}
+	if err:=os.WriteFile(path,raw,0600);err!=nil{t.Fatal(err)}
+	t.Setenv("BAO_WRITER_FILE",path)
+}

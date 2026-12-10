@@ -21,7 +21,6 @@ type Writer struct {
 	http *http.Client
 	base string
 	token string
-	issued bool
 }
 
 // WriterCredential is delivered separately from the repository. It grants
@@ -34,23 +33,13 @@ type WriterCredential struct {
 }
 
 // NewWriter uses only the explicit, repository-declared HTTPS origin.
-// Choose one explicit authentication source. No ambient address or login
+// Only the installer-issued project AppRole is accepted. No ambient login
 // session discovery, and never persist credentials in Git.
 func NewWriter(address,project string) (*Writer, error) {
 	if err:=ValidateOrigin(address);err!=nil{return nil,err}
 	if !projectName.MatchString(project){return nil,errors.New("invalid OpenBao writer project")}
-	token:=strings.TrimSpace(os.Getenv("BAO_TOKEN"))
-	path:=os.Getenv("BAO_TOKEN_PATH")
 	credentialPath:=os.Getenv("BAO_WRITER_FILE")
-	sources:=0
-	for _,v:=range []string{token,path,credentialPath}{if v!=""{sources++}}
-	if sources!=1{return nil,errors.New("choose one of BAO_WRITER_FILE, BAO_TOKEN or BAO_TOKEN_PATH")}
-	if path!=""{
-		raw,err:=readLocalCredential(path)
-		if err!=nil{return nil,err}
-		token=strings.TrimSpace(string(raw))
-	}
-	if credentialPath==""&&(token==""||strings.ContainsAny(token," \t\r\n")){return nil,errors.New("invalid project-scoped OpenBao token")}
+	if credentialPath==""{return nil,errors.New("BAO_WRITER_FILE must identify the installer-issued project credential")}
 	transport:=http.DefaultTransport.(*http.Transport).Clone()
 	transport.TLSClientConfig=&tls.Config{MinVersion:tls.VersionTLS12}
 	if caPath:=os.Getenv("BAO_CACERT");caPath!=""{
@@ -65,35 +54,32 @@ func NewWriter(address,project string) (*Writer, error) {
 	writer:=&Writer{
 		http:&http.Client{Transport:transport,Timeout:15*time.Second,
 			CheckRedirect:func(*http.Request,[]*http.Request)error{return errors.New("OpenBao redirects are forbidden")}},
-		base:strings.TrimRight(address,"/"),token:token,
+		base:strings.TrimRight(address,"/"),
 	}
-	if credentialPath!=""{
-		raw,err:=readLocalCredential(credentialPath)
-		if err!=nil{return nil,err}
-		var credential WriterCredential
-		decoder:=json.NewDecoder(bytes.NewReader(raw));decoder.DisallowUnknownFields()
-		if err:=decoder.Decode(&credential);err!=nil||credential.Project!=project||strings.TrimRight(credential.Address,"/")!=writer.base||
-			!identityPattern.MatchString(credential.RoleID)||!identityPattern.MatchString(credential.SecretID){
-			return nil,errors.New("writer credential does not match the project and configured OpenBao address")
-		}
-		var trailing any
-		if err:=decoder.Decode(&trailing);err!=io.EOF{return nil,errors.New("invalid writer credential document")}
-		ctx,cancel:=context.WithTimeout(context.Background(),15*time.Second)
-		defer cancel()
-		body,err:=json.Marshal(map[string]string{"role_id":credential.RoleID,"secret_id":credential.SecretID})
-		if err!=nil{return nil,err}
-		req,err:=http.NewRequestWithContext(ctx,http.MethodPost,writer.base+"/v1/auth/approle/login",bytes.NewReader(body))
-		if err!=nil{return nil,errors.New("cannot construct writer authentication request")}
-		req.Header.Set("Content-Type","application/json")
-		data,status,err:=writer.request(req)
-		if err!=nil{return nil,err}
-		var response struct{Auth struct{ClientToken string `json:"client_token"`} `json:"auth"`}
-		if status!=http.StatusOK||json.Unmarshal(data,&response)!=nil||response.Auth.ClientToken==""||strings.ContainsAny(response.Auth.ClientToken," \t\r\n"){
-			return nil,errors.New("project writer authentication failed")
-		}
-		writer.token=response.Auth.ClientToken
-		writer.issued=true
+	raw,err:=readLocalCredential(credentialPath)
+	if err!=nil{return nil,err}
+	var credential WriterCredential
+	decoder:=json.NewDecoder(bytes.NewReader(raw));decoder.DisallowUnknownFields()
+	if err:=decoder.Decode(&credential);err!=nil||credential.Project!=project||strings.TrimRight(credential.Address,"/")!=writer.base||
+		!identityPattern.MatchString(credential.RoleID)||!identityPattern.MatchString(credential.SecretID){
+		return nil,errors.New("writer credential does not match the project and configured OpenBao address")
 	}
+	var trailing any
+	if err:=decoder.Decode(&trailing);err!=io.EOF{return nil,errors.New("invalid writer credential document")}
+	ctx,cancel:=context.WithTimeout(context.Background(),15*time.Second)
+	defer cancel()
+	body,err:=json.Marshal(map[string]string{"role_id":credential.RoleID,"secret_id":credential.SecretID})
+	if err!=nil{return nil,err}
+	req,err:=http.NewRequestWithContext(ctx,http.MethodPost,writer.base+"/v1/auth/approle/login",bytes.NewReader(body))
+	if err!=nil{return nil,errors.New("cannot construct writer authentication request")}
+	req.Header.Set("Content-Type","application/json")
+	data,status,err:=writer.request(req)
+	if err!=nil{return nil,err}
+	var response struct{Auth struct{ClientToken string `json:"client_token"`} `json:"auth"`}
+	if status!=http.StatusOK||json.Unmarshal(data,&response)!=nil||response.Auth.ClientToken==""||strings.ContainsAny(response.Auth.ClientToken," \t\r\n"){
+		return nil,errors.New("project writer authentication failed")
+	}
+	writer.token=response.Auth.ClientToken
 	return writer,nil
 }
 
@@ -112,11 +98,11 @@ func readLocalCredential(path string)([]byte,error){
 	return raw,nil
 }
 
-// Close revokes only the short-lived token issued by this import, never a
-// token supplied by an operator. Report failed revocation explicitly.
+// Close revokes the short-lived token issued by this import. Report failed
+// revocation explicitly.
 func (w *Writer) Close()error{
 	defer w.http.CloseIdleConnections()
-	if !w.issued{return nil}
+	if w.token==""{return nil}
 	ctx,cancel:=context.WithTimeout(context.Background(),10*time.Second)
 	defer cancel()
 	req,err:=http.NewRequestWithContext(ctx,http.MethodPost,w.base+"/v1/auth/token/revoke-self",strings.NewReader("{}"))
@@ -124,7 +110,6 @@ func (w *Writer) Close()error{
 	req.Header.Set("Content-Type","application/json")
 	_,status,err:=w.request(req)
 	w.token=""
-	w.issued=false
 	if err!=nil||status!=http.StatusNoContent&&status!=http.StatusOK{return errors.New("temporary writer token revocation failed; token expires automatically")}
 	return nil
 }

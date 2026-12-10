@@ -56,7 +56,7 @@ Keep the writer JSON owned by the developer with mode 0600, outside the reposito
 BAO_WRITER_FILE="$HOME/.config/bluegreen/miapi-writer.json" bluegreen secrets import --env-file .env
 ```
 
-The importer uses the stored address, no SSH and no local OpenBao CLI. It authenticates, shows field names and destination paths for confirmation, writes declared values using KV v2 CAS and revokes its temporary token. Explicit scoped `BAO_TOKEN` or `BAO_TOKEN_PATH` credentials are also supported for existing authorized sessions; use exactly one authentication source. For a private CA set `BAO_CACERT` to the trusted certificate. Undeclared fields fail before contacting OpenBao. Identical repeated imports create no extra KV version; changes require `--update`. Writes to different service paths are not a single transaction. No tracked files are modified.
+The importer uses the stored address, no SSH and no local OpenBao CLI. It authenticates, shows field names and destination paths for confirmation, writes declared values using KV v2 CAS and revokes its temporary token. The installer-issued AppRole file is the only import credential; no manual token creation or entry is needed. For a private CA set `BAO_CACERT` to the trusted certificate. Undeclared fields fail before contacting OpenBao. Identical repeated imports create no extra KV version; changes require `--update`. Writes to different service paths are not a single transaction. No tracked files are modified.
 
 ## 4. Release and runtime
 
@@ -71,7 +71,6 @@ Application-only secret changes can be reconciled against the active release wit
 - Local: `bluegreen secrets plan` reports declared requirements without reading values.
 - Server: `bluegreen secrets check` validates required live references through the project proxy.
 - Server: `bluegreen secrets reconcile --project NAME --dir PATH` checks the currently active application contract; the timer never follows a new release automatically.
-- Explicit file references can be declared with `bluegreen secrets add --service SERVICE --name NAME --mount kv --path PATH --field FIELD`. Provision their values separately through an authorized OpenBao interface. The server-local `secrets list` and `secrets fields` commands discover names only.
-- An independently provisioned AppRole can be configured explicitly using `sudo bluegreen secrets setup --project NAME` on the deployment server. This configures its proxy, not the complete managed onboarding lifecycle.
+- Explicit file references can be declared with `bluegreen secrets add --service SERVICE --name NAME --path PATH --field FIELD`. Provision their values separately through an authorized OpenBao interface. The server-local `secrets list` and `secrets fields` commands discover names only.
 
 GitHub PR validation does not test production connectivity or actual values. The native server acceptance and real OpenBao integration workflows test provisioning, TLS, isolation, import and container delivery. Production compatibility, volume migration, DNS and credential custody must be verified for the target host.

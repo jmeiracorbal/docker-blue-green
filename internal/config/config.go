@@ -78,7 +78,7 @@ type LifecycleStep struct {
 }
 
 type OpenBao struct {
-    Address string `yaml:"address,omitempty"`
+    Address string `yaml:"address"`
     Mount string `yaml:"mount"`
     Secrets []openbao.Reference `yaml:"secrets"`
 }
@@ -87,7 +87,6 @@ var (
     projectPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,62}$`)
     servicePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
     hostPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]*$`)
-    mountPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]*$`)
     registryHostPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9.:-]*$`)
     registryRepoSegmentPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]*$`)
     registryUserPattern = regexp.MustCompile(`^[A-Za-z0-9_.@-]+$`)
@@ -341,11 +340,9 @@ func (cfg Document) Validate(complete bool) error {
         }
     }
     if cfg.OpenBao != nil {
-        if cfg.OpenBao.Address!="" {
-            if err:=openbao.ValidateOrigin(cfg.OpenBao.Address);err!=nil{return err}
-        }
-        if !mountPattern.MatchString(cfg.OpenBao.Mount) {
-            return errors.New("OpenBao KV v2 mount must be configured")
+        if err:=openbao.ValidateOrigin(cfg.OpenBao.Address);err!=nil{return err}
+        if cfg.OpenBao.Mount != openbao.KVMount {
+            return errors.New("OpenBao must use the provisioned kv mount")
         }
         if len(cfg.OpenBao.Secrets) > 0 {
             if cfg.Project == "" { return errors.New("configure project before adding OpenBao secrets") }

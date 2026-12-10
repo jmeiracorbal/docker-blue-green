@@ -7,6 +7,9 @@ import (
 	"strings"
 )
 
+// KVMount is the single mount provisioned on both managed and external hosts.
+const KVMount = "kv"
+
 // Manifest declares read-only references; it never contains secret values.
 // The KV v2 API path is: /v1/{mount}/data/projects/{project}/{path}.
 type Manifest struct {
@@ -35,8 +38,8 @@ func (m Manifest) Validate(project string) error {
 	if !projectName.MatchString(project) {
 		return fmt.Errorf("invalid OpenBao project name %q", project)
 	}
-	if !componentName.MatchString(m.Mount) {
-		return errors.New("OpenBao KV v2 mount must be explicitly configured")
+	if m.Mount != KVMount {
+		return errors.New("OpenBao must use the provisioned kv mount")
 	}
 	if len(m.Secrets) == 0 {
 		return errors.New("OpenBao references contain no secrets")

@@ -115,7 +115,7 @@ func TestAutomaticSecretRotationSkipsLifecycleOperations(t *testing.T) {
     if err:=c.Deploy(context.Background(),release("v1"));err!=nil{t.Fatal(err)}
     cfg,err:=config.Load(root);if err!=nil{t.Fatal(err)}
     ref:=openbao.Reference{Service:"api",Name:"token",Path:"auth",Field:"token"}
-    cfg.OpenBao=&config.OpenBao{Mount:"kv",Secrets:[]openbao.Reference{ref}}
+    cfg.OpenBao=&config.OpenBao{Address:"https://bao.example.invalid",Mount:"kv",Secrets:[]openbao.Reference{ref}}
     if err:=config.Save(root,cfg);err!=nil{t.Fatal(err)}
     state,err:=readState(filepath.Join(root,".bluegreen"));if err!=nil{t.Fatal(err)}
     runner.calls=nil

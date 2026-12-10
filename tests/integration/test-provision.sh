@@ -225,6 +225,8 @@ test "$(sudo stat -c '%u:%G:%a' /etc/bluegreen/openbao/first/proxy.hcl)" = "0:$(
 sudo systemctl is-active --quiet bluegreen-openbao-first.service
 sudo systemctl is-active --quiet bluegreen-secrets-first.timer
 test "$(sudo stat -c '%U:%a' /run/bluegreen/first/openbao.sock)" = "$account:600"
+sudo test ! -e /etc/bluegreen/openbao/first/origin
+test "$(sudo cat /etc/bluegreen/openbao/first/client_origin)" = https://bao.localhost
 sudo runuser -u "$account" -- curl --silent --show-error --fail --unix-socket /run/bluegreen/first/openbao.sock http://openbao-proxy/v1/auth/token/lookup-self >/dev/null
 test "$(sudo docker port "$bao_id" 8200/tcp)" = 127.0.0.1:8200
 bao_ca=$(sudo sha256sum "$bao_root/tls/ca.pem")

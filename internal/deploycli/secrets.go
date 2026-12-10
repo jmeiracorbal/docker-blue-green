@@ -17,7 +17,7 @@ import (
 )
 
 func checkSecrets(args []string, out io.Writer) error {
-    if len(args)==0 { return errors.New("usage: bluegreen secrets plan|check|add|import|list|fields|setup|reconcile") }
+    if len(args)==0 { return errors.New("usage: bluegreen secrets plan|check|add|import|list|fields|reconcile") }
     switch args[0] {
     case "plan":
         return planSecrets(args[1:],out)
@@ -32,7 +32,7 @@ func checkSecrets(args []string, out io.Writer) error {
         if err:=matchProject(cfg,*project);err!=nil{return err}
         manifest,ok:=cfg.Secrets()
         if !ok{return errors.New("no OpenBao references configured")}
-        if cfg.OpenBao.Address!=""{if err:=openbao.ValidateProjectOrigin(cfg.Project,cfg.OpenBao.Address);err!=nil{return err}}
+        if err:=openbao.ValidateProjectOrigin(cfg.Project,cfg.OpenBao.Address);err!=nil{return err}
         client,err:=openbao.NewClient(cfg.Project)
         if err!=nil{return err}
         if err:=client.Check(context.Background(),cfg.Project,manifest);err!=nil{return err}
@@ -57,8 +57,6 @@ func checkSecrets(args []string, out io.Writer) error {
         return importSecrets(args[1:],os.Stdin,out)
     case "list","fields":
         return discoverSecrets(args[0],args[1:],out)
-    case "setup":
-        return setupSecrets(args[1:],os.Stdin,out)
     default:
         return fmt.Errorf("unknown secrets command %q",args[0])
     }
@@ -70,39 +68,27 @@ func matchProject(cfg config.Document, provided string) error {
     return nil
 }
 
-func configuredMount(cfg config.Document, requested string) (string,error) {
-    if cfg.OpenBao==nil {
-        if requested==""{return "",errors.New("specify --mount for the first OpenBao reference")}
-        return requested,nil
-    }
-    if requested!=""&&requested!=cfg.OpenBao.Mount{
-        return "",errors.New("OpenBao mount differs from deploy/bluegreen.yml")
-    }
-    return cfg.OpenBao.Mount,nil
-}
-
 func addSecretReference(args []string,out io.Writer) error {
     flags:=flag.NewFlagSet("secrets add",flag.ContinueOnError)
     flags.SetOutput(io.Discard)
     dir:=flags.String("dir",".","project directory")
     project:=flags.String("project","","optional project confirmation")
-    mount:=flags.String("mount","","KV v2 mount")
     service:=flags.String("service","","application service")
     name:=flags.String("name","","Compose secret name")
     path:=flags.String("path","","KV path relative to project prefix")
     field:=flags.String("field","","KV field")
     if err:=flags.Parse(args);err!=nil{return err}
-    if flags.NArg()!=0{return errors.New("usage: bluegreen secrets add --service SERVICE --name NAME [--mount KV] [--path PATH --field FIELD] [--dir PATH]")}
+    if flags.NArg()!=0{return errors.New("usage: bluegreen secrets add --service SERVICE --name NAME [--path PATH --field FIELD] [--dir PATH]")}
     cfg,err:=config.Load(*dir);if err!=nil{return err}
     if err:=matchProject(cfg,*project);err!=nil{return err}
-    effectiveMount,err:=configuredMount(cfg,*mount)
-    if err!=nil{return err}
+    if cfg.OpenBao==nil{return errors.New("configure the OpenBao HTTPS origin before adding references")}
     if (*path=="")!=(*field==""){return errors.New("provide both --path and --field or omit both to choose interactively")}
     if *path==""{
-        if err:=selectKVReference(cfg.Project,effectiveMount,path,field,os.Stdin,out);err!=nil{return err}
+        if err:=openbao.ValidateProjectOrigin(cfg.Project,cfg.OpenBao.Address);err!=nil{return err}
+        if err:=selectKVReference(cfg.Project,openbao.KVMount,path,field,os.Stdin,out);err!=nil{return err}
     }
     ref:=openbao.Reference{Service:*service,Name:*name,Path:*path,Field:*field}
-    next,added,err:=appendSecretReferences(cfg,effectiveMount,[]openbao.Reference{ref})
+    next,added,err:=appendSecretReferences(cfg,[]openbao.Reference{ref})
     if err!=nil{return err}
     if added==0 {
         _,err=fmt.Fprintf(out,"OpenBao reference already configured: %s/%s\n",ref.Service,ref.Name)
@@ -120,69 +106,28 @@ func discoverSecrets(action string,args []string,out io.Writer) error {
     flags.SetOutput(io.Discard)
     dir:=flags.String("dir",".","project directory")
     project:=flags.String("project","","optional project confirmation")
-    mount:=flags.String("mount","","KV v2 mount")
     path:=flags.String("path","","KV secret path (fields only)")
     if err:=flags.Parse(args);err!=nil{return err}
     if flags.NArg()!=0||(action=="fields"&&*path=="")||(action=="list"&&*path!=""){
-        return errors.New("usage: bluegreen secrets "+action+" [--project NAME] [--mount KV] [--path SECRET (fields only)] [--dir PATH]")
+        return errors.New("usage: bluegreen secrets "+action+" [--project NAME] [--path SECRET (fields only)] [--dir PATH]")
     }
     cfg,err:=config.Load(*dir);if err!=nil{return err}
     if err:=matchProject(cfg,*project);err!=nil{return err}
-    effectiveMount,err:=configuredMount(cfg,*mount);if err!=nil{return err}
+    if cfg.OpenBao==nil{return errors.New("configure the OpenBao HTTPS origin before discovering references")}
+    if err:=openbao.ValidateProjectOrigin(cfg.Project,cfg.OpenBao.Address);err!=nil{return err}
     client,err:=openbao.NewClient(cfg.Project)
     if err!=nil{return err}
     var names []string
     if action=="list"{
-        names,err=client.ListKeys(context.Background(),cfg.Project,effectiveMount)
+        names,err=client.ListKeys(context.Background(),cfg.Project,openbao.KVMount)
     }else{
-        names,err=client.ListFields(context.Background(),cfg.Project,effectiveMount,*path)
+        names,err=client.ListFields(context.Background(),cfg.Project,openbao.KVMount,*path)
     }
     if err!=nil{return err}
     for _,name:=range names{
         if _,err:=fmt.Fprintln(out,name);err!=nil{return err}
     }
     return nil
-}
-
-// setupSecrets remains a host administrator operation. No AppRole credential
-// values or proxy socket paths are accepted as CLI flags.
-func setupSecrets(args []string,input io.Reader,out io.Writer) error {
-    flags:=flag.NewFlagSet("secrets setup",flag.ContinueOnError)
-    flags.SetOutput(io.Discard)
-    project:=flags.String("project","","project identifier")
-    if err:=flags.Parse(args);err!=nil{return err}
-    if flags.NArg()!=0||*project==""{return errors.New("usage: sudo bluegreen secrets setup --project NAME")}
-    provision,err:=promptProxyProvision(*project,input,out)
-    if err!=nil{return err}
-    if err:=openbao.ProvisionProxy(provision);err!=nil{return err}
-    _,err=fmt.Fprintf(out,"OpenBao Proxy and secret reconciler configured for %s\n",*project)
-    return err
-}
-
-func promptProxyProvision(project string,input io.Reader,out io.Writer)(openbao.ProxyProvision,error){
-    reader:=bufio.NewReader(input)
-    ask:=func(prompt string)(string,error){
-        if _,err:=fmt.Fprint(out,prompt);err!=nil{return "",err}
-        value,err:=reader.ReadString('\n')
-        if err!=nil && !(errors.Is(err,io.EOF)&&value!=""){return "",fmt.Errorf("missing setup input: %s",prompt)}
-        value=strings.TrimSpace(value)
-        if value==""{return "",fmt.Errorf("missing setup input: %s",prompt)}
-        return value,nil
-    }
-    var p openbao.ProxyProvision
-    p.Project=project
-    prompts:=[]struct{label string; target *string}{
-        {"OpenBao HTTPS URL: ",&p.ServerURL},
-        {"Linux deployment user: ",&p.DeployUser},
-        {"Existing AppRole role ID file: ",&p.RoleIDFile},
-        {"Existing AppRole secret ID file: ",&p.SecretIDFile},
-    }
-    for _,q:=range prompts{
-        val,err:=ask(q.label);if err!=nil{return openbao.ProxyProvision{},err}
-        *q.target=val
-    }
-    if err:=openbao.ValidateProvision(p);err!=nil{return openbao.ProxyProvision{},err}
-    return p,nil
 }
 
 func selectKVReference(project,mount string,path,field *string,input io.Reader,out io.Writer) error {

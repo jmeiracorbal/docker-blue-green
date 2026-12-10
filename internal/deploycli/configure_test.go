@@ -242,3 +242,9 @@ func TestConfigureDeclaresDotenvWithoutValues(t *testing.T) {
     if err:=configureTest(args,strings.NewReader(""),&output);err!=nil{t.Fatal(err)}
     after,err:=os.ReadFile(config.Path(root));if err!=nil||!bytes.Equal(before,after){t.Fatal("configure is not idempotent")}
 }
+
+func TestConfigureRejectsRemovedOpenBaoMountFlag(t *testing.T) {
+    if err:=configureTest([]string{"--openbao-mount","other"},strings.NewReader(""),&bytes.Buffer{});err==nil {
+        t.Fatal("accepted obsolete mount flag")
+    }
+}
