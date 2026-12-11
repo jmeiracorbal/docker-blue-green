@@ -14,7 +14,7 @@ import (
 // ListKeys discovers only names beneath a project's KV v2 metadata prefix.
 // No other project's keys are requested, and secret values are never returned.
 func (c *Client) ListKeys(ctx context.Context, project, mount string) ([]string, error) {
-	if !projectName.MatchString(project) || !componentName.MatchString(mount) {
+	if !projectName.MatchString(project) || mount != KVMount {
 		return nil, errors.New("invalid OpenBao project or KV v2 mount")
 	}
 	var paths []string

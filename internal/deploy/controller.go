@@ -207,16 +207,25 @@ func (c Controller) composeArgs(path string, args ...string) []string {
 		opts = append(opts, "--env-file", c.EnvFile)
 	}
 	opts = append(opts, "-f", path)
-	if c.SecretOverlay != "" && filepath.Base(path) == "compose.yml" && filepath.Base(filepath.Dir(path)) == "deploy" {
-		opts = append(opts, "-f", c.SecretOverlay)
+	if c.SecretOverlay != "" && filepath.Base(path) == "compose.yml" {
+		switch filepath.Base(filepath.Dir(path)){
+		case "deploy":
+			opts=append(opts,"-f",c.SecretOverlay)
+		case "infrastructure":
+			opts=append(opts,"-f",filepath.Join(filepath.Dir(c.SecretOverlay),"infrastructure.json"))
+		}
 	}
 	return append(opts, args...)
 }
 func (c Controller) run(ctx context.Context, root, path string, r Release, slot string, args ...string) error {
-	return c.Runner.Run(ctx, root, c.environment(r, slot), "docker", c.composeArgs(path, args...)...)
+	err:=c.Runner.Run(ctx, root, c.environment(r, slot), "docker", c.composeArgs(path, args...)...)
+	if err!=nil && c.SecretOverlay!="" {return errors.New("Docker Compose operation failed for a secret-bearing deployment")}
+	return err
 }
 func (c Controller) output(ctx context.Context, root, path string, r Release, slot string, args ...string) (string, error) {
-	return c.Runner.Output(ctx, root, c.environment(r, slot), "docker", c.composeArgs(path, args...)...)
+	value,err:=c.Runner.Output(ctx, root, c.environment(r, slot), "docker", c.composeArgs(path, args...)...)
+	if err!=nil && c.SecretOverlay!="" {return "",errors.New("Docker Compose query failed for a secret-bearing deployment")}
+	return value,err
 }
 func (c Controller) lock(stateDir string) (func(), error) {
 	if err := os.MkdirAll(stateDir, 0700); err != nil {
@@ -431,19 +440,22 @@ func (c Controller) Deploy(ctx context.Context, r Release) (result error) {
 	slot := otherSlot(s.ActiveSlot)
 	overlay, err := stageSecretOverlay(root, slot, snapshot)
 	if err != nil { return fmt.Errorf("stage OpenBao secrets: %w", err) }
+	if c.Automatic && snapshot!=nil && snapshot.hasInfrastructureEnvironment() {
+		if err:=checkAutomaticInfrastructureEnvironment(s.ActiveSecretOverlay,overlay);err!=nil{return err}
+	}
 	target := slotRecord{Release:r, Slot:slot, Hash:currentHash, LifecycleHash:lifecycleHash, Bundle:bundleID, SecretOverlay:overlay}
 	target.SecretRevision = revision
 	if err := beginDeployment(dir, &s, target); err != nil { return err }
 
+	c.SecretOverlay = overlay
 	// Shared infrastructure is outside application rollback; its changes
 	// are not reverted by recovery. No inactive application mutation
 	// precedes the durable transaction and previous-slot invalidation.
-	if infra!="" {
+	if infra!="" && !c.Automatic {
 		if err = c.run(ctx, root, infra, r, "blue", "up", "-d", "--wait", "--wait-timeout", strconv.Itoa(int(c.WaitTimeout.Seconds()))); err != nil {
 			return fmt.Errorf("start project infrastructure: %w", err)
 		}
 	}
-	c.SecretOverlay = overlay
 	secretOnly := s.ActiveVersion == r.Version && maps.Equal(s.ActiveImages, r.Images) && s.ActiveBundle==bundleID
 	if !secretOnly {
 		if err = c.run(ctx, root, app, r, slot, "pull"); err != nil {

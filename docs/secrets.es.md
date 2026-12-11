@@ -1,254 +1,53 @@
 # Ciclo de vida de los secretos
 
-[README principal](../README.md) · [Ciclo de despliegue](README.es.md) · [English](secrets.md) · **Español**
+[Inicio](getting-started.md) · [Ciclo de despliegue](README.es.md) · [English](secrets.md)
 
-El ciclo de vida de los secretos implementado en **docker-blue-green** distingue **dos mecanismos independientes**: los secrets del repositorio GitHub Actions autentican operaciones CI/CD mediante SSH y OCI; las referencias **OpenBao KV v2**, opcionales, entregan credenciales a la aplicación en ejecución.
+Los secrets de GitHub autentican SSH y OCI. OpenBao almacena valores de aplicación e infraestructura. Son responsabilidades independientes: CI comprueba referencias y presencia de credenciales, nunca los valores de aplicación.
 
-**OpenBao no es obligatorio** para inicializar, validar, publicar o desplegar una aplicación. Solo se activa cuando el proyecto declara referencias en `deploy/bluegreen.yml`.
+## 1. Servidor: aprovisionar infraestructura e invitar
 
-## Responsabilidades
+Ejecutar el instalador de servidor antes de registrar proyectos. OpenBao gestionado requiere DNS y TLS confiable; el modo externo utiliza una instancia HTTPS existente. El almacenamiento gestionado Raft de nodo único, en `/var/lib/bluegreen/openbao`, no proporciona alta disponibilidad.
 
-| Operación | Desarrollador | GitHub Actions | Administrador del servidor / OpenBao |
-| --- | --- | --- | --- |
-| Integrar la aplicación | `bluegreen init`, `bluegreen configure` | Valida el contrato generado | Prepara el host Docker por separado |
-| Incorporar un secreto | Utiliza `bluegreen secrets import` o declara referencias con `secrets add` | Comprueba referencias sin valores | Configura identidades y políticas acotadas; puede provisionar KV manualmente |
-| Configurar OpenBao | No necesita credenciales del host | No configura el proxy | Ejecuta `sudo bluegreen secrets setup` |
-| Comprobar requisitos | `bluegreen secrets plan` | Comprueba presencia de secrets GitHub | `bluegreen secrets check` comprueba KV real mediante el proxy |
-| Entregar credenciales | La aplicación lee `/run/secrets/<nombre>` | Nunca recibe valores OpenBao | El motor monta archivos versionados de solo lectura |
-| Rotación / rollback | No copia credenciales a mano | No modifica KV | Actualiza KV; el reconciliador gestiona versiones |
+El administrador designa un archivo de recuperación protegido (directorio root 0700, archivo 0600) con cinco fragmentos Shamir, umbral tres y token root inicial, o un archivo de token administrativo para una instancia existente. El motor no conserva el token administrativo. Custodiar el material offline y proteger las copias. Después de un reinicio que selle OpenBao, desbloquear expresamente con `sudo bluegreen server openbao unseal --recovery-file FILE`.
 
-**No hay que ejecutar todos los comandos.** Solo los que correspondan al escenario. `list` y `fields` son comandos de descubrimiento opcionales.
+```bash
+sudo bluegreen server invite miapi
+```
 
-## 1. Integración normal: sin OpenBao
+El servidor prepara el proyecto, la identidad de lectura, el proxy y el temporizador, y emite una credencial de escritura individual mediante Response Wrapping de OpenBao. El código de conexión caduca en 15 minutos y es de un solo uso. Transferirlo por un canal seguro; no se exporta ningún JSON de escritura. El material administrativo debe estar disponible al emitir invitaciones.
 
-Desde el repositorio de una aplicación:
+## 2. Repositorio local: declarar el contrato
 
 ```bash
 bluegreen init
 bluegreen configure
-bluegreen config check
-bluegreen secrets plan
 ```
 
-Por ejemplo, el contrato `deploy/bluegreen.yml` puede comenzar así:
+Seleccionar el archivo dotenv y el servicio y pegar el código cuando se solicite. Para configuración explícita, utilizar `bluegreen configure --connect --env-file .env --env-service api` con el código por stdin. El cliente valida HTTPS y la ruta de emisión, consume el código, comprueba la autenticación y guarda su credencial protegida fuera de Git. La dirección del backend procede del servidor; únicamente se versionan nombres y referencias.
 
-```yaml
-version: 1
-project: miapi
-registry:
-  host: ghcr.io
-  repository: empresa/miapi
-  username: empresa
-```
+El Compose generado elimina la dependencia del env_file local seleccionado y conserva las correspondencias explícitas. Las referencias con `environment` se entregan como variables; las demás, como archivos de solo lectura bajo /run/secrets. Ejecutar `bluegreen config check`, commitear, abrir PR, configurar los secrets de GitHub y fusionar.
 
-**No existe sección `openbao:`.** El motor no consulta el socket de OpenBao, no instala un proxy ni prepara snapshots de secretos. Sigue funcionando `blue-green`, la publicación OCI y el despliegue Blue/Green. Si se habilita el despliegue remoto, se comprueban los secrets **de GitHub** de forma independiente.
-
-Una aplicación que utilice otro mecanismo de credenciales debe gestionarlo expresamente. El motor no cambia silenciosamente a otro almacén ni inyecta valores no declarados.
-
-## 2. Desarrollador: incorporar una referencia opcional
-
-Supongamos que el servicio `api` necesita una clave del proveedor llamada `provider_api_key` dentro del contenedor.
-
-Desde el **equipo de desarrollo**, después de inicializar y configurar el proyecto:
+## 3. Repositorio local: sembrar valores
 
 ```bash
-bluegreen secrets add \
-  --dir . \
-  --project miapi \
-  --mount kv \
-  --service api \
-  --name provider_api_key \
-  --path integrations/provider \
-  --field api_key
+bluegreen secrets import --env-file .env
 ```
 
-Con `--path` y `--field` se registra la referencia **sin conectarse al proxy** del servidor. Solo se incorporan nombres, nunca valores, a `deploy/bluegreen.yml`:
+El cliente utiliza la conexión guardada, se autentica automáticamente, confirma nombres, escribe mediante CAS de KV v2 y revoca el token temporal. Para certificados privados, establecer la confianza TLS del sistema operativo. Los campos no declarados se rechazan antes de conectar. Repetir valores idénticos no crea versiones adicionales; cambiar valores requiere `--update`. Las escrituras de varios servicios no forman una transacción global. No se modifica ningún archivo versionado.
 
-```yaml
-openbao:
-  mount: kv
-  secrets:
-    - service: api
-      name: provider_api_key
-      path: integrations/provider
-      field: api_key
-```
+## 4. Release y ejecución
 
-La ruta completa de la API KV v2 es `kv/data/projects/miapi/integrations/provider` y el campo se llama `api_key`. El CLI incorpora el prefijo del proyecto: no se incluye `projects/miapi` en `--path`.
+Publicar una GitHub Release desde main. El servidor comprueba que la dirección declarada coincide con su aprovisionamiento y resuelve los valores mediante el proxy de lectura y su socket Unix. Un valor ausente impide el despliegue. El motor crea overlays Compose y snapshots privados versionados, y entrega las variables a los contenedores declarados sin trasladarlas mediante GitHub Actions. La aplicación no necesita adaptarse para leer variables de entorno. Las referencias a archivos requieren soporte de lectura de `/run/secrets`.
 
-Comprobaciones locales antes de registrar el cambio en Git:
+Las variables son visibles para el proceso y los usuarios con acceso privilegiado a Docker. Restringir dicho acceso, proteger el almacenamiento y evitar imprimir la configuración de los contenedores. El .env del servidor conserva únicamente ajustes no sensibles del motor y de Compose.
 
-```bash
-bluegreen config check
-bluegreen secrets plan
-```
+Los cambios exclusivos de secretos de aplicación pueden reconciliarse sobre la versión activa sin reconstruir imágenes. Las credenciales de infraestructura compartida requieren un despliegue explícito para su modificación. La reconciliación automática no reinicia servicios persistentes. El rollback conserva el slot y snapshot de aplicación anteriores; no revierte infraestructura compartida, credenciales de bases de datos, esquema ni datos.
 
-La PR comprueba la estructura y el servicio destino. **No confirma** que la clave esté provisionada en OpenBao ni que funcione contra el proveedor.
+## 5. Operaciones y validación
 
-### Importar un archivo .env seleccionado desde el equipo local
+- Local: `bluegreen secrets plan` enumera referencias sin leer valores.
+- Servidor: `bluegreen secrets check` comprueba las referencias reales mediante el proxy.
+- Servidor: `bluegreen secrets reconcile --project NAME --dir PATH` comprueba el contrato activo; el temporizador no sigue nuevas releases.
+- Para referencias explícitas a archivos, `bluegreen secrets add --service SERVICE --name NAME --path PATH --field FIELD`. Sus valores se provisionan en una interfaz autorizada de OpenBao. `secrets list` y `secrets fields` descubren únicamente nombres desde el servidor.
 
-El desarrollador puede importar un archivo dotenv existente **desde su equipo** y registrar todas las referencias en una sola operación:
-
-```bash
-bluegreen secrets import --env-file .env --service api --mount kv
-```
-
-`--dir` identifica la raíz del proyecto (por defecto `.`). Solo se lee el archivo regular indicado explícitamente. Se validan todas las asignaciones, se muestran exclusivamente los **nombres** y el destino y se exige escribir `yes` para confirmar antes de conectar con OpenBao. Se importan todas las entradas; si solo se quieren subir determinadas variables, se prepara otro dotenv limitado. Nunca se modifica el archivo original.
-
-El desarrollador necesita un OpenBao **HTTPS** (`BAO_ADDR`) y una sesión local autorizada para escritura. Se admite `BAO_TOKEN`, `BAO_TOKEN_PATH` o el archivo de sesión predeterminado `~/.vault-token`; `BAO_CACERT` permite configurar una CA privada. El token no se proporciona por argumentos ni se almacena en Git. La identidad del desarrollador debe disponer de permisos `read`, `create` y, para actualizaciones autorizadas, `update` sobre la ruta KV v2 del proyecto; la AppRole del servidor conserva exclusivamente permisos de **lectura**.
-
-Para `miapi` y el servicio `api`, todos los campos se escriben en un único objeto `kv/data/projects/miapi/env/api`. `DATABASE_PASSWORD` produce la referencia `service: api`, `name: database_password`, `path: env/api` y `field: DATABASE_PASSWORD`, y el archivo `/run/secrets/database_password` dentro del contenedor. Los nombres y las colisiones se validan antes de escribir, y los campos KV ajenos a la importación se conservan.
-
-Repetir una importación idéntica **no crea una versión adicional**. Cambiar campos existentes exige añadir `--update`, y todas las escrituras utilizan CAS de KV v2 para rechazar concurrencia. Si OpenBao acepta los datos pero falla el guardado local de YAML, se informa del fallo parcial; repetir la importación reconcilia las referencias sin crear otra versión. El comando no instala OpenBao, no crea secrets de CI, no inyecta variables de entorno en los contenedores ni lee `.env` automáticamente en `init`.
-
-### Aprovisionamiento manual de variables .env
-
-El aprovisionamiento manual continúa disponible. `bluegreen secrets add` registra referencias, no valores KV; `bluegreen secrets plan` enumera requisitos y `bluegreen secrets setup` instala únicamente el proxy de despliegue.
-
-
-Partiendo de un `.env` de la aplicación:
-
-```dotenv
-DATABASE_HOST=postgres
-DATABASE_PORT=5432
-DATABASE_PASSWORD=[valor oculto]
-JWT_SECRET=[valor oculto]
-```
-
-La migración manual requiere estas operaciones explícitas:
-
-1. **Desarrollador:** identifica los valores sensibles. Los parámetros no sensibles necesarios para interpolar Docker Compose permanecen en el `.env` local del servidor.
-2. **Administrador de OpenBao:** provisiona **manualmente los valores reales** mediante una interfaz autorizada, el CLI o la API de OpenBao KV v2. Por ejemplo, `projects/miapi/database` con campo `password` y `projects/miapi/authentication` con campo `jwt_secret`. Esto requiere permisos OpenBao; `docker-blue-green` no crea esas entradas.
-3. **Desarrollador:** registra las referencias a los valores ya provisionados:
-
-   ```bash
-   bluegreen secrets add --project miapi --mount kv --service api \
-     --name database_password --path database --field password
-   bluegreen secrets add --project miapi --service api \
-     --name jwt_secret --path authentication --field jwt_secret
-   bluegreen secrets plan
-   ```
-
-4. **Administrador del servidor:** con el proxy instalado y el contrato del proyecto disponible en el host, ejecuta `bluegreen secrets check --dir . --project miapi`. Comprueba el acceso a los valores reales sin imprimirlos.
-5. **Desarrollador de la aplicación:** adapta la lectura para consumir `/run/secrets/database_password` y `/run/secrets/jwt_secret`. **El motor no crea automáticamente las variables de entorno `DATABASE_PASSWORD` o `JWT_SECRET`.** Si la aplicación consulta únicamente variables de entorno, necesita admitir explícitamente la lectura de archivos de secretos.
-
-Tras verificar el despliegue utilizando los archivos montados, deben retirarse los secretos en texto plano de los archivos `.env` desplegados y de otras copias mediante un procedimiento controlado. No se eliminan antes de adaptar y verificar la aplicación. El `.env` local del servidor se sigue utilizando para los ajustes no sensibles de Compose.
-
-Ni `secrets add` ni `secrets import` inyectan variables de entorno en los contenedores. La importación requiere una acción explícita.
-
-### Descubrimiento interactivo opcional
-
-En el **servidor de despliegue**, cuando el proxy está configurado y el contrato del proyecto está disponible:
-
-```bash
-bluegreen secrets list --dir . --project miapi --mount kv
-bluegreen secrets fields --dir . --project miapi --mount kv --path integrations/provider
-```
-
-Estos comandos enumeran rutas autorizadas y **nombres de campos**, no valores. También se puede ejecutar `bluegreen secrets add` sin `--path` ni `--field` desde ese servidor para seleccionar interactívamente. Son operaciones innecesarias si el desarrollador ya conoce la ruta y el campo.
-
-## 3. Administrador: provisionar KV, AppRole y el proxy
-
-Esta etapa corresponde al **administrador del servidor**, no al equipo de desarrollo ni a GitHub Actions.
-
-Antes del comando `setup`, el administrador debe:
-
-1. Disponer de un servidor **OpenBao HTTPS** con KV v2 montado en `kv` y crear el valor del campo `api_key` bajo `projects/miapi/integrations/provider`.
-2. Crear una identidad AppRole con permisos restringidos al proyecto. Ejemplo de política:
-
-   ```hcl
-   path "kv/data/projects/miapi/*" {
-     capabilities = ["read"]
-   }
-   path "kv/metadata/projects/miapi" {
-     capabilities = ["list"]
-   }
-   path "kv/metadata/projects/miapi/*" {
-     capabilities = ["list"]
-   }
-   ```
-
-3. Guardar RoleID y SecretID en **archivos regulares protegidos** del servidor Linux. Preparar el usuario de despliegue, systemd y `bao` con capacidad de proxy.
-
-En el **servidor**:
-
-```bash
-sudo bluegreen secrets setup --project miapi
-```
-
-El CLI solicita la URL de origen **HTTPS** de OpenBao, el usuario de despliegue y las **rutas** de los archivos de RoleID y SecretID. Nunca recibe los valores por argumento ni los registra en Git.
-
-El comando instala un proxy gestionado por systemd y un temporizador de reconciliación exclusivos del proyecto. El socket es `/run/bluegreen/miapi/openbao.sock`. **No crea** el servidor OpenBao, los valores KV, la política ni el AppRole.
-
-Con el contrato del proyecto disponible en el directorio de trabajo del despliegue:
-
-```bash
-bluegreen secrets check --dir . --project miapi
-```
-
-Esta comprobación valida mediante el socket los valores **reales** de todas las referencias, sin imprimirlos. Falla si falta algún dato, la política no permite acceder o el proxy no está disponible.
-
-## 4. Los secrets de GitHub son diferentes
-
-Si se habilita el **despliegue remoto SSH**, el job `repository-secrets` exige estos secrets **del repositorio GitHub**, configurados en *Settings → Secrets and variables → Actions*:
-
-| Secret | Finalidad |
-| --- | --- |
-| `SERVER_SSH_PRIVATE_KEY` | Autenticación SSH del despliegue |
-| `OCI_REGISTRY_PULL_USERNAME` | Usuario lector del registro OCI |
-| `OCI_REGISTRY_PULL_TOKEN` | Token lector del registro OCI |
-
-GitHub suministra automáticamente `GITHUB_TOKEN` para publicar en GHCR; no se crea manualmente. Si el despliegue remoto está desactivado, el check generado no exige esas tres credenciales SSH/OCI.
-
-GitHub evalúa **booleanos de presencia** sin entregar los valores al runner de validación. Esto no demuestra que las credenciales funcionen, que haya acceso al servidor ni que existan secretos KV. Para bloquear la fusión, el repositorio debe marcar `blue-green` como check obligatorio en sus reglas de protección de rama.
-
-## 5. Entrega de los secretos al desplegar
-
-```mermaid
-flowchart TD
-    A[Desarrollador declara referencias] --> B[PR valida el contrato]
-    B --> C[Validación release y publicación OCI]
-    D[Administrador provisiona KV y AppRole] --> E[Proxy del proyecto disponible]
-    C --> F[Despliegue en el servidor autorizado]
-    E --> F
-    F --> G{Hay referencias OpenBao?}
-    G -->|No| H[No se consulta OpenBao]
-    G -->|Sí| I[Resolver todos los valores KV]
-    I -->|Falta alguno| X[Fallar antes de cambiar el tráfico]
-    I -->|Correcto| J[Snapshot privado versionado]
-    J --> K[Montar archivos solo lectura en slot inactivo]
-    H --> L[Healthchecks y conmutación]
-    K --> L
-```
-
-Para cada referencia, el motor genera un Compose complementario y monta en el servicio correspondiente un archivo de solo lectura:
-
-```text
-/run/secrets/provider_api_key
-```
-
-La aplicación debe leer ese archivo. Por ejemplo, una API Go puede utilizar `os.ReadFile("/run/secrets/provider_api_key")` y entregar el valor a su cliente HTTP sin registrarlo en logs. El motor **no lo convierte** en variable de entorno ni lo incrusta en la imagen o en los artefactos de GitHub Actions.
-
-Los snapshots quedan en el **host Docker**, bajo `.bluegreen/secrets/`, para permitir reinicios y rollback. Es necesario proteger el almacenamiento del servidor. Ni el socket ni los datos del AppRole se montan en los contenedores.
-
-## 6. Rotación, reconciliación y rollback
-
-Un temporizador systemd específico del proyecto comprueba versiones KV v2 **cada cinco minutos**. Cuando cambia un secreto necesario, el motor puede preparar el slot inactivo con **las mismas imágenes inmutables**, montar el nuevo snapshot, verificar healthchecks y conmutar el tráfico. **No publica ni despliega automáticamente la última imagen OCI disponible.**
-
-Tras una conmutación correcta, el antiguo slot activo conserva su snapshot para rollback hasta que una operación posterior lo invalida antes de reutilizarlo. Las operaciones interrumpidas recuperan el último release confirmado; véase [recuperación de transacciones](README.es.md#recuperación-de-transacciones). Después de ejecutar `bluegreen rollback` explícitamente, la reconciliación automática queda suspendida hasta un nuevo despliegue manual correcto.
-
-El rollback no deshace migraciones de base de datos, efectos externos ni revoca claves en proveedores. La revocación o rotación de emergencia sigue siendo responsabilidad administrativa.
-
-## 7. Límites de las comprobaciones
-
-| Comprobación | Valida | No valida |
-| --- | --- | --- |
-| `bluegreen secrets plan` | Requisitos declarados y referencias sin valores | Disponibilidad real en GitHub u OpenBao |
-| Job `repository-secrets` | Presencia de los secrets GitHub exigidos | Autenticación SSH/OCI o acceso a KV |
-| Validación reutilizable `blue-green` | Archivos, Compose, servicios y estructura de referencias | Arranque de contenedores u OpenBao productivo |
-| `bluegreen secrets check` en servidor | Resolución de valores KV reales por el proxy | Función de la aplicación o autorización del proveedor |
-| Despliegue real | Montajes, hooks y healthchecks antes de conmutar | Reversibilidad de migraciones o efectos externos |
-
-Referencias: [ciclo de despliegue](README.es.md), [README principal](../README.md), [proxy OpenBao](../internal/openbao/provision.go), [entrega de secretos](../internal/deploy/secrets.go) y [pruebas de integración OpenBao](../.github/workflows/test-openbao.yml).
-
-El reconciliador utiliza `/usr/local/bin/bluegreen`, instalado por el instalador del servidor. Antes de activar los nuevos workflows en una instalación existente, migra expresamente la unidad systemd que invoque un binario por proyecto: detén su temporizador, comprueba que no hay reconciliaciones ni despliegues en curso, instala el motor correspondiente, actualiza el ejecutable y la condición de ruta de la unidad, recarga systemd y reactiva el temporizador. La configuración del proxy no sobrescribe unidades divergentes de forma implícita.
+La validación de PR no prueba la conexión productiva ni los valores reales. Los workflows de aceptación e integración verifican aprovisionamiento, TLS, aislamiento, importación y entrega. La compatibilidad del proyecto real, migración de volúmenes, DNS y custodia deben verificarse en el entorno de destino.

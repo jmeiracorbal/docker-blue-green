@@ -1,0 +1,6 @@
+path "kv/data/projects/%s/env/*" {
+  capabilities = ["create", "read", "update"]
+}
+path "auth/token/revoke-self" {
+  capabilities = ["update"]
+}

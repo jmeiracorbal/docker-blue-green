@@ -20,7 +20,7 @@ func TestProjectConfigRoundTrip(t *testing.T) {
         CI:&CI{RunnerLabels:[]string{"self-hosted","linux","x64","build"}},
         Deployment:&Deployment{Enabled:true,Host:"example.com",User:"deploy",Port:22,
             KnownHosts:"example.com ssh-ed25519 "+base64.StdEncoding.EncodeToString([]byte("verified-host-key-for-ci"))},
-        OpenBao:&OpenBao{Mount:"kv",Secrets:[]openbao.Reference{{
+        OpenBao:&OpenBao{Address:"https://bao.example.com",Mount:"kv",Secrets:[]openbao.Reference{{
             Service:"api",Name:"db_password",Path:"database",Field:"password",
         }}},
     }
@@ -59,8 +59,8 @@ func TestRejectsUnknownAndUnsafeConfiguration(t *testing.T) {
         "version: 1\nproject: demo\ndeployment:\n  enabled: false\n  host: example.com\n",
         "version: 1\nproject: demo\n---\nversion: 1\n",
         "version: 1\nproject: demo\nroutes:\n - host: api.example.com\n   service: api\n   port: 80\n - host: API.EXAMPLE.COM\n   service: api\n   port: 80\n",
-        "version: 1\nproject: demo\nopenbao:\n  mount: kv\n  secrets:\n    - service: api\n      name: db_pass\n      path: ../foreign\n      field: password\n",
-        "version: 1\nproject: demo\nopenbao:\n  mount: kv\n  secrets:\n    - service: api\n      name: pw\n      path: db\n      field: password\n      value: do-not-store\n",
+        "version: 1\nproject: demo\nopenbao:\n  address: https://bao.example.com\n  mount: kv\n  secrets:\n    - service: api\n      name: db_pass\n      path: ../foreign\n      field: password\n",
+        "version: 1\nproject: demo\nopenbao:\n  address: https://bao.example.com\n  mount: kv\n  secrets:\n    - service: api\n      name: pw\n      path: db\n      field: password\n      value: do-not-store\n",
     }
     for _,raw:=range cases {
         if _,err:=Parse([]byte(raw));err==nil {t.Errorf("invalid YAML accepted: %s",raw)}
@@ -175,5 +175,15 @@ func TestCIRunnerLabelsValidation(t *testing.T) {
         "version: 1\nproject: demo\nci:\n  runner_labels: [linux]\n  owner: other\n",
     } {
         if _,err:=Parse([]byte(bad));err==nil{t.Errorf("accepted unsafe CI mapping %q",bad)}
+    }
+}
+
+func TestOpenBaoRequiresDeclaredOriginAndProvisionedMount(t *testing.T) {
+    for _, raw:=range []string{
+        "version: 1\nproject: demo\nopenbao:\n  mount: kv\n  secrets: []\n",
+        "version: 1\nproject: demo\nopenbao:\n  address: http://bao.example.com\n  mount: kv\n  secrets: []\n",
+        "version: 1\nproject: demo\nopenbao:\n  address: https://bao.example.com\n  mount: other\n  secrets: []\n",
+    } {
+        if _,err:=Parse([]byte(raw));err==nil{t.Fatal("accepted invalid OpenBao contract")}
     }
 }

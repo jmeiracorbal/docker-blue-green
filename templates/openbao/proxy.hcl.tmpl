@@ -1,6 +1,6 @@
 vault {
   address = %q
-}
+%s}
 
 auto_auth {
   method "approle" {
@@ -19,5 +19,7 @@ api_proxy {
 listener "unix" {
   address = %q
   socket_mode = "0600"
+  socket_user = %q
+  socket_group = %q
   tls_disable = true
 }

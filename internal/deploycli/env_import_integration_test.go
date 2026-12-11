@@ -98,47 +98,40 @@ func TestRealOpenBaoDotenvImport(t *testing.T) {
 	must(adminEnv, bao, "secrets", "enable", "-path=kv", "-version=2", "kv")
 
 	policyPath := filepath.Join(root, "writer.hcl")
-	policy := `path "kv/data/projects/myapi/*" {
+	policy := `path "kv/data/projects/myapi/env/*" {
   capabilities = ["create", "read", "update"]
+}
+path "auth/token/revoke-self" {
+  capabilities = ["update"]
 }`
 	if err := os.WriteFile(policyPath, []byte(policy), 0600); err != nil { t.Fatal(err) }
 	must(adminEnv, bao, "policy", "write", "import-writer", policyPath)
-	limitedToken := must(adminEnv, bao, "token", "create", "-policy=import-writer", "-field=token")
+	must(adminEnv, bao, "auth", "enable", "approle")
+	must(adminEnv, bao, "write", "auth/approle/role/import-writer", "token_policies=import-writer", "token_no_default_policy=true", "token_ttl=900", "token_max_ttl=3600")
+	roleID:=must(adminEnv,bao,"read","-field=role_id","auth/approle/role/import-writer/role-id")
+	secretID:=must(adminEnv,bao,"write","-f","-field=secret_id","auth/approle/role/import-writer/secret-id")
 
 	project := prepareImportFixture(t)
 	envFile := filepath.Join(project, "selected.env")
 	if err := os.WriteFile(envFile, []byte("DATABASE_PASSWORD=import-test-one\n"), 0600); err != nil { t.Fatal(err) }
-	t.Setenv("BAO_ADDR", address)
-	t.Setenv("BAO_CACERT", caPath)
-	t.Setenv("BAO_TOKEN", limitedToken)
-	args := []string{"--dir", project, "--service", "api", "--mount", "kv", "--env-file", envFile}
+	declareImportFixture(t,project,address,"DATABASE_PASSWORD")
+	t.Setenv("SSL_CERT_FILE", caPath)
+	setImportWriterCredential(t,address,roleID,secretID)
+	args := []string{"--dir", project, "--env-file", envFile}
 	var out bytes.Buffer
 
-	// Force a local contract save failure after genuine OpenBao accepts
-	// the first KV version. A retry must reconcile YAML without re-writing KV.
-	contract := config.Path(project)
-	backing := filepath.Join(project, "deploy", ".original-bluegreen.yml")
-	if err := os.Rename(contract, backing); err != nil { t.Fatal(err) }
-	if err := os.Symlink(backing, contract); err != nil { t.Fatal(err) }
-	err = importSecrets(args, strings.NewReader("yes\n"), &out)
-	if err == nil || !strings.Contains(err.Error(), "local contract could not be saved") {
-		t.Fatalf("expected partial persistence after successful KV write: %v", err)
-	}
-	if strings.Contains(err.Error(), "import-test-one") || strings.Contains(out.String(), "import-test-one") {
-		t.Fatal("partial-persistence failure exposed a secret value")
-	}
-	unchanged, err := config.Load(project)
-	if err != nil || unchanged.OpenBao != nil {
-		t.Fatalf("failed persistence changed the local contract: %v", err)
-	}
-	if err := os.Remove(contract); err != nil { t.Fatal(err) }
-	if err := os.Rename(backing, contract); err != nil { t.Fatal(err) }
+	// The local contract is finalized before OpenBao is accessed.
+	contract:=config.Path(project)
+	before,err:=os.ReadFile(contract)
+	if err!=nil{t.Fatal(err)}
 
 	for i := 0; i < 2; i++ {
 		out.Reset()
 		if err := importSecrets(args, strings.NewReader("yes\n"), &out); err != nil { t.Fatal(err) }
 		if strings.Contains(out.String(), "import-test-one") { t.Fatal("CLI output exposed an imported value") }
 	}
+	after,err:=os.ReadFile(contract)
+	if err!=nil||!bytes.Equal(before,after){t.Fatal("import modified the finalized contract")}
 	secret := "projects/myapi/env/api"
 	metadata := func() int {
 		t.Helper()

@@ -122,7 +122,7 @@ To actually prevent merging when checks fail, configure a GitHub branch ruleset 
 
 ### Optional OpenBao application secrets
 
-OpenBao is not required by the integration or deployment process. When an application needs centrally managed credentials, the developer declares references with `bluegreen secrets add` and the server administrator provisions the actual KV values, project-scoped AppRole and proxy. See the complete [secrets lifecycle](secrets.md) for exact commands, roles, presence checks, read-only container delivery, rotation and rollback. GitHub repository secrets are a separate CI/CD concern.
+The server installer provisions managed OpenBao by default, or enrolls an external instance. Application secret consumption is opt-in. The server is provisioned first; the administrator invites the project, the developer connects and declares dotenv references before the PR, and seeds values locally after merge. See the [onboarding guide](getting-started.md) and [secrets lifecycle](secrets.md) for the complete flow, environment/file delivery, rotation and rollback. GitHub repository secrets are separate.
 
 ### CI runner selection in the project contract
 

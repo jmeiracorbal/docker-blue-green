@@ -1,0 +1,23 @@
+name: bluegreen-openbao
+services:
+  openbao:
+    image: ghcr.io/openbao/openbao:2.7.1
+    user: "10000:10000"
+    entrypoint: [bao, server, "-config=/openbao/config/server.hcl"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    ports:
+      - "127.0.0.1:8200:8200/tcp"
+    volumes:
+      - ./server.hcl:/openbao/config/server.hcl:ro
+      - ./tls:/openbao/tls:ro
+      - ./data:/openbao/data
+    restart: unless-stopped
+    networks:
+      openbao:
+        aliases: [bluegreen-openbao]
+networks:
+  openbao:
+    external: true
+    name: %q

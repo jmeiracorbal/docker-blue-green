@@ -10,10 +10,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -24,61 +23,97 @@ type Writer struct {
 	token string
 }
 
-// NewWriter accepts the standard BAO_ADDR, BAO_TOKEN, BAO_TOKEN_PATH and
-// BAO_CACERT settings. No credentials are accepted as command-line arguments.
-func NewWriter() (*Writer, error) {
-	address := strings.TrimSpace(os.Getenv("BAO_ADDR"))
-	u, err := url.Parse(address)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" ||
-		u.User != nil || (u.Path != "" && u.Path != "/") ||
-		u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" {
-		return nil, errors.New("BAO_ADDR must be an HTTPS OpenBao origin")
+// WriterCredential is delivered separately from the repository. It grants
+// access only to the project writer policy, not administrative access.
+type WriterCredential struct {
+	Project string `json:"project"`
+	Address string `json:"address"`
+	RoleID string `json:"role_id"`
+	SecretID string `json:"secret_id"`
+}
+
+// NewWriter uses only the project connection established by configure.
+func NewWriter(address,project string)(*Writer,error){
+    path,err:=credentialPath(address,project,false)
+    if err!=nil{return nil,err}
+    raw,err:=readLocalCredential(path)
+    if err!=nil{return nil,err}
+    var credential WriterCredential
+    decoder:=json.NewDecoder(bytes.NewReader(raw));decoder.DisallowUnknownFields()
+    if err:=decoder.Decode(&credential);err!=nil||credential.Project!=project||strings.TrimRight(credential.Address,"/")!=strings.TrimRight(address,"/")||
+        !identityPattern.MatchString(credential.RoleID)||!identityPattern.MatchString(credential.SecretID){
+        return nil,errors.New("stored connection does not match the project and server")
+    }
+    var trailing any
+    if err:=decoder.Decode(&trailing);err!=io.EOF{return nil,errors.New("invalid stored connection")}
+    client,err:=newWriterHTTP()
+    if err!=nil{return nil,err}
+    writer:=&Writer{http:client,base:strings.TrimRight(address,"/")}
+    ctx,cancel:=context.WithTimeout(context.Background(),15*time.Second)
+    defer cancel()
+    if err:=writer.authenticate(ctx,credential);err!=nil{client.CloseIdleConnections();return nil,err}
+    return writer,nil
+}
+func newWriterHTTP()(*http.Client,error){
+    transport:=http.DefaultTransport.(*http.Transport).Clone()
+    transport.TLSClientConfig=&tls.Config{MinVersion:tls.VersionTLS12}
+    if path:=os.Getenv("SSL_CERT_FILE");path!=""{
+        info,err:=os.Lstat(path)
+        if err!=nil||!info.Mode().IsRegular(){return nil,errors.New("invalid system TLS trust file")}
+        raw,err:=os.ReadFile(path)
+        if err!=nil{return nil,errors.New("cannot read system TLS trust file")}
+        pool:=x509.NewCertPool()
+        if !pool.AppendCertsFromPEM(raw){return nil,errors.New("invalid system TLS trust certificates")}
+        transport.TLSClientConfig.RootCAs=pool
+    }
+    return &http.Client{Transport:transport,Timeout:15*time.Second,
+        CheckRedirect:func(*http.Request,[]*http.Request)error{return errors.New("OpenBao redirects are forbidden")}},nil
+}
+func (writer *Writer) authenticate(ctx context.Context,credential WriterCredential)error{
+    body,err:=json.Marshal(map[string]string{"role_id":credential.RoleID,"secret_id":credential.SecretID})
+    if err!=nil{return err}
+    req,err:=http.NewRequestWithContext(ctx,http.MethodPost,writer.base+"/v1/auth/approle/login",bytes.NewReader(body))
+    if err!=nil{return errors.New("cannot construct writer authentication request")}
+    req.Header.Set("Content-Type","application/json")
+    data,status,err:=writer.request(req)
+    if err!=nil{return err}
+    var response struct{Auth struct{ClientToken string `json:"client_token"`} `json:"auth"`}
+    if status!=http.StatusOK||json.Unmarshal(data,&response)!=nil||response.Auth.ClientToken==""||strings.ContainsAny(response.Auth.ClientToken," \t\r\n"){
+        return errors.New("project writer authentication failed")
+    }
+    writer.token=response.Auth.ClientToken
+    return nil
+}
+
+func readLocalCredential(path string)([]byte,error){
+	f,err:=os.OpenFile(path,os.O_RDONLY|syscall.O_NOFOLLOW,0)
+	if err!=nil{return nil,errors.New("project connection unavailable; configure it with a server connection code")}
+	defer f.Close()
+	info,err:=f.Stat()
+	if err!=nil||!info.Mode().IsRegular()||info.Mode().Perm()!=0600||info.Size()>16<<10{
+		return nil,errors.New("OpenBao credential must be a regular file with mode 0600")
 	}
-	token := strings.TrimSpace(os.Getenv("BAO_TOKEN"))
-	if token == "" {
-		path := os.Getenv("BAO_TOKEN_PATH")
-		if path == "" {
-			home, err := os.UserHomeDir()
-			if err != nil { return nil, errors.New("cannot locate the OpenBao login session") }
-			path = filepath.Join(home, ".vault-token")
-		}
-		info, err := os.Lstat(path)
-		if err != nil || !info.Mode().IsRegular() {
-			return nil, errors.New("OpenBao login token file is unavailable or not regular")
-		}
-		data, err := os.ReadFile(path)
-		if err != nil { return nil, errors.New("cannot read the OpenBao login session") }
-		token = strings.TrimSpace(string(data))
-	}
-	if token == "" || strings.ContainsAny(token, " \t\r\n") {
-		return nil, errors.New("an authenticated OpenBao session is required")
-	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	if caPath := os.Getenv("BAO_CACERT"); caPath != "" {
-		info, err := os.Lstat(caPath)
-		if err != nil || !info.Mode().IsRegular() {
-			return nil, errors.New("BAO_CACERT must identify a regular PEM file")
-		}
-		caData, err := os.ReadFile(caPath)
-		if err != nil { return nil, errors.New("cannot read OpenBao CA certificate") }
-		pool, err := x509.SystemCertPool()
-		if err != nil { pool = x509.NewCertPool() }
-		if !pool.AppendCertsFromPEM(caData) {
-			return nil, errors.New("invalid OpenBao CA certificate")
-		}
-		transport.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
-	}
-	return &Writer{
-		http: &http.Client{
-			Transport: transport,
-			Timeout: 15 * time.Second,
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return errors.New("OpenBao redirects are forbidden")
-			},
-		},
-		base: strings.TrimRight(u.String(), "/"),
-		token: token,
-	}, nil
+	stat,ok:=info.Sys().(*syscall.Stat_t)
+	if !ok||int(stat.Uid)!=os.Geteuid(){return nil,errors.New("OpenBao credential must be owned by the current user")}
+	raw,err:=io.ReadAll(io.LimitReader(f,(16<<10)+1))
+	if err!=nil||len(raw)>16<<10{return nil,errors.New("cannot read protected OpenBao credential")}
+	return raw,nil
+}
+
+// Close revokes the short-lived token issued by this import. Report failed
+// revocation explicitly.
+func (w *Writer) Close()error{
+	defer w.http.CloseIdleConnections()
+	if w.token==""{return nil}
+	ctx,cancel:=context.WithTimeout(context.Background(),10*time.Second)
+	defer cancel()
+	req,err:=http.NewRequestWithContext(ctx,http.MethodPost,w.base+"/v1/auth/token/revoke-self",strings.NewReader("{}"))
+	if err!=nil{return errors.New("cannot construct writer token revocation")}
+	req.Header.Set("Content-Type","application/json")
+	_,status,err:=w.request(req)
+	w.token=""
+	if err!=nil||status!=http.StatusNoContent&&status!=http.StatusOK{return errors.New("temporary writer token revocation failed; token expires automatically")}
+	return nil
 }
 
 // PutFields writes a single KV v2 object with CAS. Existing unrelated fields
@@ -151,7 +186,7 @@ func (w *Writer) PutFields(ctx context.Context, project, mount, secretPath strin
 }
 
 func (w *Writer) request(req *http.Request) ([]byte, int, error) {
-	req.Header.Set("X-Vault-Token", w.token)
+	if w.token!=""{req.Header.Set("X-Vault-Token",w.token)}
 	req.Header.Set("X-Vault-Request", "true")
 	res, err := w.http.Do(req)
 	if err != nil { return nil, 0, errors.New("cannot reach the authenticated OpenBao HTTPS endpoint") }

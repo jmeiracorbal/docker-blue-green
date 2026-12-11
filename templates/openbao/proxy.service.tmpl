@@ -4,9 +4,14 @@ Wants=network-online.target
 After=network-online.target
 
 [Service]
-Type=simple
+Type=exec
 User=%s
 ExecStart=%s proxy -config=%s/proxy.hcl
+# The CLI must not read the deployment user's personal configuration or token.
+Environment=HOME=%s
+Environment=BAO_CONFIG_PATH=/dev/null
+Environment=BAO_TOKEN_PATH=/dev/null
+UnsetEnvironment=BAO_TOKEN VAULT_TOKEN
 Restart=on-failure
 RestartSec=5
 RuntimeDirectory=bluegreen/%s

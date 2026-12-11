@@ -1,0 +1,30 @@
+package openbao
+
+import (
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+)
+
+// ValidateProjectOrigin compares the repository's declared client origin with
+// the administrator's enrollment. The deployment reads the local proxy only;
+// it never follows an endpoint supplied by an incoming release.
+func ValidateProjectOrigin(project,address string)error{
+	if !projectName.MatchString(project){return errors.New("invalid OpenBao project")}
+	if err:=ValidateOrigin(address);err!=nil{return err}
+	path:=filepath.Join("/etc/bluegreen/openbao",project,"client_origin")
+	f,err:=os.OpenFile(path,os.O_RDONLY|syscall.O_NOFOLLOW,0)
+	if err!=nil{return errors.New("OpenBao project has not been enrolled on this server")}
+	defer f.Close()
+	info,err:=f.Stat()
+	if err!=nil||!info.Mode().IsRegular()||info.Mode().Perm()!=0640||info.Size()>4096{return errors.New("unsafe OpenBao enrollment origin")}
+	stat,ok:=info.Sys().(*syscall.Stat_t)
+	if !ok||stat.Uid!=0{return errors.New("OpenBao enrollment origin is not administrator-owned")}
+	raw,err:=io.ReadAll(io.LimitReader(f,4097))
+	if err!=nil||len(raw)>4096{return errors.New("cannot read OpenBao enrollment origin")}
+	if strings.TrimRight(address,"/")!=string(raw){return errors.New("project OpenBao address differs from the enrolled server backend")}
+	return nil
+}

@@ -100,7 +100,7 @@ x-bluegreen:
 		}
 	}
 	t.Setenv("PROJECT_NAME", name)
-    configYAML:=fmt.Sprintf("version: 1\nproject: %s\nopenbao:\n  mount: kv\n  secrets:\n    - service: app\n      name: database_password\n      path: db\n      field: password\n",name)
+    configYAML:=fmt.Sprintf("version: 1\nproject: %s\nopenbao:\n  address: https://bao.example.invalid\n  mount: kv\n  secrets:\n    - service: app\n      name: database_password\n      path: db\n      field: password\n",name)
     // Exercise both lifecycle phases against a real, digest-pinned application
     // container. nginx -v and nginx -t are harmless framework-neutral probes.
     configYAML += "lifecycle:\n  before_start:\n    - service: app\n      entrypoint: nginx\n      args: [-v]\n      timeout_seconds: 30\n  before_switch:\n    - service: app\n      entrypoint: nginx\n      args: [-t]\n      timeout_seconds: 30\n"

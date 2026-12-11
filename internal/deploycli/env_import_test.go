@@ -2,6 +2,8 @@ package deploycli
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"fmt"
 	"encoding/json"
 	"encoding/pem"
 	"net/http"
@@ -13,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/jmeiracorbal/docker-blue-green/internal/config"
+	"github.com/jmeiracorbal/docker-blue-green/internal/openbao"
 )
 
 func TestDotenvParserPreservesValuesAndRejectsConflicts(t *testing.T) {
@@ -20,7 +23,7 @@ func TestDotenvParserPreservesValuesAndRejectsConflicts(t *testing.T) {
 	path := filepath.Join(root, "secrets.env")
 	content := "# comment\nDATABASE_PASSWORD='sp ace # protected'\nJWT_SECRET=\"two\\nlines\"\nDOLLARS=abc$123\nHASH=value#literal\n"
 	if err := os.WriteFile(path, []byte(content), 0600); err != nil { t.Fatal(err) }
-	got, names, err := readDotenv(path)
+	got, names, err := readDotenv(path,false)
 	if err != nil { t.Fatal(err) }
 	if len(names) != 4 || got["DATABASE_PASSWORD"] != "sp ace # protected" ||
 		got["JWT_SECRET"] != "two\nlines" || got["DOLLARS"] != "abc$123" ||
@@ -40,7 +43,7 @@ func TestDotenvParserPreservesValuesAndRejectsConflicts(t *testing.T) {
 	}
 	for _, content := range bad {
 		if err := os.WriteFile(path, []byte(content), 0600); err != nil { t.Fatal(err) }
-		if _, _, err := readDotenv(path); err == nil {
+		if _, _, err := readDotenv(path,false); err == nil {
 			t.Fatal("accepted malformed or ambiguous dotenv content")
 		}
 	}
@@ -51,15 +54,17 @@ func TestImportCancellationNeverTouchesContract(t *testing.T) {
 	envFile := filepath.Join(root, ".env.local")
 	if err := os.WriteFile(envFile, []byte("DATABASE_PASSWORD=private-example\n"), 0600); err != nil { t.Fatal(err) }
 	var out bytes.Buffer
-	err := importSecrets([]string{"--dir", root, "--service", "api", "--mount", "kv", "--env-file", envFile},
+	declareImportFixture(t,root,"https://bao.example.invalid","DATABASE_PASSWORD")
+	before,err:=os.ReadFile(config.Path(root));if err!=nil{t.Fatal(err)}
+	err = importSecrets([]string{"--dir", root, "--env-file", envFile},
 		strings.NewReader("no\n"), &out)
 	if err == nil || !strings.Contains(err.Error(), "cancelled") { t.Fatalf("confirmation was not required: %v", err) }
 	if strings.Contains(out.String(), "private-example") { t.Fatal("import preview exposed a secret value") }
-	cfg, err := config.Load(root)
-	if err != nil || cfg.OpenBao != nil { t.Fatalf("cancelled import modified contract: %v", err) }
+	after,err:=os.ReadFile(config.Path(root))
+	if err!=nil||!bytes.Equal(before,after){t.Fatalf("cancelled import modified contract: %v",err)}
 }
 
-func TestImportWritesOnceAndReconcilesReferences(t *testing.T) {
+func TestImportWritesOnceWithoutChangingReferences(t *testing.T) {
 	root := prepareImportFixture(t)
 	envFile := filepath.Join(root, ".env.local")
 	if err := os.WriteFile(envFile, []byte("DATABASE_PASSWORD=private-example\nJWT_SECRET=other-private-example\n"), 0600); err != nil { t.Fatal(err) }
@@ -69,6 +74,14 @@ func TestImportWritesOnceAndReconcilesReferences(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
+		if r.URL.Path=="/v1/auth/approle/login"{
+			_ = json.NewEncoder(w).Encode(map[string]any{"auth":map[string]string{"client_token":"test-token"}})
+			return
+		}
+		if r.URL.Path=="/v1/auth/token/revoke-self"{
+			if r.Header.Get("X-Vault-Token")!="test-token"{t.Error("wrong token revoked")}
+			w.WriteHeader(204);return
+		}
 		if r.URL.Path != "/v1/kv/data/projects/myapi/env/api" {
 			http.NotFound(w, r)
 			return
@@ -102,16 +115,21 @@ func TestImportWritesOnceAndReconcilesReferences(t *testing.T) {
 	pemData := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
 	ca := filepath.Join(t.TempDir(), "ca.pem")
 	if err := os.WriteFile(ca, pemData, 0600); err != nil { t.Fatal(err) }
-	t.Setenv("BAO_ADDR", server.URL)
-	t.Setenv("BAO_TOKEN", "test-token")
-	t.Setenv("BAO_CACERT", ca)
-	args := []string{"--dir", root, "--service", "api", "--mount", "kv", "--env-file", envFile}
+	declareImportFixture(t,root,server.URL,"DATABASE_PASSWORD","JWT_SECRET")
+	before,err:=os.ReadFile(config.Path(root));if err!=nil{t.Fatal(err)}
+	// The configured endpoint is authoritative, regardless of shell settings.
+	t.Setenv("BAO_ADDR", "https://must-not-be-used.invalid")
+	setImportWriterCredential(t,server.URL,"fixture-role-id","fixture-secret-id")
+	t.Setenv("SSL_CERT_FILE", ca)
+	args := []string{"--dir", root, "--env-file", envFile}
 	var out bytes.Buffer
 	for i := 0; i < 2; i++ {
 		out.Reset()
 		if err := importSecrets(args, strings.NewReader("yes\n"), &out); err != nil { t.Fatal(err) }
 		if strings.Contains(out.String(), "private-example") { t.Fatal("secret appeared in output") }
 	}
+	after,err:=os.ReadFile(config.Path(root))
+	if err!=nil||!bytes.Equal(before,after){t.Fatalf("import modified contract: %v",err)}
 	cfg, err := config.Load(root)
 	if err != nil || cfg.OpenBao == nil || len(cfg.OpenBao.Secrets) != 2 {
 		t.Fatalf("references were not reconciled: %v", err)
@@ -135,4 +153,51 @@ func prepareImportFixture(t *testing.T) string {
 	cfg := config.Document{Version: 1, Project: "myapi"}
 	if err := config.Save(root, cfg); err != nil { t.Fatal(err) }
 	return root
+}
+
+func declareImportFixture(t *testing.T,root,address string,names ...string){
+	t.Helper()
+	cfg,err:=config.Load(root);if err!=nil{t.Fatal(err)}
+	cfg.OpenBao=&config.OpenBao{Address:address,Mount:"kv",Secrets:dotenvReferences("api",names)}
+	if err:=config.Save(root,cfg);err!=nil{t.Fatal(err)}
+}
+
+func TestImportRejectsUndeclaredValuesBeforeConnecting(t *testing.T){
+	root:=prepareImportFixture(t)
+	declareImportFixture(t,root,"https://must-not-connect.invalid","DECLARED")
+	path:=filepath.Join(root,"selected.env")
+	if err:=os.WriteFile(path,[]byte("UNDECLARED=private-value\n"),0600);err!=nil{t.Fatal(err)}
+	var out bytes.Buffer
+	err:=importSecrets([]string{"--dir",root,"--env-file",path},strings.NewReader("yes\n"),&out)
+	if err==nil||!strings.Contains(err.Error(),"not declared")||strings.Contains(err.Error(),"private-value"){t.Fatalf("invalid rejection: %v",err)}
+}
+
+func TestDeclaredImportGroupsAcrossServices(t *testing.T){
+	cfg:=config.Document{Project:"myapi",OpenBao:&config.OpenBao{Mount:"kv",Address:"https://bao.example.invalid",Secrets:append(dotenvReferences("api",[]string{"DATABASE_PASSWORD"}),dotenvReferences("worker",[]string{"DATABASE_PASSWORD"})...)}}
+	groups,err:=declaredImportGroups(cfg,[]string{"DATABASE_PASSWORD"},map[string]string{"DATABASE_PASSWORD":"test-value"})
+	if err!=nil||len(groups)!=2||groups["env/api"]["DATABASE_PASSWORD"]!="test-value"||groups["env/worker"]["DATABASE_PASSWORD"]!="test-value"{t.Fatalf("unexpected import grouping: %v",err)}
+}
+
+
+// dotenvReferences creates test declarations without a Compose mutation.
+func dotenvReferences(service string,names []string) []openbao.Reference {
+	refs:=make([]openbao.Reference,0,len(names))
+	for _,name:=range names {
+		refs=append(refs,openbao.Reference{Service:service,Name:strings.ToLower(name),Path:"env/"+service,Field:name,Environment:name})
+	}
+	return refs
+}
+
+
+func setImportWriterCredential(t *testing.T,address,role,secret string){
+	t.Helper()
+	home:=t.TempDir()
+	t.Setenv("HOME",home)
+	dir:=filepath.Join(home,".config","bluegreen","connections")
+	if err:=os.MkdirAll(dir,0700);err!=nil{t.Fatal(err)}
+	key:=sha256.Sum256([]byte(strings.TrimRight(address,"/")+"\x00myapi"))
+	path:=filepath.Join(dir,fmt.Sprintf("myapi-%x.json",key))
+	raw,err:=json.Marshal(openbao.WriterCredential{Project:"myapi",Address:address,RoleID:role,SecretID:secret})
+	if err!=nil{t.Fatal(err)}
+	if err:=os.WriteFile(path,raw,0600);err!=nil{t.Fatal(err)}
 }

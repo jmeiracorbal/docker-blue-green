@@ -17,6 +17,7 @@ import (
     "time"
 
     "github.com/jmeiracorbal/docker-blue-green/internal/openbao"
+    "github.com/jmeiracorbal/docker-blue-green/internal/config"
 )
 
 // TestRealOpenBaoBlueGreen integrates a real OpenBao server, authenticated
@@ -30,8 +31,9 @@ func TestRealOpenBaoBlueGreen(t *testing.T) {
     defer cancel()
     const project = "bgopenbaoit"
     const devToken = "ci-disposable-openbao-root"
-    const firstSecret = "demo-first-version"
-    const secondSecret = "demo-second-version"
+    const firstSecret = "demo-first-$literal"
+    const secondSecret = "demo-second-$literal"
+    const sharedSecret = "demo-shared-version"
     const image = "ghcr.io/openbao/openbao:2.7.1"
 
     command := func(env []string, name string, args ...string) (string, error) {
@@ -169,6 +171,25 @@ listener "unix" {
 
     projectRoot:=t.TempDir()
     if err:=os.CopyFS(projectRoot,os.DirFS("../../tests/fixtures/openbao-demo"));err!=nil{t.Fatal(err)}
+    // The test proxy uses a disposable loopback dev server; the repository
+    // still declares the enrolled public HTTPS origin as in production.
+    const enrolledOrigin="https://bao.integration.invalid"
+    enrollmentDir:=filepath.Join("/etc/bluegreen/openbao",project)
+    if _,err:=os.Lstat(enrollmentDir);!os.IsNotExist(err){t.Fatal("integration enrollment already exists or is inaccessible")}
+    mustRun(nil,"sudo","install","-d","-m","0755","/etc/bluegreen/openbao")
+    mustRun(nil,"sudo","mkdir","-m","0750",enrollmentDir)
+    t.Cleanup(func(){
+        if out,err:=exec.Command("sudo","rm","-f",filepath.Join(enrollmentDir,"client_origin")).CombinedOutput();err!=nil{t.Errorf("remove integration origin: %v: %s",err,out)}
+        if out,err:=exec.Command("sudo","rmdir",enrollmentDir).CombinedOutput();err!=nil{t.Errorf("remove integration enrollment: %v: %s",err,out)}
+    })
+    mustRun(nil,"sudo","chgrp",strconv.Itoa(os.Getgid()),enrollmentDir)
+    originFile:=filepath.Join(temporary,"client_origin")
+    if err:=os.WriteFile(originFile,[]byte(enrolledOrigin),0600);err!=nil{t.Fatal(err)}
+    mustRun(nil,"sudo","install","-o","0","-g",strconv.Itoa(os.Getgid()),"-m","0640",originFile,filepath.Join(enrollmentDir,"client_origin"))
+    initial,err:=config.Load(projectRoot)
+    if err!=nil{t.Fatal(err)}
+    initial.OpenBao=&config.OpenBao{Address:enrolledOrigin,Mount:openbao.KVMount}
+    if err:=config.Save(projectRoot,initial);err!=nil{t.Fatal(err)}
     cli:=filepath.Join(temporary,"bluegreen")
     mustRun(nil,"go","build","-o",cli,"../../cmd/bluegreen")
     invokeCLI:=func(stdin string,args ...string)string{
@@ -180,15 +201,38 @@ listener "unix" {
         if err!=nil{t.Fatalf("bluegreen command failed: %v: %s",err,strings.TrimSpace(string(output)))}
         return string(output)
     }
-    listed:=invokeCLI("","secrets","list","--project",project,"--mount","kv","--dir",projectRoot)
+    listed:=invokeCLI("","secrets","list","--project",project,"--dir",projectRoot)
     if strings.TrimSpace(listed)!="database" {t.Fatalf("unexpected KV paths: %q",listed)}
-    fields:=invokeCLI("","secrets","fields","--project",project,"--mount","kv","--path","database","--dir",projectRoot)
+    fields:=invokeCLI("","secrets","fields","--project",project,"--path","database","--dir",projectRoot)
     if strings.TrimSpace(fields)!="password" {t.Fatalf("unexpected KV fields: %q",fields)}
-    selected:=invokeCLI("1\n1\n","secrets","add","--project",project,"--mount","kv",
+    selected:=invokeCLI("1\n1\n","secrets","add","--project",project,
         "--service","app","--name","database_password","--dir",projectRoot)
     if !strings.Contains(selected,"OpenBao secret reference configured") {t.Fatalf("KV association failed: %s",selected)}
     checked:=invokeCLI("","secrets","check","--project",project,"--dir",projectRoot)
     if !strings.Contains(checked,"1 OpenBao secret references verified"){t.Fatalf("KV reference verification failed: %s",checked)}
+
+    mustRun(adminEnv,bao,"kv","put","-mount=kv","projects/"+project+"/infrastructure","password="+sharedSecret)
+    // The same versioned KV snapshot delivers explicit files and real
+    // environment variables. Shared infrastructure has its own overlay.
+    cfg,err:=config.Load(projectRoot)
+    if err!=nil{t.Fatal(err)}
+    cfg.OpenBao.Secrets=append(cfg.OpenBao.Secrets,
+        openbao.Reference{Service:"app",Name:"database_env",Path:"database",Field:"password",Environment:"DATABASE_PASSWORD"},
+        openbao.Reference{Service:"db",Name:"database_env",Path:"infrastructure",Field:"password",Environment:"POSTGRES_PASSWORD"})
+    if err:=config.Save(projectRoot,cfg);err!=nil{t.Fatal(err)}
+    infraPath:=filepath.Join(projectRoot,"deploy","infrastructure","compose.yml")
+    if err:=os.MkdirAll(filepath.Dir(infraPath),0755);err!=nil{t.Fatal(err)}
+    infraCompose:=`name: "${PROJECT_NAME}-infrastructure"
+services:
+  db:
+    image: nginx:1.27-alpine
+    healthcheck:
+      test: ["CMD", "true"]
+      interval: 1s
+      timeout: 1s
+      retries: 5
+`
+    if err:=os.WriteFile(infraPath,[]byte(infraCompose),0644);err!=nil{t.Fatal(err)}
 
     applicationDigest:=mustRun(nil,"docker","image","inspect","--format","{{index .RepoDigests 0}}","nginx:1.27-alpine")
     httpListener,err:=net.Listen("tcp","127.0.0.1:0");if err!=nil{t.Fatal(err)}
@@ -218,6 +262,8 @@ listener "unix" {
             _=ExecRunner{}.Run(context.Background(),projectRoot,env,"docker","compose","--env-file",envFile,
                 "-f",filepath.Join(projectRoot,"deploy","compose.yml"),"down","--remove-orphans")
         }
+        _=ExecRunner{}.Run(context.Background(),projectRoot,cleanupController.environment(release,"blue"),"docker",
+            "compose","--env-file",envFile,"-f",infraPath,"down","--volumes","--remove-orphans")
         edgeRoot:=filepath.Join(filepath.Dir(projectRoot),"edge")
         _=ExecRunner{}.Run(context.Background(),projectRoot,cleanupController.environment(release,"blue"),"docker",
             "compose","--env-file",filepath.Join(edgeRoot,".env"),"-f",filepath.Join(edgeRoot,"compose.yml"),
@@ -255,16 +301,25 @@ listener "unix" {
         return mustRun(nil,"docker","exec",container,"cat","/run/secrets/database_password")
     }
 
+    containerEnv:=func(composeProject,service,key string)string{
+        t.Helper()
+        id:=mustRun(nil,"docker","ps","-q","--filter","label=com.docker.compose.project="+composeProject,"--filter","label=com.docker.compose.service="+service)
+        if id==""{t.Fatal("missing container for environment verification")}
+        return mustRun(nil,"docker","exec",id,"printenv",key)
+    }
     invokeCLI("","deploy","--dir",projectRoot,"--release",releaseFile,"--env-file",envFile)
     probe()
     if actual:=slotSecret("blue");actual!=firstSecret{t.Fatalf("blue did not mount initial KV secret")}
+    if containerEnv(project+"-blue","app","DATABASE_PASSWORD")!=firstSecret||containerEnv(project+"-infrastructure","db","POSTGRES_PASSWORD")!=sharedSecret{t.Fatal("initial environment delivery failed")}
     mustRun(adminEnv,bao,"kv","put","-mount=kv","projects/"+project+"/database","password="+secondSecret)
     invokeCLI("","secrets","reconcile","--project",project,"--dir",projectRoot)
     probe()
     if actual:=slotSecret("green");actual!=secondSecret{t.Fatalf("green did not receive rotated KV secret")}
+    if containerEnv(project+"-green","app","DATABASE_PASSWORD")!=secondSecret||containerEnv(project+"-infrastructure","db","POSTGRES_PASSWORD")!=sharedSecret{t.Fatal("environment rotation failed")}
     invokeCLI("","rollback","--project",project,"--dir",projectRoot,"--env-file",envFile)
     probe()
     if actual:=slotSecret("blue");actual!=firstSecret{t.Fatalf("rollback did not preserve old secret")}
+    if containerEnv(project+"-blue","app","DATABASE_PASSWORD")!=firstSecret||containerEnv(project+"-infrastructure","db","POSTGRES_PASSWORD")!=sharedSecret{t.Fatal("rollback changed shared infrastructure or lost retained environment")}
     invokeCLI("","secrets","reconcile","--project",project,"--dir",projectRoot)
     if actual:=slotSecret("blue");actual!=firstSecret{t.Fatalf("reconciliation undid explicit rollback")}
 }

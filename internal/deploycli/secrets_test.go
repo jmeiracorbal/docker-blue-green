@@ -17,7 +17,7 @@ func TestSecretCheckUsesManagedProxyEndpoint(t *testing.T) {
     root:=t.TempDir()
     cfg:=config.Document{Version:1,Project:"bluegreenclitest001",
         Routes:[]config.Route{{Host:"api.example.com",Service:"api",Port:80}},
-        OpenBao:&config.OpenBao{Mount:"kv",Secrets:[]openbao.Reference{{
+        OpenBao:&config.OpenBao{Address:"https://bao.example.invalid",Mount:"kv",Secrets:[]openbao.Reference{{
             Service:"api",Name:"database_password",Path:"database",Field:"password",
         }}},
     }
@@ -26,8 +26,8 @@ func TestSecretCheckUsesManagedProxyEndpoint(t *testing.T) {
     if err:=config.SaveIngress(root,cfg.Routes);err!=nil{t.Fatal(err)}
     var output bytes.Buffer
     err:=checkSecrets([]string{"check","--dir",root},&output)
-    if err==nil || !strings.Contains(err.Error(),"access OpenBao Proxy socket"){
-        t.Fatalf("expected unprovisioned proxy error: %v",err)
+    if err==nil || !strings.Contains(err.Error(),"has not been enrolled"){
+        t.Fatalf("expected missing enrollment error: %v",err)
     }
     if output.Len()!=0{t.Fatal("unexpected output")}
 }
@@ -44,9 +44,10 @@ func TestSecretAddCreatesAndExtendsManifest(t *testing.T) {
     prepareProject(t,root,"api")
     if err:=config.Save(root,config.Document{Version:1,Project:"myapp",
         Routes:[]config.Route{{Host:"api.example.com",Service:"api",Port:80}},
+        OpenBao:&config.OpenBao{Address:"https://bao.example.invalid",Mount:"kv"},
     });err!=nil{t.Fatal(err)}
     if err:=config.SaveIngress(root,[]config.Route{{Host:"api.example.com",Service:"api",Port:80}});err!=nil{t.Fatal(err)}
-    args:=[]string{"add","--dir",root,"--project","myapp","--mount","kv","--service","api",
+    args:=[]string{"add","--dir",root,"--project","myapp","--service","api",
         "--name","database_password","--path","database","--field","password"}
     var out bytes.Buffer
     if err:=checkSecrets(args,&out);err!=nil{t.Fatal(err)}
@@ -64,18 +65,14 @@ func TestSecretAddCreatesAndExtendsManifest(t *testing.T) {
         t.Fatal("legacy secrets.json must not be generated")
     }
 }
-func TestGuidedOpenBaoSetup(t *testing.T) {
-    answers:=strings.NewReader("https://openbao.example.com:8200\ndeploy\n/secure/role_id\n/secure/secret_id\n")
-    var prompts bytes.Buffer
-    p,err:=promptProxyProvision("myapp",answers,&prompts)
-    if err!=nil{t.Fatal(err)}
-    if p.Project!="myapp" || p.ServerURL!="https://openbao.example.com:8200" || p.DeployUser!="deploy" ||
-        p.RoleIDFile!="/secure/role_id" || p.SecretIDFile!="/secure/secret_id" {
-        t.Fatalf("incorrect wizard result: %+v",p)
-    }
-    if !strings.Contains(prompts.String(),"AppRole") {t.Fatal("setup prompts are incomplete")}
-    if _,err:=promptProxyProvision("myapp",strings.NewReader("http://insecure\ndeploy\n/role\n/secret\n"),&bytes.Buffer{});err==nil{
-        t.Fatal("accepted insecure OpenBao server")
+func TestRemovedSecretsSetupAndMountFlagsAreRejected(t *testing.T) {
+    for _,args:=range [][]string{
+        {"setup","--project","myapp"},
+        {"add","--mount","kv"},
+        {"list","--mount","kv"},
+        {"fields","--mount","kv"},
+    }{
+        if err:=checkSecrets(args,&bytes.Buffer{});err==nil{t.Fatalf("accepted obsolete command: %v",args)}
     }
 }
 
@@ -85,9 +82,9 @@ func TestDiscoveryRequiresAuthorizedKVScope(t *testing.T) {
     if err:=config.Save(root,config.Document{Version:1,Project:"myapp"});err!=nil{t.Fatal(err)}
     var out bytes.Buffer
     err:=checkSecrets([]string{"list","--dir",root},&out)
-    if err==nil || !strings.Contains(err.Error(),"--mount"){t.Fatalf("KV mount was guessed: %v",err)}
+    if err==nil || !strings.Contains(err.Error(),"configure the OpenBao HTTPS origin"){t.Fatalf("missing project contract was accepted: %v",err)}
     if out.Len()!=0{t.Fatal("unexpected discovery output")}
-    err=checkSecrets([]string{"fields","--project","../foreign","--dir",root,"--mount","kv","--path","database"},&out)
+    err=checkSecrets([]string{"fields","--project","../foreign","--dir",root,"--path","database"},&out)
     if err==nil{t.Fatal("accepted cross-project scope")}
 }
 func TestChooseKVPathAndField(t *testing.T) {
@@ -110,7 +107,7 @@ func TestSecretPlanIsNonMutatingAndNeedsNoOpenBaoConnection(t *testing.T){
     root:=t.TempDir()
     prepareProject(t,root,"api")
     cfg:=config.Document{Version:1,Project:"myapp",
-        OpenBao:&config.OpenBao{Mount:"kv",Secrets:[]openbao.Reference{{
+        OpenBao:&config.OpenBao{Address:"https://bao.example.invalid",Mount:"kv",Secrets:[]openbao.Reference{{
             Service:"api",Name:"database_password",Path:"database",Field:"password",
         }}},
     }
