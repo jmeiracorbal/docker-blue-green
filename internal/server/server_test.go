@@ -113,61 +113,48 @@ func (r *edgeRunner) Run(_ context.Context, _ string, _ []string, name string, a
 	return nil
 }
 
-func TestPrepareProjectSharedEdgeAndRetry(t *testing.T) {
-	ctx := context.Background()
-	home := t.TempDir()
-	r := &edgeRunner{}
-	settings := map[string]string{"CADDY_ACME_EMAIL":"admin@example.invalid","HTTP_PORT":"18080","HTTPS_PORT":"18443"}
-	root, err := prepareProject(ctx, home, "first", settings, r)
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(root, ".env")
-	original, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(original), "CADDY_ACME_EMAIL=admin@example.invalid") {
-		t.Fatalf("unexpected settings: %s", original)
-	}
-	extra := append(append([]byte{}, original...), []byte("APP_MODE=production\n")...)
-	if err := os.WriteFile(path, extra, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := prepareProject(ctx, home, "first", settings, r); err != nil {
-		t.Fatal(err)
-	}
-	after, _ := os.ReadFile(path)
-	if !bytes.Equal(after, extra) {
-		t.Fatal("existing project environment overwritten")
-	}
-	second, err := prepareProject(ctx, home, "second", nil, r)
-	if err != nil {
-		t.Fatal(err)
-	}
-	other, _ := os.ReadFile(filepath.Join(second, ".env"))
-	if !bytes.Equal(other, original) {
-		t.Fatal("second project did not reuse shared Edge")
-	}
-	if _, err := prepareProject(ctx, home, "conflict", map[string]string{"HTTP_PORT":"19080"}, r); err == nil {
-		t.Fatal("conflicting port accepted")
-	}
-	if _, err := os.Stat(filepath.Join(filepath.Dir(root), "conflict", ".env")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("created conflicting project environment")
-	}
-	r.fail = true
-	if _, err := prepareProject(ctx, home, "retry", nil, r); err == nil {
-		t.Fatal("expected Docker error")
-	}
-	r.fail = false
-	if _, err := prepareProject(ctx, home, "retry", nil, r); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"edge", "../outside", "", "invalid/name"} {
-		if _, err := prepareProject(ctx, home, name, nil, r); err == nil {
-			t.Fatalf("accepted invalid project %q", name)
-		}
-	}
+func TestPrepareProjectRequiresConfiguredHost(t *testing.T){
+    ctx:=context.Background()
+    home:=t.TempDir()
+    runner:=&edgeRunner{}
+    settings:=map[string]string{"CADDY_ACME_EMAIL":"admin@example.invalid","HTTP_PORT":"18080","HTTPS_PORT":"18443"}
+    if _,err:=prepareProject(home,"first");err==nil{t.Fatal("project implicitly configured the host")}
+    if len(runner.calls)!=0{t.Fatal("unexpected Docker operations")}
+    project:=filepath.Join(home,".local","share","docker-blue-green","first")
+    if _,err:=os.Stat(project);!errors.Is(err,os.ErrNotExist){t.Fatal("created project on an unconfigured host")}
+    if err:=prepareHostEdge(ctx,home,settings,runner);err!=nil{t.Fatal(err)}
+    calls:=len(runner.calls)
+    if calls==0{t.Fatal("host configuration did not provision Edge")}
+    root,err:=prepareProject(home,"first")
+    if err!=nil{t.Fatal(err)}
+    path:=filepath.Join(root,".env")
+    original,err:=os.ReadFile(path)
+    if err!=nil{t.Fatal(err)}
+    if !strings.Contains(string(original),"CADDY_ACME_EMAIL=admin@example.invalid"){t.Fatal("shared settings missing")}
+    extra:=append(append([]byte{},original...),[]byte("APP_MODE=production\n")...)
+    if err:=os.WriteFile(path,extra,0600);err!=nil{t.Fatal(err)}
+    if _,err:=prepareProject(home,"first");err!=nil{t.Fatal(err)}
+    after,err:=os.ReadFile(path)
+    if err!=nil||!bytes.Equal(after,extra){t.Fatal("existing project environment overwritten")}
+    second,err:=prepareProject(home,"second")
+    if err!=nil{t.Fatal(err)}
+    other,err:=os.ReadFile(filepath.Join(second,".env"))
+    if err!=nil||!bytes.Equal(other,original){t.Fatal("second project did not reuse host settings")}
+    if len(runner.calls)!=calls{t.Fatal("project registration reconciled Edge")}
+    conflict:=strings.Replace(string(original),"HTTP_PORT=18080","HTTP_PORT=19080",1)
+    if conflict==string(original){t.Fatal("test fixture did not contain HTTP port")}
+    if err:=os.WriteFile(filepath.Join(second,".env"),[]byte(conflict),0600);err!=nil{t.Fatal(err)}
+    if _,err:=prepareProject(home,"second");err==nil{t.Fatal("accepted conflicting project environment")}
+    if err:=prepareHostEdge(ctx,home,map[string]string{"HTTP_PORT":"19080"},runner);err==nil{t.Fatal("accepted conflicting host settings")}
+    for _,name:=range []string{"edge","bluegreen-openbao","../outside","","invalid/name"}{
+        if _,err:=prepareProject(home,name);err==nil{t.Fatalf("accepted invalid project %q",name)}
+    }
+}
+
+func TestRemovedServerCommandsRejected(t *testing.T){
+    for _,args:=range [][]string{{"setup"},{"project"},{"edge"},{"authorize"},{"openbao","ingress"},{"openbao","bootstrap"}}{
+        if err:=Run(context.Background(),args,&bytes.Buffer{});err==nil||(!strings.Contains(err.Error(),"unknown server command")&&!strings.Contains(err.Error(),"usage: bluegreen server openbao unseal")){t.Fatalf("obsolete server command was not rejected by the public dispatcher: %v (%v)",args,err)}
+    }
 }
 
 func TestPrepareProjectRejectsSymlinkDirectory(t *testing.T) {
@@ -175,7 +162,17 @@ func TestPrepareProjectRejectsSymlinkDirectory(t *testing.T) {
 	if err := os.Symlink(t.TempDir(), filepath.Join(home, ".local")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := prepareProject(context.Background(), home, "demo", nil, &edgeRunner{}); err == nil {
+	if _, err := prepareProject(home, "demo"); err == nil {
 		t.Fatal("accepted redirected home directory")
 	}
+}
+
+func TestPrepareHostEdgeRetry(t *testing.T){
+    home:=t.TempDir()
+    runner:=&edgeRunner{fail:true}
+    settings:=map[string]string{"CADDY_ACME_EMAIL":"admin@example.invalid"}
+    if err:=prepareHostEdge(context.Background(),home,settings,runner);err==nil{t.Fatal("host provisioning ignored Docker failure")}
+    runner.fail=false
+    if err:=prepareHostEdge(context.Background(),home,settings,runner);err!=nil{t.Fatal(err)}
+    if _,err:=prepareProject(home,"demo");err!=nil{t.Fatal(err)}
 }

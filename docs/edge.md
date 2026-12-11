@@ -6,7 +6,7 @@ The engine installs and reconciles Edge under the sibling directory `edge` of th
 
 The host-wide lock serializes provisioning and route publication across independent projects. Existing project names and hostnames are checked before updates. Divergent host-wide settings are rejected rather than overwriting other projects' configuration. Deploying a new project never upgrades the shared Caddy version.
 
-The shared Edge environment uses: `CADDY_IMAGE`, `CADDY_ACME_EMAIL`, `DEPLOY_NETWORK`, `HTTP_PORT` and `HTTPS_PORT`. The first project establishes these settings; later projects must agree. Changes to shared configuration or Caddy versions are separate, explicit infrastructure operations.
+The shared Edge environment uses: `CADDY_IMAGE`, `CADDY_ACME_EMAIL`, `DEPLOY_NETWORK`, `HTTP_PORT` and `HTTPS_PORT`. Server configuration establishes these settings before any project exists. Project registration only copies the established host settings and rejects conflicting project environments. Changes to shared configuration or Caddy versions are separate, explicit infrastructure operations.
 
 Application infrastructure Compose files must not contain their own `caddy` service. An application service that should be reachable through Edge must declare its routing under `x-bluegreen.ingress` in `deploy/compose.yml` and connect to the shared Docker network. The generated route targets the selected application's Blue/Green network alias.
 

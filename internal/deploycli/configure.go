@@ -157,7 +157,7 @@ func Configure(args []string, input io.Reader, output io.Writer, revision string
         }else if !errors.Is(statErr,os.ErrNotExist){return statErr}
     }
     code:=""
-    if *connect || (*envFile!="" && cfg.OpenBao==nil && interactive) {
+    if *connect {
         code,err=ask("Server connection code: ")
         if err!=nil{return err}
         address,err:=openbao.ConnectionOrigin(code,cfg.Project)

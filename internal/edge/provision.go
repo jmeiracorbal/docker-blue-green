@@ -1,6 +1,7 @@
 package edge
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -8,32 +9,19 @@ import (
 	"path/filepath"
 )
 
-// PrepareProject creates the initial non-secret project environment from the
-// existing shared Edge contract, or establishes that contract for the first
-// project. Explicit overrides may not change existing settings.
-func (m Manager) PrepareProject(ctx context.Context, path string, requested map[string]string) error {
-	if m.Runner == nil {
-		return errors.New("Edge runner is required")
-	}
-	values, existing, err := loadProvisioningSettings(path)
-	if err != nil {
-		return err
-	}
-	shared, _, err := loadProvisioningSettings(filepath.Join(m.Root, ".env"))
-	if err != nil {
-		return err
-	}
-	if !existing {
-		values = shared
-	}
-	values,err=provisioningSettings(values,requested)
-	if err!=nil{return err}
-	if err := m.ensure(ctx, values); err != nil {
-		return err
-	}
-	if existing {
-		return nil
-	}
+// PrepareProject copies the existing host contract without provisioning Edge.
+// Only PrepareHost may establish or reconcile the shared infrastructure.
+func (m Manager) PrepareProject(path string)error{
+    shared,ready,err:=loadProvisioningSettings(filepath.Join(m.Root,".env"))
+    if err!=nil{return err}
+    if !ready{return errors.New("shared Edge is not configured; configure the server first")}
+    values,existing,err:=loadProvisioningSettings(path)
+    if err!=nil{return err}
+    if existing{
+        if !bytes.Equal(encodeEnv(values),encodeEnv(shared)){return errors.New("project environment conflicts with existing Edge settings")}
+        return nil
+    }
+    values=shared
 	// Do not overwrite another process's file or any existing application
 	// variables. A completed Edge setup can be reused after interruption.
 	f, err := os.CreateTemp(filepath.Dir(path), ".project-env-")
