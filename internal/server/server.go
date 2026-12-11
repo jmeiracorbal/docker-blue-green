@@ -29,11 +29,35 @@ var accountPattern = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,30}$`)
 
 func Run(ctx context.Context, args []string, input io.Reader, out io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: bluegreen server setup|project|authorize|openbao")
+		return errors.New("usage: bluegreen server configure|invite|openbao")
 	}
 	switch args[0] {
-	case "openbao":
-		return runOpenBao(ctx,args[1:],out)
+	case "configure":
+        return configureServer(ctx,args[1:],out)
+    case "invite":
+        return inviteProject(ctx,args[1:],out)
+    case "openbao":
+        return runOpenBao(ctx,args[1:],input,out)
+    case "edge":
+        flags:=flag.NewFlagSet("server edge",flag.ContinueOnError)
+        flags.SetOutput(out)
+        email:=flags.String("acme-email","","shared Edge ACME contact")
+        if err:=flags.Parse(args[1:]);err!=nil{return err}
+        if flags.NArg()!=0{return errors.New("invalid shared Edge arguments")}
+        home,err:=currentHome()
+        if err!=nil{return err}
+        runner:=deploy.ExecRunner{}
+        if err:=checkDocker(ctx,runner);err!=nil{return err}
+        base,err:=prepareBase(home)
+        if err!=nil{return err}
+        unlock,err:=lockDirectory(base)
+        if err!=nil{return err}
+        defer unlock()
+        root:=filepath.Join(base,"edge")
+        if err:=directory(root,true);err!=nil{return err}
+        settings:=map[string]string{}
+        if *email!=""{settings["CADDY_ACME_EMAIL"]=*email}
+        return (edge.Manager{Root:root,Runner:runner}).PrepareHost(ctx,settings)
 	case "setup":
 		flags := flag.NewFlagSet("server setup", flag.ContinueOnError)
 		flags.SetOutput(out)
@@ -313,16 +337,8 @@ func prepareProject(ctx context.Context, home, name string, settings map[string]
 	if err := (config.Document{Version: 1, Project: name}).Validate(false); err != nil {
 		return "", err
 	}
-	if err := directory(home, false); err != nil {
-		return "", err
-	}
-	base := home
-	for _, part := range []string{".local", "share", "docker-blue-green"} {
-		base = filepath.Join(base, part)
-		if err := directory(base, true); err != nil {
-			return "", err
-		}
-	}
+	base,err:=prepareBase(home)
+	if err!=nil{return "",err}
 	unlock, err := lockDirectory(base)
 	if err != nil {
 		return "", err
@@ -414,4 +430,18 @@ func writePrivateFile(path string, data []byte) error {
 	}
 	defer dir.Close()
 	return dir.Sync()
+}
+
+func prepareBase(home string)(string,error){
+	if err := directory(home, false); err != nil {
+		return "", err
+	}
+	base := home
+	for _, part := range []string{".local", "share", "docker-blue-green"} {
+		base = filepath.Join(base, part)
+		if err := directory(base, true); err != nil {
+			return "", err
+		}
+	}
+	return base,nil
 }

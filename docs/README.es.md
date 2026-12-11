@@ -120,7 +120,7 @@ Para bloquear una fusión por un error, el responsable del repositorio debe conf
 
 ### Secretos de aplicación opcionales mediante OpenBao
 
-El instalador provisiona OpenBao gestionado por defecto o integra una instancia externa. El consumo de secretos de aplicación es opcional. El desarrollador declara nombres y dirección HTTPS antes de la PR, y siembra los valores desde local después de fusionar y preparar el servidor. La [guía de inicio](getting-started.md) y el [ciclo de vida de los secretos](secrets.es.md) describen el flujo, entrega por entorno o archivos, rotación y rollback. Los secrets de GitHub se gestionan por separado.
+El instalador provisiona OpenBao gestionado por defecto o integra una instancia externa. El consumo de secretos de aplicación es opcional. Primero se provisiona el servidor; el administrador invita al proyecto, el desarrollador vincula y declara los nombres antes de la PR, y siembra los valores desde local después de fusionar. La [guía de inicio](getting-started.md) y el [ciclo de vida de los secretos](secrets.es.md) describen el flujo, entrega por entorno o archivos, rotación y rollback. Los secrets de GitHub se gestionan por separado.
 
 ### Selección declarativa de runners de CI
 

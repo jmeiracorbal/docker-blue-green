@@ -106,11 +106,12 @@ func TestWriterKVv2CASIdempotenceAndUpdates(t *testing.T) {
 }
 
 func TestWriterRejectsInsecureConnectionAndNoCredential(t *testing.T) {
-	t.Setenv("BAO_WRITER_FILE","")
+	t.Setenv("HOME",t.TempDir())
+	t.Setenv("BAO_WRITER_FILE","must-not-be-used")
 	t.Setenv("BAO_TOKEN","ambient-token")
 	t.Setenv("BAO_TOKEN_PATH",filepath.Join(t.TempDir(),"missing"))
 	if _,err:=NewWriter("http://localhost:8200","myapi");err==nil{t.Fatal("accepted HTTP")}
-	if _,err:=NewWriter("https://localhost:8200","myapi");err==nil||!strings.Contains(err.Error(),"BAO_WRITER_FILE"){t.Fatal("accepted ambient authentication")}
+	if _,err:=NewWriter("https://localhost:8200","myapi");err==nil||!strings.Contains(err.Error(),"not connected"){t.Fatal("accepted ambient authentication")}
 }
 
 func TestWriterNeverLeaksValuesInErrors(t *testing.T) {
@@ -143,12 +144,9 @@ func setWriterTestEnvironment(t *testing.T, server *httptest.Server) {
 	pemBytes := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: parsed.Raw})
 	path := filepath.Join(t.TempDir(), "ca.pem")
 	if err := os.WriteFile(path, pemBytes, 0600); err != nil { t.Fatal(err) }
-	credential:=filepath.Join(t.TempDir(),"writer.json")
-	raw,err:=json.Marshal(WriterCredential{Project:"myapi",Address:server.URL,RoleID:"fixture-role-id",SecretID:"fixture-secret-id"})
-	if err!=nil{t.Fatal(err)}
-	if err:=os.WriteFile(credential,raw,0600);err!=nil{t.Fatal(err)}
-	t.Setenv("BAO_WRITER_FILE",credential)
-	t.Setenv("BAO_CACERT", path)
+	t.Setenv("HOME",t.TempDir())
+	if err:=saveLocalCredential(WriterCredential{Project:"myapi",Address:server.URL,RoleID:"fixture-role-id",SecretID:"fixture-secret-id"});err!=nil{t.Fatal(err)}
+	t.Setenv("SSL_CERT_FILE",path)
 }
 
 func TestWriterAuthenticatesWithBoundCredentialAndRevokes(t *testing.T){

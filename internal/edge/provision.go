@@ -26,32 +26,8 @@ func (m Manager) PrepareProject(ctx context.Context, path string, requested map[
 	if !existing {
 		values = shared
 	}
-	// A new host has no established settings. Defaults are the explicit
-	// initial configuration; there is no implicit adoption of other proxies.
-	if values == nil {
-		values = map[string]string{
-			"DEPLOY_NETWORK": "bluegreen",
-			"CADDY_IMAGE": "caddy:2.10.2-alpine",
-			"CADDY_ACME_EMAIL": "",
-			"HTTP_PORT": "80",
-			"HTTPS_PORT": "443",
-		}
-		for key, value := range requested {
-			if _, ok := values[key]; !ok {
-				return fmt.Errorf("unknown Edge setting %s", key)
-			}
-			values[key] = value
-		}
-	} else {
-		for key, value := range requested {
-			if current, ok := values[key]; !ok || current != value {
-				return fmt.Errorf("requested %s conflicts with existing Edge settings", key)
-			}
-		}
-	}
-	if err := validateSettings(values); err != nil {
-		return err
-	}
+	values,err=provisioningSettings(values,requested)
+	if err!=nil{return err}
 	if err := m.ensure(ctx, values); err != nil {
 		return err
 	}
@@ -103,4 +79,41 @@ func loadProvisioningSettings(path string) (map[string]string, bool, error) {
 		return nil, false, err
 	}
 	return values, true, nil
+}
+
+func (m Manager) PrepareHost(ctx context.Context,requested map[string]string)error{
+    values,_,err:=loadProvisioningSettings(filepath.Join(m.Root,".env"))
+    if err!=nil{return err}
+    values,err=provisioningSettings(values,requested)
+    if err!=nil{return err}
+    return m.ensure(ctx,values)
+}
+func provisioningSettings(values,requested map[string]string)(map[string]string,error){
+	// A new host has no established settings. Defaults are the explicit
+	// initial configuration; there is no implicit adoption of other proxies.
+	if values == nil {
+		values = map[string]string{
+			"DEPLOY_NETWORK": "bluegreen",
+			"CADDY_IMAGE": "caddy:2.10.2-alpine",
+			"CADDY_ACME_EMAIL": "",
+			"HTTP_PORT": "80",
+			"HTTPS_PORT": "443",
+		}
+		for key, value := range requested {
+			if _, ok := values[key]; !ok {
+				return nil, fmt.Errorf("unknown Edge setting %s", key)
+			}
+			values[key] = value
+		}
+	} else {
+		for key, value := range requested {
+			if current, ok := values[key]; !ok || current != value {
+				return nil, fmt.Errorf("requested %s conflicts with existing Edge settings", key)
+			}
+		}
+	}
+	if err := validateSettings(values); err != nil {
+		return nil, err
+	}
+    return values,nil
 }

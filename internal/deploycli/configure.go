@@ -2,6 +2,7 @@ package deploycli
 
 import (
     "bufio"
+    "context"
     "errors"
     "flag"
     "fmt"
@@ -35,11 +36,11 @@ func Configure(args []string, input io.Reader, output io.Writer, revision string
     deployKnownHosts:=flags.String("deploy-known-hosts","","verified OpenSSH known_hosts line")
     deployDisabled:=flags.Bool("deploy-disabled",false,"disable remote deployment")
     ciRunnerLabels:=flags.String("ci-runner-labels","","comma-separated GitHub Actions runner labels")
-    baoAddress:=flags.String("openbao-url","","HTTPS OpenBao origin, recorded before publication")
+    connect:=flags.Bool("connect",false,"read a server connection code from input")
     envFile:=flags.String("env-file","","local dotenv file whose field names are declared, not uploaded")
     envService:=flags.String("env-service","","Compose service using the declared dotenv fields")
     if err:=flags.Parse(args);err!=nil{return err}
-    if flags.NArg()!=0{return errors.New("usage: bluegreen configure [--dir PATH] [--project NAME] [--host HOST --service SERVICE --port PORT] [--registry-host HOST --registry-repository PATH --registry-username USER] [--deploy-host HOST --deploy-user USER --deploy-port PORT --deploy-known-hosts KEY] [--ci-runner-labels LABEL1,LABEL2] [--openbao-url HTTPS_ORIGIN] [--env-file FILE --env-service SERVICE]")}
+    if flags.NArg()!=0{return errors.New("usage: bluegreen configure [--dir PATH] [--project NAME] [--host HOST --service SERVICE --port PORT] [--registry-host HOST --registry-repository PATH --registry-username USER] [--deploy-host HOST --deploy-user USER --deploy-port PORT --deploy-known-hosts KEY] [--ci-runner-labels LABEL1,LABEL2] [--connect] [--env-file FILE --env-service SERVICE]")}
 
     cfg,err:=config.Load(*dir)
     if err!=nil{return err}
@@ -137,7 +138,7 @@ func Configure(args []string, input io.Reader, output io.Writer, revision string
         cfg.CI=&config.CI{RunnerLabels:labels}
     }
     // The local dotenv is only inspected when the developer explicitly opts
-    // in. Do not contact the server or persist values during configuration.
+    // in. Only the invitation exchange contacts the server; no dotenv values are transmitted.
     if interactive && *envFile=="" && cfg.OpenBao==nil {
         candidate:=filepath.Join(*dir,".env")
         if info,statErr:=os.Lstat(candidate);statErr==nil {
@@ -149,24 +150,25 @@ func Configure(args []string, input io.Reader, output io.Writer, revision string
                 *envFile=candidate
                 *envService,err=ask("Compose service using these fields: ")
                 if err!=nil{return err}
-                *baoAddress,err=ask("Planned OpenBao HTTPS origin: ")
-                if err!=nil{return err}
+                *connect=true
             case "no":
             default:return errors.New("answer yes or no for dotenv declaration")
             }
         }else if !errors.Is(statErr,os.ErrNotExist){return statErr}
     }
-    if *baoAddress!="" {
-        if err:=openbao.ValidateOrigin(*baoAddress);err!=nil{return err}
-        if cfg.OpenBao==nil {
-            cfg.OpenBao=&config.OpenBao{Mount:openbao.KVMount}
-        }
-        cfg.OpenBao.Address=strings.TrimRight(*baoAddress,"/")
+    code:=""
+    if *connect || (*envFile!="" && cfg.OpenBao==nil && interactive) {
+        code,err=ask("Server connection code: ")
+        if err!=nil{return err}
+        address,err:=openbao.ConnectionOrigin(code,cfg.Project)
+        if err!=nil{return err}
+        if cfg.OpenBao==nil{cfg.OpenBao=&config.OpenBao{Address:address,Mount:openbao.KVMount}}
+        if cfg.OpenBao.Address!=address{return errors.New("connection code points to a different server")}
     }
     if (*envFile=="")!=(*envService==""){return errors.New("provide --env-file and --env-service together")}
     var environmentUpdate *config.EnvironmentDeclaration
     if *envFile!="" {
-        if cfg.OpenBao==nil||cfg.OpenBao.Address==""{return errors.New("configure --openbao-url before declaring dotenv fields")}
+        if cfg.OpenBao==nil||cfg.OpenBao.Address==""{return errors.New("connect to the server before declaring dotenv fields (configure --connect)")}
         _,names,err:=readDotenv(*envFile,true)
         if err!=nil{return err}
         update,err:=config.DeclareEnvironment(*dir,*envService,*envFile,names,cfg.OpenBao.Secrets)
@@ -181,6 +183,7 @@ func Configure(args []string, input io.Reader, output io.Writer, revision string
     // Validate both managed workflows before changing the project contract.
     workflowUpdates,err:=scaffold.PrepareWorkflowUpdate(*dir,cfg.CI,revision)
     if err!=nil{return err}
+    if code!=""{if err:=openbao.Connect(context.Background(),code,cfg.Project,cfg.OpenBao.Address);err!=nil{return err}}
     if environmentUpdate!=nil{if err:=environmentUpdate.Save();err!=nil{return err}}
     if err:=config.SaveIngress(*dir,cfg.Routes);err!=nil{return err}
     if err:=config.Save(*dir,cfg);err!=nil{return err}

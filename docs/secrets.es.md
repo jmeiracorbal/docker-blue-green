@@ -4,59 +4,36 @@
 
 Los secrets de GitHub autentican SSH y OCI. OpenBao almacena valores de aplicación e infraestructura. Son responsabilidades independientes: CI comprueba referencias y presencia de credenciales, nunca los valores de aplicación.
 
-## 1. Repositorio local: declarar el contrato
+## 1. Servidor: aprovisionar infraestructura e invitar
 
-Antes del commit, declarar la dirección HTTPS y los nombres para cada servicio:
+Ejecutar el instalador de servidor antes de registrar proyectos. OpenBao gestionado requiere DNS y TLS confiable; el modo externo utiliza una instancia HTTPS existente. El almacenamiento gestionado Raft de nodo único, en `/var/lib/bluegreen/openbao`, no proporciona alta disponibilidad.
 
-```bash
-bluegreen configure --openbao-url https://bao.example.com --env-file .env --env-service api
-```
-
-Seleccionar el archivo apropiado para cada servicio. Solo se leen nombres. El Compose generado elimina la dependencia del env_file local seleccionado y conserva las correspondencias explícitas, como POSTGRES_PASSWORD alimentado desde DB_PASSWORD. No modifica el Compose original ni el dotenv. Se puede utilizar una plantilla sin valores si no se necesita retirar un env_file del Compose. El aprovisionamiento integrado usa el mount KV v2 `kv`.
-
-Ejemplo en `deploy/bluegreen.yml`:
-
-```yaml
-openbao:
-  address: https://bao.example.com
-  mount: kv
-  secrets:
-    - service: api
-      name: database_password
-      path: env/api
-      field: DATABASE_PASSWORD
-      environment: DATABASE_PASSWORD
-```
-
-El campo `environment` selecciona explícitamente una variable de entorno del contenedor. Sin él, la referencia se entrega como archivo de solo lectura. Las variables pueden pertenecer a la aplicación o a la infraestructura compartida; los archivos se entregan a servicios de aplicación.
-
-Ejecutar `bluegreen config check`, commitear, abrir PR, configurar los secrets de GitHub y fusionar. Nunca versionar los valores dotenv, archivos de escritura ni credenciales productivas. Un proyecto sin referencias no consulta valores de OpenBao.
-
-## 2. Servidor: aprovisionar OpenBao
-
-Ejecutar el instalador de servidor como administrador. Elegir OpenBao gestionado (predeterminado) o externo. La dirección debe coincidir con la declarada localmente. El gestionado utiliza `--openbao-domain HOST`; el externo, `--external-openbao HTTPS_ORIGIN` y un archivo de token administrativo autorizado (`--admin-token-file FILE`). Ambos emplean las mismas identidades y proxy de ejecución.
-
-El modo gestionado instala Raft persistente de nodo único en `/var/lib/bluegreen/openbao`, una red dedicada compartida solo con Edge y administración en loopback. El dominio DNS debe apuntar al servidor. Edge termina TLS y reenvía únicamente los endpoints de autenticación e importación mediante TLS verificado; no publica las API administrativas. DNS y emisión de certificados son prerrequisitos.
-
-La primera inicialización necesita una ubicación de recuperación explícita (`--recovery-file FILE`) en un directorio propiedad de root con permisos 0700, fuera de los directorios gestionados. El archivo 0600 contiene cinco fragmentos Shamir (umbral de tres) y el token root inicial. Custodiarlos y distribuirlos offline de forma independiente. El motor no conserva el token root en su estado gestionado. Tras un reinicio, el administrador desbloquea expresamente:
+El administrador designa un archivo de recuperación protegido (directorio root 0700, archivo 0600) con cinco fragmentos Shamir, umbral tres y token root inicial, o un archivo de token administrativo para una instancia existente. El motor no conserva el token administrativo. Custodiar el material offline y proteger las copias. Después de un reinicio que selle OpenBao, desbloquear expresamente con `sudo bluegreen server openbao unseal --recovery-file FILE`.
 
 ```bash
-sudo bluegreen server openbao unseal --recovery-file FILE
+sudo bluegreen server invite miapi
 ```
 
-Raft de nodo único no proporciona alta disponibilidad. Proteger las copias y el almacenamiento. La renovación del certificado TLS interno es explícita. Una instancia externa requiere HTTPS confiable y permisos administrativos para crear o verificar el mount, políticas y AppRoles.
+El servidor prepara el proyecto, la identidad de lectura, el proxy y el temporizador, y emite una credencial de escritura individual mediante Response Wrapping de OpenBao. El código de conexión caduca en 15 minutos y es de un solo uso. Transferirlo por un canal seguro; no se exporta ningún JSON de escritura. El material administrativo debe estar disponible al emitir invitaciones.
 
-El instalador crea una identidad de lectura para el proxy y otra de escritura para la importación, ambas acotadas al proyecto. Instala el proxy y el temporizador. Genera un JSON de escritura en el directorio protegido junto al archivo de recuperación o token administrativo; `--writer-file FILE` especifica su ubicación. Transferir únicamente ese JSON al desarrollador por un canal seguro. Contiene las credenciales AppRole vinculadas al proyecto y su dirección, no el token root. Repetir la instalación conserva las identidades y rechaza configuraciones divergentes.
+## 2. Repositorio local: declarar el contrato
+
+```bash
+bluegreen init
+bluegreen configure
+```
+
+Seleccionar el archivo dotenv y el servicio y pegar el código cuando se solicite. Para configuración explícita, utilizar `bluegreen configure --connect --env-file .env --env-service api` con el código por stdin. El cliente valida HTTPS y la ruta de emisión, consume el código, comprueba la autenticación y guarda su credencial protegida fuera de Git. La dirección del backend procede del servidor; únicamente se versionan nombres y referencias.
+
+El Compose generado elimina la dependencia del env_file local seleccionado y conserva las correspondencias explícitas. Las referencias con `environment` se entregan como variables; las demás, como archivos de solo lectura bajo /run/secrets. Ejecutar `bluegreen config check`, commitear, abrir PR, configurar los secrets de GitHub y fusionar.
 
 ## 3. Repositorio local: sembrar valores
 
-Después de fusionar la PR y preparar el servidor, conservar el JSON de escritura fuera de Git, propiedad del usuario y con permisos 0600.
-
 ```bash
-BAO_WRITER_FILE="$HOME/.config/bluegreen/miapi-writer.json" bluegreen secrets import --env-file .env
+bluegreen secrets import --env-file .env
 ```
 
-El importador utiliza la dirección persistida, sin SSH ni CLI de OpenBao local. Se autentica, muestra nombres y destinos para confirmar, escribe mediante CAS de KV v2 y revoca el token temporal. El archivo AppRole emitido por el instalador es la única credencial de importación; no hay que generar ni proporcionar tokens manualmente. Para una CA privada, indicar el certificado confiable mediante `BAO_CACERT`. Los campos no declarados se rechazan antes de conectar. Repetir valores idénticos no crea versiones adicionales; cambiar valores requiere `--update`. Las escrituras en rutas de varios servicios no forman una transacción global. No se modifica ningún archivo versionado.
+El cliente utiliza la conexión guardada, se autentica automáticamente, confirma nombres, escribe mediante CAS de KV v2 y revoca el token temporal. Para certificados privados, establecer la confianza TLS del sistema operativo. Los campos no declarados se rechazan antes de conectar. Repetir valores idénticos no crea versiones adicionales; cambiar valores requiere `--update`. Las escrituras de varios servicios no forman una transacción global. No se modifica ningún archivo versionado.
 
 ## 4. Release y ejecución
 

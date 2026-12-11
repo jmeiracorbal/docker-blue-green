@@ -4,59 +4,36 @@
 
 GitHub Actions secrets authenticate SSH and OCI access. OpenBao stores application and infrastructure values. These are separate trust boundaries: CI validates references and credential presence, never real application values.
 
-## 1. Local repository: declare the contract
+## 1. Server: configure shared infrastructure and invite
 
-Before committing, use the installed client to declare the HTTPS address and names for each service:
+Run the server installer before creating a project. Managed OpenBao uses a host DNS name with trusted TLS; the external mode uses an existing HTTPS instance. The host configuration is independent of projects. Managed storage is single-node persistent Raft under `/var/lib/bluegreen/openbao`, not high availability.
 
-```bash
-bluegreen configure --openbao-url https://bao.example.com --env-file .env --env-service api
-```
-
-Select the appropriate dotenv file for each service. Only names are read. The generated Compose replaces the selected local env_file dependency and preserves explicit variable mappings, such as POSTGRES_PASSWORD sourced from DB_PASSWORD. The original source Compose and dotenv are unchanged. Names-only templates are suitable when there is no corresponding env_file to remove. The installer-managed contract uses the KV v2 mount `kv`.
-
-Example declaration in `deploy/bluegreen.yml`:
-
-```yaml
-openbao:
-  address: https://bao.example.com
-  mount: kv
-  secrets:
-    - service: api
-      name: database_password
-      path: env/api
-      field: DATABASE_PASSWORD
-      environment: DATABASE_PASSWORD
-```
-
-The optional `environment` field explicitly selects container environment delivery; a reference without it is a read-only file secret. Environment references may target application or shared infrastructure services. Explicit file secrets target application services.
-
-Run `bluegreen config check`, commit, open a PR, configure the GitHub secrets and merge. Never commit dotenv values, writer files or production credentials. Projects without OpenBao references do not resolve application secrets.
-
-## 2. Deployment server: provision the backend
-
-Run the server installer as administrator and choose managed OpenBao (default) or external OpenBao. The project's planned address must match the chosen HTTPS origin. Managed mode uses `--openbao-domain HOST`; external mode uses `--external-openbao HTTPS_ORIGIN` and an authorized administrator token file (`--admin-token-file FILE`). Both use the same scoped enrollment and runtime proxy.
-
-Managed mode installs persistent single-node Raft storage at `/var/lib/bluegreen/openbao`, uses a dedicated network shared only with Edge, and binds administration to host loopback. The configured DNS domain points to the host. Edge terminates public TLS and forwards only the authenticated import-related KV and AppRole endpoints over verified upstream TLS; administration endpoints are not published. DNS and certificate issuance remain prerequisites.
-
-The first initialization requires an explicit recovery destination (`--recovery-file FILE`) in an administrator-owned mode-0700 directory outside engine-managed paths. The generated mode-0600 bundle contains five Shamir shares (threshold three) and the initial root token. Distribute and protect these offline under independent custody; the engine does not keep a root token in its managed state. After a restart, the administrator explicitly unseals:
+The administrator designates a protected recovery file (root-owned directory 0700, file 0600) for five Shamir shares with threshold three and the initial root token, or an authorized administrator token file for an existing instance. Custody remains outside managed engine state. After a sealed restart, explicitly unseal with `sudo bluegreen server openbao unseal --recovery-file FILE`. Protect backups and keep recovery material offline when not needed.
 
 ```bash
-sudo bluegreen server openbao unseal --recovery-file FILE
+sudo bluegreen server invite miapi
 ```
 
-OpenBao is single-node, not HA. Protect backups and host storage. Internal TLS certificate renewal is explicit. External enrollment requires a trusted HTTPS instance and authority to create or verify the KV mount, policies and AppRoles.
+The server prepares the project directory, project-scoped reader role, proxy and reconciliation timer, and issues a per-client writer SecretID using native OpenBao Response Wrapping. The connection code expires in 15 minutes and can be consumed only once. Transfer it securely. The administrator credential file must be available when issuing invitations. No writer file is exported.
 
-The installer creates one read-only runtime identity and one write-scoped import identity per project. It installs the OpenBao proxy and reconciliation timer. The writer JSON is generated in the administrator's protected directory beside the recovery or admin token file by default; `--writer-file FILE` selects its exact destination. Transfer only the writer JSON securely to the developer. It contains project/address-bound AppRole credentials, not a root token. Keep it outside Git. Reinstallation with identical settings preserves identities and refuses divergent configuration.
+## 2. Local repository: declare the contract
+
+```bash
+bluegreen init
+bluegreen configure
+```
+
+Select the dotenv file and service, then paste the server connection code when prompted. For explicit configuration, use `bluegreen configure --connect --env-file .env --env-service api` and supply the code on stdin. The client verifies the wrapping creation path and HTTPS, consumes the code, checks AppRole authentication and saves its own protected credential outside Git. Only names and reference mappings are saved in the project contract; the backend origin comes from enrollment. Never commit dotenv values or credentials.
+
+The generated Compose removes the selected local env_file dependency and preserves explicit aliases. References with `environment` deliver environment variables; other references deliver read-only files under /run/secrets. Validate with `bluegreen config check`, commit, open a PR, configure GitHub secrets and merge.
 
 ## 3. Local repository: seed values
 
-Keep the writer JSON owned by the developer with mode 0600, outside the repository. After merging and provisioning the server:
-
 ```bash
-BAO_WRITER_FILE="$HOME/.config/bluegreen/miapi-writer.json" bluegreen secrets import --env-file .env
+bluegreen secrets import --env-file .env
 ```
 
-The importer uses the stored address, no SSH and no local OpenBao CLI. It authenticates, shows field names and destination paths for confirmation, writes declared values using KV v2 CAS and revokes its temporary token. The installer-issued AppRole file is the only import credential; no manual token creation or entry is needed. For a private CA set `BAO_CACERT` to the trusted certificate. Undeclared fields fail before contacting OpenBao. Identical repeated imports create no extra KV version; changes require `--update`. Writes to different service paths are not a single transaction. No tracked files are modified.
+The client automatically authenticates using the saved project connection, previews variable names, writes using KV v2 CAS and revokes the temporary token. Use operating-system TLS trust for private certificates. Undeclared fields fail before connecting. Repeated identical imports do not create new versions; changed values require `--update`. Writes across service paths are not a single transaction. No tracked files change.
 
 ## 4. Release and runtime
 

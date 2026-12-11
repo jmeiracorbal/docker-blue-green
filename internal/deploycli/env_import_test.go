@@ -2,6 +2,8 @@ package deploycli
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"fmt"
 	"encoding/json"
 	"encoding/pem"
 	"net/http"
@@ -118,7 +120,7 @@ func TestImportWritesOnceWithoutChangingReferences(t *testing.T) {
 	// The configured endpoint is authoritative, regardless of shell settings.
 	t.Setenv("BAO_ADDR", "https://must-not-be-used.invalid")
 	setImportWriterCredential(t,server.URL,"fixture-role-id","fixture-secret-id")
-	t.Setenv("BAO_CACERT", ca)
+	t.Setenv("SSL_CERT_FILE", ca)
 	args := []string{"--dir", root, "--env-file", envFile}
 	var out bytes.Buffer
 	for i := 0; i < 2; i++ {
@@ -189,9 +191,13 @@ func dotenvReferences(service string,names []string) []openbao.Reference {
 
 func setImportWriterCredential(t *testing.T,address,role,secret string){
 	t.Helper()
-	path:=filepath.Join(t.TempDir(),"writer.json")
+	home:=t.TempDir()
+	t.Setenv("HOME",home)
+	dir:=filepath.Join(home,".config","bluegreen","connections")
+	if err:=os.MkdirAll(dir,0700);err!=nil{t.Fatal(err)}
+	key:=sha256.Sum256([]byte(strings.TrimRight(address,"/")+"\x00myapi"))
+	path:=filepath.Join(dir,fmt.Sprintf("myapi-%x.json",key))
 	raw,err:=json.Marshal(openbao.WriterCredential{Project:"myapi",Address:address,RoleID:role,SecretID:secret})
 	if err!=nil{t.Fatal(err)}
 	if err:=os.WriteFile(path,raw,0600);err!=nil{t.Fatal(err)}
-	t.Setenv("BAO_WRITER_FILE",path)
 }

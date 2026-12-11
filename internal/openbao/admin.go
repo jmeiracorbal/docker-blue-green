@@ -62,6 +62,9 @@ func openHostAdmin() (HostConfig, *adminClient, func(), error) {
 }
 
 func (a *adminClient) request(ctx context.Context, method,path string, body any) ([]byte,int,error) {
+    return a.requestWithWrap(ctx,method,path,body,"")
+}
+func (a *adminClient) requestWithWrap(ctx context.Context,method,path string,body any,ttl string)([]byte,int,error){
 	var reader io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
@@ -71,6 +74,7 @@ func (a *adminClient) request(ctx context.Context, method,path string, body any)
 	req,err := http.NewRequestWithContext(ctx,method,a.base+"/v1/"+path,reader)
 	if err != nil { return nil,0,errors.New("invalid OpenBao administration request") }
 	req.Header.Set("X-Vault-Request","true")
+	if ttl!=""{req.Header.Set("X-Vault-Wrap-TTL",ttl)}
 	if body != nil { req.Header.Set("Content-Type","application/json") }
 	if a.token != "" { req.Header.Set("X-Vault-Token",a.token) }
 	res,err:=a.http.Do(req)

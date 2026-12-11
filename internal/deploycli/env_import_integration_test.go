@@ -115,7 +115,7 @@ path "auth/token/revoke-self" {
 	envFile := filepath.Join(project, "selected.env")
 	if err := os.WriteFile(envFile, []byte("DATABASE_PASSWORD=import-test-one\n"), 0600); err != nil { t.Fatal(err) }
 	declareImportFixture(t,project,address,"DATABASE_PASSWORD")
-	t.Setenv("BAO_CACERT", caPath)
+	t.Setenv("SSL_CERT_FILE", caPath)
 	setImportWriterCredential(t,address,roleID,secretID)
 	args := []string{"--dir", project, "--env-file", envFile}
 	var out bytes.Buffer

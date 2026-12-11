@@ -60,7 +60,7 @@ func importSecrets(args []string, input io.Reader, out io.Writer) (result error)
 	cfg,err:=config.Load(*dir)
 	if err!=nil{return err}
 	if err:=matchProject(cfg,"");err!=nil{return err}
-	if cfg.OpenBao==nil{return errors.New("declare the OpenBao HTTPS address and dotenv references using bluegreen configure before committing")}
+	if cfg.OpenBao==nil{return errors.New("connect to the server and declare dotenv references using bluegreen configure")}
 	if err:=cfg.ValidateApplicationServices(*dir);err!=nil{return err}
 	values,names,err:=readDotenv(*envFile,false)
 	if err!=nil{return err}
@@ -69,15 +69,15 @@ func importSecrets(args []string, input io.Reader, out io.Writer) (result error)
 	paths:=make([]string,0,len(groups))
 	for path:=range groups{paths=append(paths,path)}
 	sort.Strings(paths)
-	if _,err:=fmt.Fprintf(out,"Project: %s\nOpenBao: %s\n",cfg.Project,cfg.OpenBao.Address);err!=nil{return err}
+	if _,err:=fmt.Fprintf(out,"Project: %s\n",cfg.Project);err!=nil{return err}
 	for _,path:=range paths{
 		fields:=make([]string,0,len(groups[path]))
 		for name:=range groups[path]{fields=append(fields,name)}
 		sort.Strings(fields)
-		if _,err:=fmt.Fprintf(out,"%s/data/projects/%s/%s: %s\n",cfg.OpenBao.Mount,cfg.Project,path,strings.Join(fields,", "));err!=nil{return err}
+		if _,err:=fmt.Fprintf(out,"%s: %s\n",strings.TrimPrefix(path,"env/"),strings.Join(fields,", "));err!=nil{return err}
 	}
 	if *update{if _,err:=fmt.Fprintln(out,"Existing fields may be updated (CAS enabled).");err!=nil{return err}}
-	if _,err:=fmt.Fprint(out,"Transmit these declared fields to OpenBao? Type yes to confirm: ");err!=nil{return err}
+	if _,err:=fmt.Fprint(out,"Import these environment variables? Type yes to confirm: ");err!=nil{return err}
 	answer,err:=bufio.NewReader(input).ReadString('\n')
 	if err!=nil&&!(errors.Is(err,io.EOF)&&answer!=""){return errors.New("import cancelled: confirmation not received")}
 	if strings.TrimSpace(answer)!="yes"{return errors.New("import cancelled")}
@@ -89,7 +89,7 @@ func importSecrets(args []string, input io.Reader, out io.Writer) (result error)
 			return fmt.Errorf("import %s failed: %w",path,err)
 		}
 	}
-	_,err=fmt.Fprintf(out,"OpenBao import complete: %d fields across %d declared paths. Repository unchanged.\n",len(names),len(paths))
+	_,err=fmt.Fprintf(out,"Imported %d variables across %d services. Repository unchanged.\n",len(names),len(paths))
 	return err
 }
 

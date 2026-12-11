@@ -112,17 +112,17 @@ The installer verifies the selected architecture's binary against its SHA-256 ma
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/jmeiracorbal/docker-blue-green/main/installer.sh | sudo bash -s -- \
-  --server --canary --user deploy --project miapi \
+  --server --canary --user deploy \
   --public-key-file ci-key.pub --acme-email admin@example.com
 ```
 
 The stable and canary channels select the target version; they do not automatically replace a different installed engine. Published releases must contain the installer-compatible binary assets and `SHA256SUMS`.
 
-For a new host, the installer configures Docker's signed APT repository, installs Docker Engine, Compose and OpenSSH, and delegates account and project provisioning to the Go CLI. Existing operational Docker and SSH installations are preserved. Incomplete or conflicting runtime installations require explicit administration; packages, data, existing binary versions, SSH policies and project environments are not silently replaced. Repeating installation with the same release and settings is supported. A different installed binary requires an explicit upgrade procedure; the installer rejects it before changing host packages or project settings. The acceptance job exercises the real APT bootstrap on disposable Ubuntu 24.04 AMD64 and ARM64 runners after removing their preinstalled runtime, retries a partially provisioned host, authenticates over SSH and verifies repeated installation. The job supplies locally built release assets instead of publishing test releases. Debian and Ubuntu 22.04 support is not covered by this acceptance matrix.
+For a new host, the installer configures Docker's signed APT repository, installs Docker Engine, Compose and OpenSSH, and delegates host configuration to the Go CLI. Existing operational Docker and SSH installations are preserved. Incomplete or conflicting runtime installations require explicit administration; packages, data, existing binary versions, SSH policies and project environments are not silently replaced. Repeating installation with the same release and settings is supported. A different installed binary requires an explicit upgrade procedure; the installer rejects it before changing host packages or project settings. The acceptance job exercises the real APT bootstrap on disposable Ubuntu 24.04 AMD64 and ARM64 runners after removing their preinstalled runtime, retries a partially provisioned host, authenticates over SSH and verifies repeated installation. The job supplies locally built release assets instead of publishing test releases. Debian and Ubuntu 22.04 support is not covered by this acceptance matrix.
 
 Docker group membership is effectively root access. Use a single dedicated deployment account per host. Configure application-specific values, DNS and the GitHub secrets separately. The installer does not perform an application deployment.
 
-The server installer selects managed OpenBao by default, or an external HTTPS origin. Managed mode uses `--openbao-domain bao.example.com`, persistent single-node Raft storage, a loopback-only administration listener and the existing shared Edge for authenticated HTTPS imports. External mode uses `--external-openbao https://bao.example.com`. The installer provisions project-scoped reader/writer identities, the proxy and reconciliation timer, and creates a protected writer credential for the developer. Managed initialization requires administrator-controlled recovery material (`--recovery-file FILE`); an initialized instance may use `--admin-token-file FILE`. External enrollment requires the latter. The administrator retains recovery material offline and explicitly unseals after a restart. DNS and certificate issuance remain prerequisites. See the [onboarding guide](docs/getting-started.md) and [secrets lifecycle](docs/secrets.md).
+The server installer selects managed OpenBao by default, or an external HTTPS origin. Managed mode uses `--openbao-domain bao.example.com`, persistent single-node Raft storage, a loopback-only administration listener and the existing shared Edge for authenticated HTTPS imports. External mode uses `--external-openbao https://bao.example.com`. The installer provisions the shared backend without registering a project. A subsequent `sudo bluegreen server invite miapi` enrolls the project and generates a one-use connection code. Managed initialization requires administrator-controlled recovery material (`--recovery-file FILE`); an initialized instance may use `--admin-token-file FILE`. External enrollment requires the latter. The administrator retains recovery material offline and explicitly unseals after a restart. DNS and certificate issuance remain prerequisites. See the [onboarding guide](docs/getting-started.md) and [secrets lifecycle](docs/secrets.md).
 
 ### Release binaries
 
@@ -148,31 +148,15 @@ A SHA-256 checksum detects corruption or unexpected content; the manifest must i
 
 ### Prepare the deployment server
 
-The Go CLI can prepare the deployment account and project environment on a Linux host with Docker Engine, Compose v2 and OpenSSH already installed. The installer automates the operating-system bootstrap.
+The Linux server installer configures shared infrastructure before any application project exists. Its Go operation is `server configure`. Create a dedicated Ed25519 SSH key pair on a trusted administration machine and transfer only the public key to the server. Keep the private key for the application's `SERVER_SSH_PRIVATE_KEY` repository secret.
 
-Create a dedicated Ed25519 SSH key pair on a trusted administration machine. Transfer **only the public key** to the server. Keep the private key for the application's `SERVER_SSH_PRIVATE_KEY` repository secret.
-
-Run the account provisioning command with administrative privileges, using an installed CLI accessible to the deployment account:
+Register each project after server configuration:
 
 ```bash
-sudo bluegreen server setup --user deploy --public-key-file /path/to/ci-key.pub
+sudo bluegreen server invite miapi
 ```
 
-The command creates a missing account, adds it to the Docker group and installs the public key without replacing existing authorized keys or changing their restrictions. Docker group membership grants effective root privileges. Select a dedicated, trusted account; do not use a system account. The command does not change the SSH daemon's listening port, authentication policy or host keys.
-
-Next, run the project preparation command as that account:
-
-```bash
-sudo runuser -u deploy -- bluegreen server project --project miapi --acme-email admin@example.com
-```
-
-The project identifier must match the application's declarative contract. This command prepares `~/.local/share/docker-blue-green/miapi/.env` and reconciles the shared Edge using the deployment engine's existing Edge manager. The first project establishes the host-wide network, Caddy image, ACME identity and ports. Subsequent projects reuse the shared settings automatically:
-
-```bash
-sudo runuser -u deploy -- bluegreen server project --project anotherapi
-```
-
-Use the same deployment account for every project on the host. Existing project environments are preserved, including application-specific values. Conflicting shared settings, unsafe paths and non-local Docker contexts are rejected. The command is repeatable and does not deploy application containers or change existing routes. Configure any application-specific environment values, DNS and GitHub credentials separately.
+The project identifier must match the application contract. This operation creates the project environment and scoped runtime identity, then issues a one-use connection code valid for 15 minutes. The developer pastes it in `bluegreen configure`; it is not a reusable credential. Keep the administrator recovery material protected and available when generating invitations. Existing project environments and shared infrastructure are preserved. No application containers are deployed.
 
 ### Build from source
 
@@ -406,12 +390,12 @@ validation integrations later.
 The project contract contains the HTTPS address, KV mount and references, never the secret values. Before committing, declare the selected dotenv field names for each service. After merging and preparing the server, import the values directly over HTTPS from the local repository:
 
 ```bash
-bluegreen configure --openbao-url https://bao.example.com --env-file .env --env-service api
+bluegreen configure # paste the server connection code and declare dotenv fields
 # Commit, push, merge, configure the GitHub secrets and provision the server.
-BAO_WRITER_FILE="$HOME/.config/bluegreen/miapi-writer.json" bluegreen secrets import --env-file .env
+bluegreen secrets import --env-file .env
 ```
 
-The installer-generated credential is provided securely by the administrator, outside Git. The import never modifies the repository. During deployment the project-local read-only proxy resolves the declared references. Dotenv references are delivered as container environment variables; explicit file references remain available at `/run/secrets/<name>`. Application rollback retains its previous secret snapshot. Shared infrastructure credentials require explicit deployment for changes and are not rolled back with the application. Privileged Docker access can inspect environment values, so restrict the deployment account. See [secrets lifecycle](docs/secrets.md) ([Spanish](docs/secrets.es.md)) for the complete contract and validation boundaries.
+The server invitation is consumed by the client, which stores its credential securely outside Git. The import never modifies the repository. During deployment the project-local read-only proxy resolves the declared references. Dotenv references are delivered as container environment variables; explicit file references remain available at `/run/secrets/<name>`. Application rollback retains its previous secret snapshot. Shared infrastructure credentials require explicit deployment for changes and are not rolled back with the application. Privileged Docker access can inspect environment values, so restrict the deployment account. See [secrets lifecycle](docs/secrets.md) ([Spanish](docs/secrets.es.md)) for the complete contract and validation boundaries.
 
 ## Required Blue-Green validation
 

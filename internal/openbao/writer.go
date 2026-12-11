@@ -32,60 +32,62 @@ type WriterCredential struct {
 	SecretID string `json:"secret_id"`
 }
 
-// NewWriter uses only the explicit, repository-declared HTTPS origin.
-// Only the installer-issued project AppRole is accepted. No ambient login
-// session discovery, and never persist credentials in Git.
-func NewWriter(address,project string) (*Writer, error) {
-	if err:=ValidateOrigin(address);err!=nil{return nil,err}
-	if !projectName.MatchString(project){return nil,errors.New("invalid OpenBao writer project")}
-	credentialPath:=os.Getenv("BAO_WRITER_FILE")
-	if credentialPath==""{return nil,errors.New("BAO_WRITER_FILE must identify the installer-issued project credential")}
-	transport:=http.DefaultTransport.(*http.Transport).Clone()
-	transport.TLSClientConfig=&tls.Config{MinVersion:tls.VersionTLS12}
-	if caPath:=os.Getenv("BAO_CACERT");caPath!=""{
-		info,err:=os.Lstat(caPath)
-		if err!=nil||!info.Mode().IsRegular(){return nil,errors.New("BAO_CACERT must identify a regular PEM file")}
-		caData,err:=os.ReadFile(caPath)
-		if err!=nil{return nil,errors.New("cannot read OpenBao CA certificate")}
-		pool:=x509.NewCertPool()
-		if !pool.AppendCertsFromPEM(caData){return nil,errors.New("invalid OpenBao CA certificate")}
-		transport.TLSClientConfig.RootCAs=pool
-	}
-	writer:=&Writer{
-		http:&http.Client{Transport:transport,Timeout:15*time.Second,
-			CheckRedirect:func(*http.Request,[]*http.Request)error{return errors.New("OpenBao redirects are forbidden")}},
-		base:strings.TrimRight(address,"/"),
-	}
-	raw,err:=readLocalCredential(credentialPath)
-	if err!=nil{return nil,err}
-	var credential WriterCredential
-	decoder:=json.NewDecoder(bytes.NewReader(raw));decoder.DisallowUnknownFields()
-	if err:=decoder.Decode(&credential);err!=nil||credential.Project!=project||strings.TrimRight(credential.Address,"/")!=writer.base||
-		!identityPattern.MatchString(credential.RoleID)||!identityPattern.MatchString(credential.SecretID){
-		return nil,errors.New("writer credential does not match the project and configured OpenBao address")
-	}
-	var trailing any
-	if err:=decoder.Decode(&trailing);err!=io.EOF{return nil,errors.New("invalid writer credential document")}
-	ctx,cancel:=context.WithTimeout(context.Background(),15*time.Second)
-	defer cancel()
-	body,err:=json.Marshal(map[string]string{"role_id":credential.RoleID,"secret_id":credential.SecretID})
-	if err!=nil{return nil,err}
-	req,err:=http.NewRequestWithContext(ctx,http.MethodPost,writer.base+"/v1/auth/approle/login",bytes.NewReader(body))
-	if err!=nil{return nil,errors.New("cannot construct writer authentication request")}
-	req.Header.Set("Content-Type","application/json")
-	data,status,err:=writer.request(req)
-	if err!=nil{return nil,err}
-	var response struct{Auth struct{ClientToken string `json:"client_token"`} `json:"auth"`}
-	if status!=http.StatusOK||json.Unmarshal(data,&response)!=nil||response.Auth.ClientToken==""||strings.ContainsAny(response.Auth.ClientToken," \t\r\n"){
-		return nil,errors.New("project writer authentication failed")
-	}
-	writer.token=response.Auth.ClientToken
-	return writer,nil
+// NewWriter uses only the project connection established by configure.
+func NewWriter(address,project string)(*Writer,error){
+    path,err:=credentialPath(address,project,false)
+    if err!=nil{return nil,err}
+    raw,err:=readLocalCredential(path)
+    if err!=nil{return nil,err}
+    var credential WriterCredential
+    decoder:=json.NewDecoder(bytes.NewReader(raw));decoder.DisallowUnknownFields()
+    if err:=decoder.Decode(&credential);err!=nil||credential.Project!=project||strings.TrimRight(credential.Address,"/")!=strings.TrimRight(address,"/")||
+        !identityPattern.MatchString(credential.RoleID)||!identityPattern.MatchString(credential.SecretID){
+        return nil,errors.New("stored connection does not match the project and server")
+    }
+    var trailing any
+    if err:=decoder.Decode(&trailing);err!=io.EOF{return nil,errors.New("invalid stored connection")}
+    client,err:=newWriterHTTP()
+    if err!=nil{return nil,err}
+    writer:=&Writer{http:client,base:strings.TrimRight(address,"/")}
+    ctx,cancel:=context.WithTimeout(context.Background(),15*time.Second)
+    defer cancel()
+    if err:=writer.authenticate(ctx,credential);err!=nil{client.CloseIdleConnections();return nil,err}
+    return writer,nil
+}
+func newWriterHTTP()(*http.Client,error){
+    transport:=http.DefaultTransport.(*http.Transport).Clone()
+    transport.TLSClientConfig=&tls.Config{MinVersion:tls.VersionTLS12}
+    if path:=os.Getenv("SSL_CERT_FILE");path!=""{
+        info,err:=os.Lstat(path)
+        if err!=nil||!info.Mode().IsRegular(){return nil,errors.New("invalid system TLS trust file")}
+        raw,err:=os.ReadFile(path)
+        if err!=nil{return nil,errors.New("cannot read system TLS trust file")}
+        pool:=x509.NewCertPool()
+        if !pool.AppendCertsFromPEM(raw){return nil,errors.New("invalid system TLS trust certificates")}
+        transport.TLSClientConfig.RootCAs=pool
+    }
+    return &http.Client{Transport:transport,Timeout:15*time.Second,
+        CheckRedirect:func(*http.Request,[]*http.Request)error{return errors.New("OpenBao redirects are forbidden")}},nil
+}
+func (writer *Writer) authenticate(ctx context.Context,credential WriterCredential)error{
+    body,err:=json.Marshal(map[string]string{"role_id":credential.RoleID,"secret_id":credential.SecretID})
+    if err!=nil{return err}
+    req,err:=http.NewRequestWithContext(ctx,http.MethodPost,writer.base+"/v1/auth/approle/login",bytes.NewReader(body))
+    if err!=nil{return errors.New("cannot construct writer authentication request")}
+    req.Header.Set("Content-Type","application/json")
+    data,status,err:=writer.request(req)
+    if err!=nil{return err}
+    var response struct{Auth struct{ClientToken string `json:"client_token"`} `json:"auth"`}
+    if status!=http.StatusOK||json.Unmarshal(data,&response)!=nil||response.Auth.ClientToken==""||strings.ContainsAny(response.Auth.ClientToken," \t\r\n"){
+        return errors.New("project writer authentication failed")
+    }
+    writer.token=response.Auth.ClientToken
+    return nil
 }
 
 func readLocalCredential(path string)([]byte,error){
 	f,err:=os.OpenFile(path,os.O_RDONLY|syscall.O_NOFOLLOW,0)
-	if err!=nil{return nil,errors.New("cannot open protected OpenBao credential")}
+	if err!=nil{return nil,errors.New("project connection unavailable; configure it with a server connection code")}
 	defer f.Close()
 	info,err:=f.Stat()
 	if err!=nil||!info.Mode().IsRegular()||info.Mode().Perm()!=0600||info.Size()>16<<10{

@@ -122,7 +122,7 @@ To actually prevent merging when checks fail, configure a GitHub branch ruleset 
 
 ### Optional OpenBao application secrets
 
-The server installer provisions managed OpenBao by default, or enrolls an external instance. Application secret consumption is opt-in. The developer declares dotenv references and the HTTPS address before the PR, then seeds the values locally after merge and server provisioning. See the [onboarding guide](getting-started.md) and [secrets lifecycle](secrets.md) for the complete flow, environment/file delivery, rotation and rollback. GitHub repository secrets are separate.
+The server installer provisions managed OpenBao by default, or enrolls an external instance. Application secret consumption is opt-in. The server is provisioned first; the administrator invites the project, the developer connects and declares dotenv references before the PR, and seeds values locally after merge. See the [onboarding guide](getting-started.md) and [secrets lifecycle](secrets.md) for the complete flow, environment/file delivery, rotation and rollback. GitHub repository secrets are separate.
 
 ### CI runner selection in the project contract
 

@@ -152,24 +152,18 @@ arch=$(dpkg --print-architecture)
 asset=bluegreen-linux-$arch
 bash "$root/scripts/build-release.sh" "$version" "$tmp/release"
 ssh-keygen -q -t ed25519 -N "" -f "$tmp/ci-key"
-# Finalize a consumer contract before the server exists. It contains no values.
+# Prepare a local consumer without declaring a backend before the server exists.
 consumer="$tmp/consumer"
 mkdir "$consumer"
 "$tmp/release/$asset" init --dir "$consumer"
 # The developer supplies the real service healthcheck and ingress contract.
 cp "$root/tests/fixtures/openbao-demo/deploy/compose.yml" "$consumer/deploy/compose.yml"
 printf '%s\n' APP_TOKEN= > "$tmp/declaration.env"
-"$tmp/release/$asset" configure --dir "$consumer" --project first \
-    --host app.localhost --service app --port 80 \
-    --registry-host ghcr.io --registry-repository ci/first --registry-username ci \
-    --openbao-url https://bao.localhost --env-file "$tmp/declaration.env" --env-service app
-"$tmp/release/$asset" config check --dir "$consumer"
-cp "$consumer/deploy/bluegreen.yml" "$tmp/contract.original"
 install_release() {
-    local assets=$1 selected=$2 project=$3
-    shift 3
+    local assets=$1 selected=$2
+    shift 2
     sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT bash "$script" --execute-installer "$assets" \
-        --server --version "$selected" --user "$account" --project "$project" \
+        --server --version "$selected" --user "$account" \
         --public-key-file "$tmp/ci-key.pub" --recovery-file "$recovery" --openbao-domain bao.localhost "$@" </dev/null
 }
 expect_error() {
@@ -186,14 +180,14 @@ expect_error() {
 # A corrupt binary must fail before installing packages or creating accounts.
 cp -a "$tmp/release" "$tmp/corrupt"
 printf 'corrupt' >> "$tmp/corrupt/$asset"
-expect_error "Binary integrity check failed" install_release "$tmp/corrupt" "$version" first --acme-email ci@example.invalid
+expect_error "Binary integrity check failed" install_release "$tmp/corrupt" "$version" --acme-email ci@example.invalid
 ! command -v docker >/dev/null
 ! getent passwd "$account" >/dev/null
 test ! -e "$binary"
 
 # Interrupt the first provisioning at a real configuration boundary: after
 # packages, verified binary and account exist, but before Edge is established.
-expect_error "Edge requires CADDY_ACME_EMAIL" install_release "$tmp/release" "$version" first
+expect_error "Edge requires CADDY_ACME_EMAIL" install_release "$tmp/release" "$version"
 test -x "$binary"
 sudo test ! -e "$base/first/.env"
 docker --version
@@ -205,7 +199,7 @@ sudo test -d /run/sshd
 test "$(sudo stat -c '%u' /run/sshd)" = 0
 sudo /usr/sbin/sshd -t
 # Rerun the same installer against the partially prepared machine.
-install_release "$tmp/release" "$version" first --acme-email ci@example.invalid
+install_release "$tmp/release" "$version" --acme-email ci@example.invalid
 test "$(sudo stat -c '%u:%a' "$binary")" = 0:755
 test "$(sudo stat -c '%U:%a' "$home/.ssh/authorized_keys")" = "$account:600"
 test "$(sudo cat "$home/.ssh/authorized_keys" | wc -l)" = 1
@@ -218,6 +212,10 @@ bao_id=$(sudo docker compose -f "$bao_root/compose.yml" ps -q openbao)
 health=$(sudo curl --silent --show-error --cacert "$bao_root/tls/ca.pem" https://127.0.0.1:8200/v1/sys/health)
 jq -e '.initialized == true and .sealed == false' <<< "$health"
 test "$(sudo stat -c '%u:%a' "$recovery")" = 0:600
+sudo test ! -e "$base/first"
+sudo test ! -e /etc/bluegreen/openbao-host/projects
+first_code=$(sudo "$binary" server invite first | sed -n 's/^Connection code: //p')
+[[ "$first_code" == bg1.* ]]
 test "$(sudo stat -c '%u:%a' /etc/bluegreen)" = 0:755
 test "$(sudo stat -c '%u:%a' /etc/bluegreen/openbao)" = 0:755
 test "$(sudo stat -c '%u:%G:%a' /etc/bluegreen/openbao/first)" = "0:$(id -gn "$account"):750"
@@ -234,9 +232,10 @@ bao_ca=$(sudo sha256sum "$bao_root/tls/ca.pem")
 # Preserve actual existing configuration, credentials and installed binary.
 sudo runuser -u "$account" -- sh -c 'printf "%s\n" APP_MODE=production >> "$1"' sh "$base/first/.env"
 before=$(sudo sha256sum "$binary" "$base/first/.env" "$home/.ssh/authorized_keys")
-install_release "$tmp/release" "$version" first --acme-email ci@example.invalid
+install_release "$tmp/release" "$version" --acme-email ci@example.invalid
 test "$(sudo sha256sum "$binary" "$base/first/.env" "$home/.ssh/authorized_keys")" = "$before"
-install_release "$tmp/release" "$version" second
+second_code=$(sudo "$binary" server invite second | sed -n 's/^Connection code: //p')
+[[ "$second_code" == bg1.* ]]
 test "$(sudo docker compose -f "$bao_root/compose.yml" ps -q openbao)" = "$bao_id"
 test "$(sudo sha256sum "$bao_root/tls/ca.pem")" = "$bao_ca"
 sudo systemctl is-active --quiet bluegreen-openbao-second.service
@@ -253,18 +252,27 @@ for attempt in {1..30}; do
 done
 test -s "$public_ca"
 test "$(curl --silent --cacert "$public_ca" --output /dev/null --write-out '%{http_code}' https://bao.localhost/v1/sys/health)" = 404
-sudo python3 "$root/tests/integration/test-openbao-enrollment.py" "$recovery_dir" "$public_ca"
-sudo install -m 0600 -o "$(id -u)" -g "$(id -g)" "$recovery_dir/first-writer.json" "$tmp/first-writer.json"
+# Test real one-use delivery and exact path validation, then import with no BAO credentials.
+first_test_code=$(sudo "$binary" server invite first | sed -n 's/^Connection code: //p')
+printf '%s\n%s\n' "$first_test_code" "$second_code" | sudo python3 "$root/tests/integration/test-openbao-enrollment.py" "$public_ca"
+printf '%s\n' "$first_code" | SSL_CERT_FILE="$public_ca" "$binary" configure --dir "$consumer" --project first \
+    --host app.localhost --service app --port 80 \
+    --registry-host ghcr.io --registry-repository ci/first --registry-username ci \
+    --connect --env-file "$tmp/declaration.env" --env-service app
+"$binary" config check --dir "$consumer"
+cp "$consumer/deploy/bluegreen.yml" "$tmp/contract.original"
+if printf '%s\n' "$first_code" | SSL_CERT_FILE="$public_ca" "$binary" configure --dir "$consumer" --connect >/dev/null 2>&1; then
+    echo "Invitation was reusable" >&2; exit 1
+fi
 printf '%s\n' APP_TOKEN=fixture-https-import > "$tmp/selected.env"
-printf 'yes\n' | BAO_WRITER_FILE="$tmp/first-writer.json" BAO_CACERT="$public_ca" \
-    "$binary" secrets import --dir "$consumer" --env-file "$tmp/selected.env"
+printf 'yes\n' | SSL_CERT_FILE="$public_ca" "$binary" secrets import --dir "$consumer" --env-file "$tmp/selected.env"
 cmp "$consumer/deploy/bluegreen.yml" "$tmp/contract.original"
 sudo runuser -u "$account" -- curl --silent --fail --unix-socket /run/bluegreen/first/openbao.sock http://openbao-proxy/v1/kv/data/projects/first/env/app >/dev/null
 test ! -e "$consumer/.env"
 # The installer has already verified authenticated readiness. Both seeded
 # objects must be readable through the real project's private socket.
 sudo runuser -u "$account" -- curl --silent --show-error --fail --unix-socket /run/bluegreen/first/openbao.sock http://openbao-proxy/v1/kv/data/projects/first/env/backend >/dev/null
-expect_error "already configured differently" sudo "$binary" server openbao bootstrap --project first --user "$account" --external-openbao https://bao.example.invalid --admin-token-file "$recovery" --writer-file "$recovery_dir/conflict-writer.json"
+expect_error "already configured differently" sudo "$binary" server configure --user "$account" --public-key-file "$tmp/ci-key.pub" --external-openbao https://bao.example.invalid --admin-token-file "$recovery"
 sudo cmp "$base/edge/.env" "$base/second/.env"
 test "$(sudo stat -c '%U:%a' "$base/second/.env")" = "$account:600"
 sudo test ! -e "$base/first/bluegreen"
@@ -288,6 +296,6 @@ mkdir "$tmp/other"
     -ldflags "-X github.com/jmeiracorbal/docker-blue-green/internal/buildinfo.version=v0.0.1-ci -X github.com/jmeiracorbal/docker-blue-green/internal/buildinfo.revision=$revision" \
     -o "$tmp/other/$asset" ./cmd/bluegreen)
 (cd "$tmp/other" && sha256sum "$asset" > SHA256SUMS)
-expect_error "A different Blue-Green binary is installed" install_release "$tmp/other" v0.0.1-ci first --acme-email ci@example.invalid
+expect_error "A different Blue-Green binary is installed" install_release "$tmp/other" v0.0.1-ci --acme-email ci@example.invalid
 test "$(sudo sha256sum "$binary" "$base/first/.env" "$home/.ssh/authorized_keys")" = "$before"
 echo "Full installer acceptance test passed on $(uname -m)"

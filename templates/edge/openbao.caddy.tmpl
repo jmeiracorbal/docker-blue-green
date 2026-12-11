@@ -1,7 +1,7 @@
 %s {
     @import {
         method GET POST
-        path_regexp ^/v1/(auth/approle/login|auth/token/revoke-self|kv/data/projects/[a-z][a-z0-9_-]*/env/[a-z][a-z0-9_-]*)$
+        path_regexp ^/v1/(auth/approle/login|auth/token/revoke-self|sys/wrapping/(lookup|unwrap)|kv/data/projects/[a-z][a-z0-9_-]*/env/[a-z][a-z0-9_-]*)$
     }
     handle @import {
         reverse_proxy https://bluegreen-openbao:8200 {

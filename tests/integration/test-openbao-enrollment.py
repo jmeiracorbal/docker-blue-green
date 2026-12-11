@@ -1,4 +1,5 @@
 """Validate actual enrolled identities; never log tokens or secret values."""
+import base64
 import json
 import pathlib
 import secrets
@@ -10,8 +11,8 @@ import urllib.request
 base = pathlib.Path("/etc/bluegreen/openbao")
 context = ssl.create_default_context(cafile=str(base / "first" / "ca.pem"))
 origin = "https://127.0.0.1:8200"
-custody = pathlib.Path(sys.argv[1])
-public_context = ssl.create_default_context(cafile=sys.argv[2])
+public_context = ssl.create_default_context(cafile=sys.argv[1])
+codes = dict(zip(("first", "second"), sys.stdin.read().splitlines()))
 public_origin = "https://bao.localhost"
 
 
@@ -31,10 +32,17 @@ def request(path, body=None, token=None, public=False):
 
 def login(project, writer=False):
     if writer:
-        credential = json.loads((custody / (project + "-writer.json")).read_text())
-        assert credential["project"] == project and credential["address"] == public_origin
-        pair = {key: credential[key] for key in ("role_id", "secret_id")}
-        assert (custody / (project + "-writer.json")).stat().st_mode & 0o777 == 0o600
+        code = codes[project]
+        assert code.startswith("bg1.")
+        encoded = code[4:]
+        connection = json.loads(base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)))
+        assert connection["p"] == project and connection["a"] == public_origin
+        status, response = request("sys/wrapping/lookup", {}, connection["t"], public=True)
+        assert status == 200 and response["data"]["creation_path"] == "auth/approle/role/bluegreen-" + project + "-writer/secret-id"
+        status, response = request("sys/wrapping/unwrap", {}, connection["t"], public=True)
+        assert status == 200
+        pair = {"role_id": connection["r"], "secret_id": response["data"]["secret_id"]}
+        assert request("sys/wrapping/unwrap", {}, connection["t"], public=True)[0] != 200, "invitation replay accepted"
         assert not (base / project / "writer_secret_id").exists(), "writer identity leaked to runtime"
     else:
         directory = base / project
@@ -49,6 +57,7 @@ reader = login("first")
 other = login("second", True)
 assert request("sys/health", public=True)[0] == 404, "public admin route exposed"
 assert request("sys/mounts", token=writer, public=True)[0] == 404, "public mount API exposed"
+assert request("sys/wrapping/wrap", {}, writer, public=True)[0] == 404, "public invitation issuance exposed"
 path = "kv/data/projects/first/env/backend"
 value = secrets.token_hex(16)
 body = {"data": {"TOKEN": value}, "options": {"cas": 0}}
