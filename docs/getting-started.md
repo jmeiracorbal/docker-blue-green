@@ -33,7 +33,7 @@ bluegreen init
 bluegreen configure
 ```
 
-Classify application and shared infrastructure services, configure ingress, registry and SSH destination, and verify the SSH host key independently. If declaring a local dotenv file, select its service and paste the connection code when prompted. Blue-Green discovers the authenticated backend from the code. For explicit configuration use `configure --connect --env-file .env --env-service api` with the code on stdin, not in command arguments. Only the variable names enter the declarative contract. Repeat the declaration for other services as needed. Review generated Compose, shared networks, persistent volumes and healthchecks.
+Classify application and shared infrastructure services, configure ingress, registry and SSH destination, and verify the SSH host key independently. If declaring a local dotenv file, select its service and paste the connection code when prompted. Blue-Green discovers the authenticated backend from the code and stores its address only in the protected local connection. The project contract contains a stable enrollment binding, independent of the public hostname. For explicit configuration use `configure --connect --env-file .env --env-service api` with the code on stdin, not in command arguments. Only the variable names enter the declarative contract. Repeat the declaration for other services as needed. Review generated Compose, shared networks, persistent volumes and healthchecks.
 
 ```bash
 bluegreen config check
@@ -61,6 +61,16 @@ The client uses the protected project connection, authenticates over HTTPS, conf
 Publish a GitHub Release from the merged main commit. The generated workflow validates the contract, builds and publishes immutable OCI images and invokes Blue-Green on the server through SSH. The engine resolves all declared secrets, prepares shared infrastructure, starts the inactive slot and switches Edge only when the application is healthy.
 
 Each subsequent application release follows the same GitHub workflow. No manual deployment command is required. The previous application slot and its secret snapshot remain available for rollback until that slot is reused.
+
+## Reconfigure the server
+
+```bash
+sudo bluegreen server configure
+```
+
+The existing desired configuration is loaded. The administrator can change the managed public OpenBao hostname, ACME contact, managed CI SSH key or protected administrator credential location, then confirm reconciliation of the entire server. Point the new DNS name to this host before applying. The server verifies Docker, SSH, Edge, the OpenBao backend and all enrolled project policies, reader identities, proxies and timers. It verifies the public HTTPS endpoint against the actual backend before committing. The previous configuration is restored if the transaction fails; an incomplete transaction blocks invitations until it is reconciled. Backend replacement, deployment account changes and network migration are not implicit configuration changes.
+
+After a hostname change, developers obtain a fresh invitation with `sudo bluegreen server invite PROJECT` and consume it locally with `bluegreen configure --connect`. The same stable binding and local credential location are reused; the address changes only in the protected local connection. No Git contract, release bundle or secret values are rewritten. The old managed ingress is removed; there is no alias or endpoint fallback. If the managed CI public key changes, the corresponding GitHub Actions private key must be updated by its owner.
 
 ## Operations on the deployment server
 

@@ -3,9 +3,7 @@ package openbao
 import (
     "bytes"
     "context"
-    "crypto/sha256"
     "encoding/base64"
-    "encoding/hex"
     "encoding/json"
     "errors"
     "io"
@@ -59,18 +57,20 @@ func parseConnection(code,project string)(connectionCode,error){
     return c,nil
 }
 
-// ConnectionOrigin inspects metadata before local configuration validation.
-func ConnectionOrigin(code,project string)(string,error){
+// ConnectionBinding derives a stable public identifier from the writer role.
+// The role ID and the mutable HTTPS address are never stored in Git.
+func ConnectionBinding(code,project string)(string,error){
     c,err:=parseConnection(code,project)
-    return c.Address,err
+    if err!=nil{return "",err}
+    return BindingID(c.RoleID),nil
 }
 
 // Connect checks the native issuance path and consumes the code over trusted
 // HTTPS. The per-client credential is never written to the repository.
-func Connect(ctx context.Context,code,project,address string)error{
+func Connect(ctx context.Context,code,project,binding string)error{
     c,err:=parseConnection(code,project)
     if err!=nil{return err}
-    if strings.TrimRight(address,"/")!=c.Address{return errors.New("connection code points to a different server")}
+    if ValidateBinding(binding)!=nil||BindingID(c.RoleID)!=binding{return errors.New("connection code belongs to a different project enrollment")}
     client,err:=newWriterHTTP()
     if err!=nil{return err}
     w:=&Writer{http:client,base:c.Address,token:c.Token}
@@ -96,8 +96,8 @@ func Connect(ctx context.Context,code,project,address string)error{
     if err:=w.Close();err!=nil{return err}
     return saveLocalCredential(credential)
 }
-func credentialPath(address,project string,create bool)(string,error){
-    if ValidateOrigin(address)!=nil||!projectName.MatchString(project){return "",errors.New("invalid project connection")}
+func credentialPath(binding,project string,create bool)(string,error){
+    if ValidateBinding(binding)!=nil||!projectName.MatchString(project){return "",errors.New("invalid project connection")}
     home,err:=os.UserHomeDir()
     if err!=nil||!filepath.IsAbs(home){return "",errors.New("a user home directory is required")}
     root:=home
@@ -111,11 +111,11 @@ func credentialPath(address,project string,create bool)(string,error){
         st,ok:=info.Sys().(*syscall.Stat_t)
         if !info.IsDir()||!ok||int(st.Uid)!=os.Geteuid()||info.Mode().Perm()&0022!=0||(i>0&&info.Mode().Perm()!=0700){return "",errors.New("unsafe local connection directory")}
     }
-    digest:=sha256.Sum256([]byte(strings.TrimRight(address,"/")+"\x00"+project))
-    return filepath.Join(root,project+"-"+hex.EncodeToString(digest[:])+".json"),nil
+    return filepath.Join(root,project+"-"+binding+".json"),nil
 }
 func saveLocalCredential(credential WriterCredential)error{
-    path,err:=credentialPath(credential.Address,credential.Project,true)
+    if ValidateOrigin(credential.Address)!=nil||!identityPattern.MatchString(credential.RoleID)||!identityPattern.MatchString(credential.SecretID){return errors.New("invalid project credential")}
+    path,err:=credentialPath(BindingID(credential.RoleID),credential.Project,true)
     if err!=nil{return err}
     if _,err:=os.Lstat(path);err==nil{
         if _,err:=readLocalCredential(path);err!=nil{return err}

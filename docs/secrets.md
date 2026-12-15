@@ -23,7 +23,7 @@ bluegreen init
 bluegreen configure
 ```
 
-Select the dotenv file and service, then paste the server connection code when prompted. For explicit configuration, use `bluegreen configure --connect --env-file .env --env-service api` and supply the code on stdin. The client verifies the wrapping creation path and HTTPS, consumes the code, checks AppRole authentication and saves its own protected credential outside Git. Only names and reference mappings are saved in the project contract; the backend origin comes from enrollment. Never commit dotenv values or credentials.
+Select the dotenv file and service, then paste the server connection code when prompted. For explicit configuration, use `bluegreen configure --connect --env-file .env --env-service api` and supply the code on stdin. The client verifies the wrapping creation path and HTTPS, consumes the code, checks AppRole authentication and saves its own protected credential outside Git. Only the stable enrollment binding, names and reference mappings are saved in the project contract; the endpoint comes from enrollment and remains in the protected local connection. Never commit dotenv values or credentials.
 
 The generated Compose removes the selected local env_file dependency and preserves explicit aliases. References with `environment` deliver environment variables; other references deliver read-only files under /run/secrets. Validate with `bluegreen config check`, commit, open a PR, configure GitHub secrets and merge.
 
@@ -35,9 +35,13 @@ bluegreen secrets import --env-file .env
 
 The client automatically authenticates using the saved project connection, previews variable names, writes using KV v2 CAS and revokes the temporary token. Use operating-system TLS trust for private certificates. Undeclared fields fail before connecting. Repeated identical imports do not create new versions; changed values require `--update`. Writes across service paths are not a single transaction. No tracked files change.
 
+### Reconfiguration
+
+Use `sudo bluegreen server configure` to reconcile the server as a whole. A managed hostname change retains the OpenBao instance, roles, secret versions and immutable project contracts. The developer consumes a new invitation using `bluegreen configure --connect` to replace the local connection. The old hostname is not retained as a fallback. DNS and trusted HTTPS must work before the new configuration is committed.
+
 ## 4. Release and runtime
 
-Publish a GitHub Release from the merged main commit. The server verifies that the declared OpenBao address matches its enrollment and reads values through the project's read-only Unix-socket proxy. Missing values prevent deployment. The engine creates private, versioned Compose overlays and file snapshots, never uploads values through GitHub Actions, and delivers environment references to the intended containers. No change to application code is required for environment delivery. File references require application support for reading files under `/run/secrets`.
+Publish a GitHub Release from the merged main commit. The server verifies that the stable OpenBao binding matches its enrollment and reads values through the project's read-only Unix-socket proxy. Missing values prevent deployment. The engine creates private, versioned Compose overlays and file snapshots, never uploads values through GitHub Actions, and delivers environment references to the intended containers. No change to application code is required for environment delivery. File references require application support for reading files under `/run/secrets`.
 
 Environment variables are visible to users with privileged Docker access and to the receiving process. Restrict Docker access, protect deployment storage and do not dump container configuration or environment in logs. The server-local .env remains for non-secret engine/Compose settings only.
 

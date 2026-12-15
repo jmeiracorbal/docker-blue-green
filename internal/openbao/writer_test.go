@@ -75,7 +75,7 @@ func TestWriterKVv2CASIdempotenceAndUpdates(t *testing.T) {
 	defer server.Close()
 	setWriterTestEnvironment(t, server)
 
-	writer, err := NewWriter(server.URL,"myapi")
+	writer, err := NewWriter(BindingID("fixture-role-id"),"myapi")
 	if err != nil { t.Fatal(err) }
 	defer func(){if err:=writer.Close();err!=nil{t.Error(err)}}()
 	ctx := context.Background()
@@ -105,13 +105,13 @@ func TestWriterKVv2CASIdempotenceAndUpdates(t *testing.T) {
 	}
 }
 
-func TestWriterRejectsInsecureConnectionAndNoCredential(t *testing.T) {
+func TestWriterRejectsInvalidBindingAndNoCredential(t *testing.T) {
 	t.Setenv("HOME",t.TempDir())
 	t.Setenv("BAO_WRITER_FILE","must-not-be-used")
 	t.Setenv("BAO_TOKEN","ambient-token")
 	t.Setenv("BAO_TOKEN_PATH",filepath.Join(t.TempDir(),"missing"))
-	if _,err:=NewWriter("http://localhost:8200","myapi");err==nil{t.Fatal("accepted HTTP")}
-	if _,err:=NewWriter("https://localhost:8200","myapi");err==nil||!strings.Contains(err.Error(),"not connected"){t.Fatal("accepted ambient authentication")}
+	if _,err:=NewWriter("http://localhost:8200","myapi");err==nil{t.Fatal("accepted URL as binding")}
+	if _,err:=NewWriter(BindingID("fixture-role-id"),"myapi");err==nil||!strings.Contains(err.Error(),"not connected"){t.Fatal("accepted ambient authentication")}
 }
 
 func TestWriterNeverLeaksValuesInErrors(t *testing.T) {
@@ -126,7 +126,7 @@ func TestWriterNeverLeaksValuesInErrors(t *testing.T) {
 	}))
 	defer server.Close()
 	setWriterTestEnvironment(t, server)
-	writer, err := NewWriter(server.URL,"myapi")
+	writer, err := NewWriter(BindingID("fixture-role-id"),"myapi")
 	if err != nil { t.Fatal(err) }
 	defer func(){if err:=writer.Close();err!=nil{t.Error(err)}}()
 	_, err = writer.PutFields(context.Background(), "myapi", "kv", "env/api",
@@ -171,8 +171,8 @@ func TestWriterAuthenticatesWithBoundCredentialAndRevokes(t *testing.T){
 	}))
 	defer server.Close()
 	setWriterTestEnvironment(t,server)
-	if _,err:=NewWriter(server.URL,"other");err==nil{t.Fatal("accepted credential for a different project")}
-	w,err:=NewWriter(server.URL,"myapi")
+	if _,err:=NewWriter(BindingID("fixture-role-id"),"other");err==nil{t.Fatal("accepted credential for a different project")}
+	w,err:=NewWriter(BindingID("fixture-role-id"),"myapi")
 	if err!=nil{t.Fatal(err)}
 	if err:=w.Close();err!=nil{t.Fatal(err)}
 	mu.Lock()

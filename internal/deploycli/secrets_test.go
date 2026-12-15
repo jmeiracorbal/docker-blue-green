@@ -17,7 +17,7 @@ func TestSecretCheckUsesManagedProxyEndpoint(t *testing.T) {
     root:=t.TempDir()
     cfg:=config.Document{Version:1,Project:"bluegreenclitest001",
         Routes:[]config.Route{{Host:"api.example.com",Service:"api",Port:80}},
-        OpenBao:&config.OpenBao{Address:"https://bao.example.invalid",Mount:"kv",Secrets:[]openbao.Reference{{
+        OpenBao:&config.OpenBao{Binding:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",Mount:"kv",Secrets:[]openbao.Reference{{
             Service:"api",Name:"database_password",Path:"database",Field:"password",
         }}},
     }
@@ -44,7 +44,7 @@ func TestSecretAddCreatesAndExtendsManifest(t *testing.T) {
     prepareProject(t,root,"api")
     if err:=config.Save(root,config.Document{Version:1,Project:"myapp",
         Routes:[]config.Route{{Host:"api.example.com",Service:"api",Port:80}},
-        OpenBao:&config.OpenBao{Address:"https://bao.example.invalid",Mount:"kv"},
+        OpenBao:&config.OpenBao{Binding:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",Mount:"kv"},
     });err!=nil{t.Fatal(err)}
     if err:=config.SaveIngress(root,[]config.Route{{Host:"api.example.com",Service:"api",Port:80}});err!=nil{t.Fatal(err)}
     args:=[]string{"add","--dir",root,"--project","myapp","--service","api",
@@ -82,7 +82,7 @@ func TestDiscoveryRequiresAuthorizedKVScope(t *testing.T) {
     if err:=config.Save(root,config.Document{Version:1,Project:"myapp"});err!=nil{t.Fatal(err)}
     var out bytes.Buffer
     err:=checkSecrets([]string{"list","--dir",root},&out)
-    if err==nil || !strings.Contains(err.Error(),"configure the OpenBao HTTPS origin"){t.Fatalf("missing project contract was accepted: %v",err)}
+    if err==nil || !strings.Contains(err.Error(),"connect to the server"){t.Fatalf("missing project contract was accepted: %v",err)}
     if out.Len()!=0{t.Fatal("unexpected discovery output")}
     err=checkSecrets([]string{"fields","--project","../foreign","--dir",root,"--path","database"},&out)
     if err==nil{t.Fatal("accepted cross-project scope")}
@@ -107,7 +107,7 @@ func TestSecretPlanIsNonMutatingAndNeedsNoOpenBaoConnection(t *testing.T){
     root:=t.TempDir()
     prepareProject(t,root,"api")
     cfg:=config.Document{Version:1,Project:"myapp",
-        OpenBao:&config.OpenBao{Address:"https://bao.example.invalid",Mount:"kv",Secrets:[]openbao.Reference{{
+        OpenBao:&config.OpenBao{Binding:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",Mount:"kv",Secrets:[]openbao.Reference{{
             Service:"api",Name:"database_password",Path:"database",Field:"password",
         }}},
     }

@@ -33,14 +33,14 @@ type WriterCredential struct {
 }
 
 // NewWriter uses only the project connection established by configure.
-func NewWriter(address,project string)(*Writer,error){
-    path,err:=credentialPath(address,project,false)
+func NewWriter(binding,project string)(*Writer,error){
+    path,err:=credentialPath(binding,project,false)
     if err!=nil{return nil,err}
     raw,err:=readLocalCredential(path)
     if err!=nil{return nil,err}
     var credential WriterCredential
     decoder:=json.NewDecoder(bytes.NewReader(raw));decoder.DisallowUnknownFields()
-    if err:=decoder.Decode(&credential);err!=nil||credential.Project!=project||strings.TrimRight(credential.Address,"/")!=strings.TrimRight(address,"/")||
+    if err:=decoder.Decode(&credential);err!=nil||credential.Project!=project||ValidateOrigin(credential.Address)!=nil||BindingID(credential.RoleID)!=binding||
         !identityPattern.MatchString(credential.RoleID)||!identityPattern.MatchString(credential.SecretID){
         return nil,errors.New("stored connection does not match the project and server")
     }
@@ -48,7 +48,7 @@ func NewWriter(address,project string)(*Writer,error){
     if err:=decoder.Decode(&trailing);err!=io.EOF{return nil,errors.New("invalid stored connection")}
     client,err:=newWriterHTTP()
     if err!=nil{return nil,err}
-    writer:=&Writer{http:client,base:strings.TrimRight(address,"/")}
+    writer:=&Writer{http:client,base:strings.TrimRight(credential.Address,"/")}
     ctx,cancel:=context.WithTimeout(context.Background(),15*time.Second)
     defer cancel()
     if err:=writer.authenticate(ctx,credential);err!=nil{client.CloseIdleConnections();return nil,err}

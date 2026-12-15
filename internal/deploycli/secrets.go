@@ -32,7 +32,7 @@ func checkSecrets(args []string, out io.Writer) error {
         if err:=matchProject(cfg,*project);err!=nil{return err}
         manifest,ok:=cfg.Secrets()
         if !ok{return errors.New("no OpenBao references configured")}
-        if err:=openbao.ValidateProjectOrigin(cfg.Project,cfg.OpenBao.Address);err!=nil{return err}
+        if err:=openbao.ValidateProjectBinding(cfg.Project,cfg.OpenBao.Binding);err!=nil{return err}
         client,err:=openbao.NewClient(cfg.Project)
         if err!=nil{return err}
         if err:=client.Check(context.Background(),cfg.Project,manifest);err!=nil{return err}
@@ -81,10 +81,10 @@ func addSecretReference(args []string,out io.Writer) error {
     if flags.NArg()!=0{return errors.New("usage: bluegreen secrets add --service SERVICE --name NAME [--path PATH --field FIELD] [--dir PATH]")}
     cfg,err:=config.Load(*dir);if err!=nil{return err}
     if err:=matchProject(cfg,*project);err!=nil{return err}
-    if cfg.OpenBao==nil{return errors.New("configure the OpenBao HTTPS origin before adding references")}
+    if cfg.OpenBao==nil{return errors.New("connect to the server before adding references")}
     if (*path=="")!=(*field==""){return errors.New("provide both --path and --field or omit both to choose interactively")}
     if *path==""{
-        if err:=openbao.ValidateProjectOrigin(cfg.Project,cfg.OpenBao.Address);err!=nil{return err}
+        if err:=openbao.ValidateProjectBinding(cfg.Project,cfg.OpenBao.Binding);err!=nil{return err}
         if err:=selectKVReference(cfg.Project,openbao.KVMount,path,field,os.Stdin,out);err!=nil{return err}
     }
     ref:=openbao.Reference{Service:*service,Name:*name,Path:*path,Field:*field}
@@ -113,8 +113,8 @@ func discoverSecrets(action string,args []string,out io.Writer) error {
     }
     cfg,err:=config.Load(*dir);if err!=nil{return err}
     if err:=matchProject(cfg,*project);err!=nil{return err}
-    if cfg.OpenBao==nil{return errors.New("configure the OpenBao HTTPS origin before discovering references")}
-    if err:=openbao.ValidateProjectOrigin(cfg.Project,cfg.OpenBao.Address);err!=nil{return err}
+    if cfg.OpenBao==nil{return errors.New("connect to the server before discovering references")}
+    if err:=openbao.ValidateProjectBinding(cfg.Project,cfg.OpenBao.Binding);err!=nil{return err}
     client,err:=openbao.NewClient(cfg.Project)
     if err!=nil{return err}
     var names []string

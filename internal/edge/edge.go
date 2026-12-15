@@ -72,7 +72,8 @@ var settingNames = []string{"DEPLOY_NETWORK","CADDY_IMAGE","CADDY_ACME_EMAIL","H
 
 func (m Manager) env() (map[string]string,error) {
     values:=map[string]string{}
-    for _,key:=range settingNames { values[key]=os.Getenv(key) }
+    for _,key:=range settingNames { values[key]="" }
+    if m.ProjectEnvFile==""{for _,key:=range settingNames{values[key]=os.Getenv(key)}}
     if m.ProjectEnvFile!="" {
         if err:=readSettings(m.ProjectEnvFile,values);err!=nil{return nil,err}
     }
@@ -186,32 +187,28 @@ func (m Manager) reload(ctx context.Context) error {
     if err:=m.run(ctx,"exec","-T","caddy","caddy","reload","--config","/etc/caddy/Caddyfile");err!=nil{return fmt.Errorf("reload Edge Caddy: %w",err)}
     return nil
 }
-func (m Manager) Ensure(ctx context.Context) error {
+// Ensure reconciles only an already configured shared Edge. A release must
+// never bootstrap host infrastructure from project or process settings.
+func (m Manager) Ensure(ctx context.Context)error{
     if m.Runner==nil{return errors.New("Edge runner is required")}
-    values,err:=m.env()
-    if err!=nil{return err}
-    return m.ensure(ctx,values)
-}
-
-func (m Manager) ensure(ctx context.Context, values map[string]string) error {
-    if m.Runner==nil{return errors.New("Edge runner is required")}
-    if err:=validateSettings(values);err!=nil{return err}
+    path:=filepath.Join(m.Root,".env")
+    if _,exists,err:=loadProvisioningSettings(path);err!=nil{return err}else if !exists{return errors.New("shared Edge is not configured; configure the server first")}
     unlock,err:=m.lock()
     if err!=nil{return err}
     defer unlock()
+    values,err:=m.env()
+    if err!=nil{return err}
+    return m.ensureLocked(ctx,values,false)
+}
+
+func (m Manager) ensureLocked(ctx context.Context,values map[string]string,initial bool)error{
+    if err:=validateSettings(values);err!=nil{return err}
     configPath:=filepath.Join(m.Root,".env")
     current,err:=os.ReadFile(configPath)
-    newInstall:=errors.Is(err,os.ErrNotExist)
-    if errors.Is(err,os.ErrNotExist) {
-        entries,readErr:=os.ReadDir(m.Root)
-        if readErr!=nil{return readErr}
-        for _,entry:=range entries {
-            if entry.Name()!="lock" {return errors.New("refusing to adopt an unmanaged Edge installation")}
-        }
-        if err=writeAtomic(configPath,encodeEnv(values),0600);err!=nil{return err}
-    } else if err!=nil{return err
-    } else if !bytes.Equal(current,encodeEnv(values)) {
-        return errors.New("shared Edge configuration differs from the requested network, image, ACME identity or ports; update Edge separately")
+    if errors.Is(err,os.ErrNotExist){return errors.New("shared Edge is not configured; configure the server first")}
+    if err!=nil{return err}
+    if !bytes.Equal(current,encodeEnv(values)){
+        return errors.New("shared Edge configuration differs from the requested network, image, ACME identity or ports; reconcile the server using server configure")
     }
     changed:=false
     for path,data:=range map[string][]byte{
@@ -226,7 +223,7 @@ func (m Manager) ensure(ctx context.Context, values map[string]string) error {
     if err=syncDirectory(m.Root);err!=nil{return err}
     if err=syncDirectory(filepath.Dir(m.Root));err!=nil{return err}
     if err=m.run(ctx,"up","-d","--wait");err!=nil{return fmt.Errorf("reconcile shared Edge: %w",err)}
-    if changed && !newInstall {
+    if changed && !initial {
         if err=m.reload(ctx);err!=nil{return err}
     }
     return nil

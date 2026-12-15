@@ -2,8 +2,6 @@ package deploycli
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"fmt"
 	"encoding/json"
 	"encoding/pem"
 	"net/http"
@@ -54,7 +52,7 @@ func TestImportCancellationNeverTouchesContract(t *testing.T) {
 	envFile := filepath.Join(root, ".env.local")
 	if err := os.WriteFile(envFile, []byte("DATABASE_PASSWORD=private-example\n"), 0600); err != nil { t.Fatal(err) }
 	var out bytes.Buffer
-	declareImportFixture(t,root,"https://bao.example.invalid","DATABASE_PASSWORD")
+	declareImportFixture(t,root,openbao.BindingID("fixture-role-id"),"DATABASE_PASSWORD")
 	before,err:=os.ReadFile(config.Path(root));if err!=nil{t.Fatal(err)}
 	err = importSecrets([]string{"--dir", root, "--env-file", envFile},
 		strings.NewReader("no\n"), &out)
@@ -115,7 +113,7 @@ func TestImportWritesOnceWithoutChangingReferences(t *testing.T) {
 	pemData := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
 	ca := filepath.Join(t.TempDir(), "ca.pem")
 	if err := os.WriteFile(ca, pemData, 0600); err != nil { t.Fatal(err) }
-	declareImportFixture(t,root,server.URL,"DATABASE_PASSWORD","JWT_SECRET")
+	declareImportFixture(t,root,openbao.BindingID("fixture-role-id"),"DATABASE_PASSWORD","JWT_SECRET")
 	before,err:=os.ReadFile(config.Path(root));if err!=nil{t.Fatal(err)}
 	// The configured endpoint is authoritative, regardless of shell settings.
 	t.Setenv("BAO_ADDR", "https://must-not-be-used.invalid")
@@ -155,16 +153,16 @@ func prepareImportFixture(t *testing.T) string {
 	return root
 }
 
-func declareImportFixture(t *testing.T,root,address string,names ...string){
+func declareImportFixture(t *testing.T,root,binding string,names ...string){
 	t.Helper()
 	cfg,err:=config.Load(root);if err!=nil{t.Fatal(err)}
-	cfg.OpenBao=&config.OpenBao{Address:address,Mount:"kv",Secrets:dotenvReferences("api",names)}
+	cfg.OpenBao=&config.OpenBao{Binding:binding,Mount:"kv",Secrets:dotenvReferences("api",names)}
 	if err:=config.Save(root,cfg);err!=nil{t.Fatal(err)}
 }
 
 func TestImportRejectsUndeclaredValuesBeforeConnecting(t *testing.T){
 	root:=prepareImportFixture(t)
-	declareImportFixture(t,root,"https://must-not-connect.invalid","DECLARED")
+	declareImportFixture(t,root,openbao.BindingID("fixture-role-id"),"DECLARED")
 	path:=filepath.Join(root,"selected.env")
 	if err:=os.WriteFile(path,[]byte("UNDECLARED=private-value\n"),0600);err!=nil{t.Fatal(err)}
 	var out bytes.Buffer
@@ -173,7 +171,7 @@ func TestImportRejectsUndeclaredValuesBeforeConnecting(t *testing.T){
 }
 
 func TestDeclaredImportGroupsAcrossServices(t *testing.T){
-	cfg:=config.Document{Project:"myapi",OpenBao:&config.OpenBao{Mount:"kv",Address:"https://bao.example.invalid",Secrets:append(dotenvReferences("api",[]string{"DATABASE_PASSWORD"}),dotenvReferences("worker",[]string{"DATABASE_PASSWORD"})...)}}
+	cfg:=config.Document{Project:"myapi",OpenBao:&config.OpenBao{Mount:"kv",Binding:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",Secrets:append(dotenvReferences("api",[]string{"DATABASE_PASSWORD"}),dotenvReferences("worker",[]string{"DATABASE_PASSWORD"})...)}}
 	groups,err:=declaredImportGroups(cfg,[]string{"DATABASE_PASSWORD"},map[string]string{"DATABASE_PASSWORD":"test-value"})
 	if err!=nil||len(groups)!=2||groups["env/api"]["DATABASE_PASSWORD"]!="test-value"||groups["env/worker"]["DATABASE_PASSWORD"]!="test-value"{t.Fatalf("unexpected import grouping: %v",err)}
 }
@@ -195,8 +193,7 @@ func setImportWriterCredential(t *testing.T,address,role,secret string){
 	t.Setenv("HOME",home)
 	dir:=filepath.Join(home,".config","bluegreen","connections")
 	if err:=os.MkdirAll(dir,0700);err!=nil{t.Fatal(err)}
-	key:=sha256.Sum256([]byte(strings.TrimRight(address,"/")+"\x00myapi"))
-	path:=filepath.Join(dir,fmt.Sprintf("myapi-%x.json",key))
+	path:=filepath.Join(dir,"myapi-"+openbao.BindingID(role)+".json")
 	raw,err:=json.Marshal(openbao.WriterCredential{Project:"myapi",Address:address,RoleID:role,SecretID:secret})
 	if err!=nil{t.Fatal(err)}
 	if err:=os.WriteFile(path,raw,0600);err!=nil{t.Fatal(err)}

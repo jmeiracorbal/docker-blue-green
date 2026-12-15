@@ -187,6 +187,13 @@ func (c Controller) rootAndState() (root, stateDir string, err error) {
 }
 func (c Controller) environment(r Release, slot string) []string {
 	env := append([]string{}, os.Environ()...)
+	if c.EnvFile!=""{
+		// The validated server-local project environment owns this network.
+		// Compose gives ambient variables precedence over --env-file.
+		filtered:=env[:0]
+		for _,entry:=range env{if !strings.HasPrefix(entry,"DEPLOY_NETWORK="){filtered=append(filtered,entry)}}
+		env=filtered
+	}
 	env = append(env, "PROJECT_NAME="+r.Project, "DEPLOYMENT_SLOT="+slot)
 	services := make([]string, 0, len(r.Images))
 	for s := range r.Images {

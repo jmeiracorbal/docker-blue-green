@@ -160,15 +160,15 @@ func Configure(args []string, input io.Reader, output io.Writer, revision string
     if *connect {
         code,err=ask("Server connection code: ")
         if err!=nil{return err}
-        address,err:=openbao.ConnectionOrigin(code,cfg.Project)
+        binding,err:=openbao.ConnectionBinding(code,cfg.Project)
         if err!=nil{return err}
-        if cfg.OpenBao==nil{cfg.OpenBao=&config.OpenBao{Address:address,Mount:openbao.KVMount}}
-        if cfg.OpenBao.Address!=address{return errors.New("connection code points to a different server")}
+        if cfg.OpenBao==nil{cfg.OpenBao=&config.OpenBao{Binding:binding,Mount:openbao.KVMount}}
+        if cfg.OpenBao.Binding!=binding{return errors.New("connection code belongs to a different project enrollment")}
     }
     if (*envFile=="")!=(*envService==""){return errors.New("provide --env-file and --env-service together")}
     var environmentUpdate *config.EnvironmentDeclaration
     if *envFile!="" {
-        if cfg.OpenBao==nil||cfg.OpenBao.Address==""{return errors.New("connect to the server before declaring dotenv fields (configure --connect)")}
+        if cfg.OpenBao==nil||cfg.OpenBao.Binding==""{return errors.New("connect to the server before declaring dotenv fields (configure --connect)")}
         _,names,err:=readDotenv(*envFile,true)
         if err!=nil{return err}
         update,err:=config.DeclareEnvironment(*dir,*envService,*envFile,names,cfg.OpenBao.Secrets)
@@ -183,7 +183,7 @@ func Configure(args []string, input io.Reader, output io.Writer, revision string
     // Validate both managed workflows before changing the project contract.
     workflowUpdates,err:=scaffold.PrepareWorkflowUpdate(*dir,cfg.CI,revision)
     if err!=nil{return err}
-    if code!=""{if err:=openbao.Connect(context.Background(),code,cfg.Project,cfg.OpenBao.Address);err!=nil{return err}}
+    if code!=""{if err:=openbao.Connect(context.Background(),code,cfg.Project,cfg.OpenBao.Binding);err!=nil{return err}}
     if environmentUpdate!=nil{if err:=environmentUpdate.Save();err!=nil{return err}}
     if err:=config.SaveIngress(*dir,cfg.Routes);err!=nil{return err}
     if err:=config.Save(*dir,cfg);err!=nil{return err}

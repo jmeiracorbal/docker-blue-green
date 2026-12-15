@@ -23,7 +23,7 @@ bluegreen init
 bluegreen configure
 ```
 
-Seleccionar el archivo dotenv y el servicio y pegar el código cuando se solicite. Para configuración explícita, utilizar `bluegreen configure --connect --env-file .env --env-service api` con el código por stdin. El cliente valida HTTPS y la ruta de emisión, consume el código, comprueba la autenticación y guarda su credencial protegida fuera de Git. La dirección del backend procede del servidor; únicamente se versionan nombres y referencias.
+Seleccionar el archivo dotenv y el servicio y pegar el código cuando se solicite. Para configuración explícita, utilizar `bluegreen configure --connect --env-file .env --env-service api` con el código por stdin. El cliente valida HTTPS y la ruta de emisión, consume el código, comprueba la autenticación y guarda su credencial protegida fuera de Git. La dirección del backend procede del servidor y permanece en la conexión local protegida; se versionan únicamente el identificador estable de vinculación, los nombres y las referencias.
 
 El Compose generado elimina la dependencia del env_file local seleccionado y conserva las correspondencias explícitas. Las referencias con `environment` se entregan como variables; las demás, como archivos de solo lectura bajo /run/secrets. Ejecutar `bluegreen config check`, commitear, abrir PR, configurar los secrets de GitHub y fusionar.
 
@@ -35,9 +35,13 @@ bluegreen secrets import --env-file .env
 
 El cliente utiliza la conexión guardada, se autentica automáticamente, confirma nombres, escribe mediante CAS de KV v2 y revoca el token temporal. Para certificados privados, establecer la confianza TLS del sistema operativo. Los campos no declarados se rechazan antes de conectar. Repetir valores idénticos no crea versiones adicionales; cambiar valores requiere `--update`. Las escrituras de varios servicios no forman una transacción global. No se modifica ningún archivo versionado.
 
+### Reconfiguración
+
+El administrador utiliza `sudo bluegreen server configure` para reconciliar el servidor completo. Cambiar el hostname gestionado conserva la instancia OpenBao, identidades, versiones KV y contratos inmutables. El desarrollador obtiene una nueva invitación y ejecuta `bluegreen configure --connect` para actualizar la conexión local. El hostname anterior deja de publicarse; no se mantiene como mecanismo alternativo. La operación valida DNS, TLS y el backend antes de consolidar el cambio.
+
 ## 4. Release y ejecución
 
-Publicar una GitHub Release desde main. El servidor comprueba que la dirección declarada coincide con su aprovisionamiento y resuelve los valores mediante el proxy de lectura y su socket Unix. Un valor ausente impide el despliegue. El motor crea overlays Compose y snapshots privados versionados, y entrega las variables a los contenedores declarados sin trasladarlas mediante GitHub Actions. La aplicación no necesita adaptarse para leer variables de entorno. Las referencias a archivos requieren soporte de lectura de `/run/secrets`.
+Publicar una GitHub Release desde main. El servidor comprueba que el identificador estable de vinculación coincide con el aprovisionamiento y resuelve los valores mediante el proxy de lectura y su socket Unix. Un valor ausente impide el despliegue. El motor crea overlays Compose y snapshots privados versionados, y entrega las variables a los contenedores declarados sin trasladarlas mediante GitHub Actions. La aplicación no necesita adaptarse para leer variables de entorno. Las referencias a archivos requieren soporte de lectura de `/run/secrets`.
 
 Las variables son visibles para el proceso y los usuarios con acceso privilegiado a Docker. Restringir dicho acceso, proteger el almacenamiento y evitar imprimir la configuración de los contenedores. El .env del servidor conserva únicamente ajustes no sensibles del motor y de Compose.
 

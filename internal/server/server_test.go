@@ -45,38 +45,24 @@ func TestReadPublicKey(t *testing.T) {
 	}
 }
 
-func TestAuthorizePreservesExistingKeysAndIsIdempotent(t *testing.T) {
-	home := t.TempDir()
-	first, second := testKey(t), testKey(t)
-	if err := authorize(home, first); err != nil {
-		t.Fatal(err)
-	}
-	if err := authorize(home, second); err != nil {
-		t.Fatal(err)
-	}
-	if err := authorize(home, first); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(home, ".ssh", "authorized_keys")
-	b, err := os.ReadFile(path)
-	if err != nil || string(b) != first+"\n"+second+"\n" {
-		t.Fatalf("unexpected keys: %s (%v)", b, err)
-	}
-	info, err := os.Stat(path)
-	if err != nil || info.Mode().Perm() != 0600 {
-		t.Fatalf("unexpected key permissions: %v", err)
-	}
-	restricted := "restrict,command=\"true\" " + first + "\n"
-	if err := os.WriteFile(path, []byte(restricted), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := authorize(home, first); err != nil {
-		t.Fatal(err)
-	}
-	b, _ = os.ReadFile(path)
-	if string(b) != restricted {
-		t.Fatal("an existing restricted key was bypassed")
-	}
+func TestAuthorizeReconcilesManagedKeyAndPreservesIndependentKeys(t *testing.T){
+    home:=t.TempDir()
+    first,second,independent:=testKey(t),testKey(t),testKey(t)
+    ssh:=filepath.Join(home,".ssh")
+    if err:=os.Mkdir(ssh,0700);err!=nil{t.Fatal(err)}
+    path:=filepath.Join(ssh,"authorized_keys")
+    unrelated:="restrict "+independent+"\n"
+    if err:=os.WriteFile(path,[]byte(unrelated),0600);err!=nil{t.Fatal(err)}
+    for _,key:=range []string{first,second,second}{
+        if err:=authorize(home,key);err!=nil{t.Fatal(err)}
+    }
+    b,err:=os.ReadFile(path)
+    if err!=nil||string(b)!=unrelated+second+" bluegreen-managed-ci\n"{t.Fatalf("unexpected keys: %s (%v)",b,err)}
+    info,err:=os.Stat(path)
+    if err!=nil||info.Mode().Perm()!=0600{t.Fatal("unexpected key permissions")}
+    if err:=authorize(home,independent);err==nil{t.Fatal("bypassed independent key restrictions")}
+    after,_:=os.ReadFile(path)
+    if !bytes.Equal(b,after){t.Fatal("independent key was modified")}
 }
 
 func TestAuthorizeRejectsSymlink(t *testing.T) {
@@ -146,6 +132,11 @@ func TestPrepareProjectRequiresConfiguredHost(t *testing.T){
     if err:=os.WriteFile(filepath.Join(second,".env"),[]byte(conflict),0600);err!=nil{t.Fatal(err)}
     if _,err:=prepareProject(home,"second");err==nil{t.Fatal("accepted conflicting project environment")}
     if err:=prepareHostEdge(ctx,home,map[string]string{"HTTP_PORT":"19080"},runner);err==nil{t.Fatal("accepted conflicting host settings")}
+    if err:=os.WriteFile(filepath.Join(second,".env"),original,0600);err!=nil{t.Fatal(err)}
+    if err:=prepareHostEdge(ctx,home,map[string]string{"CADDY_ACME_EMAIL":"new@example.invalid"},runner);err!=nil{t.Fatal(err)}
+    changed,err:=os.ReadFile(path)
+    if err!=nil||!strings.Contains(string(changed),"CADDY_ACME_EMAIL=new@example.invalid")||!strings.Contains(string(changed),"APP_MODE=production"){t.Fatal("project projection did not preserve application settings")}
+    if _,err:=prepareProject(home,"first");err!=nil{t.Fatal(err)}
     for _,name:=range []string{"edge","bluegreen-openbao","../outside","","invalid/name"}{
         if _,err:=prepareProject(home,name);err==nil{t.Fatalf("accepted invalid project %q",name)}
     }
@@ -153,7 +144,7 @@ func TestPrepareProjectRequiresConfiguredHost(t *testing.T){
 
 func TestRemovedServerCommandsRejected(t *testing.T){
     for _,args:=range [][]string{{"setup"},{"project"},{"edge"},{"authorize"},{"openbao","ingress"},{"openbao","bootstrap"}}{
-        if err:=Run(context.Background(),args,&bytes.Buffer{});err==nil||(!strings.Contains(err.Error(),"unknown server command")&&!strings.Contains(err.Error(),"usage: bluegreen server openbao unseal")){t.Fatalf("obsolete server command was not rejected by the public dispatcher: %v (%v)",args,err)}
+        if err:=Run(context.Background(),args,strings.NewReader(""),&bytes.Buffer{});err==nil||(!strings.Contains(err.Error(),"unknown server command")&&!strings.Contains(err.Error(),"usage: bluegreen server openbao unseal")){t.Fatalf("obsolete server command was not rejected by the public dispatcher: %v (%v)",args,err)}
     }
 }
 
@@ -175,4 +166,21 @@ func TestPrepareHostEdgeRetry(t *testing.T){
     runner.fail=false
     if err:=prepareHostEdge(context.Background(),home,settings,runner);err!=nil{t.Fatal(err)}
     if _,err:=prepareProject(home,"demo");err!=nil{t.Fatal(err)}
+}
+
+func TestServerDesiredConfigurationAndPendingState(t *testing.T){
+    applied:=serverSpec{User:"deploy",PublicKey:testKey(t),ACMEEmail:"admin@example.invalid",Hostname:"bao.example.invalid",RecoveryFile:"/root/recovery.json"}
+    state:=serverState{Applied:&applied}
+    path:=filepath.Join(t.TempDir(),"server.json")
+    if err:=saveServerState(path,state);err!=nil{t.Fatal(err)}
+    loaded,err:=loadServerState(path)
+    if err!=nil||loaded.Applied==nil||*loaded.Applied!=applied{t.Fatalf("state round trip: %v",err)}
+    next,err:=desiredServerSpec([]string{"--openbao-domain","new.example.invalid","--acme-email","new@example.invalid"},strings.NewReader(""),&bytes.Buffer{},loaded)
+    if err!=nil||next.Hostname!="new.example.invalid"||next.ACMEEmail!="new@example.invalid"||next.PublicKey!=applied.PublicKey||next.User!=applied.User{t.Fatalf("desired state: %+v %v",next,err)}
+    if _,err:=desiredServerSpec([]string{"--user","other"},strings.NewReader(""),&bytes.Buffer{},loaded);err==nil{t.Fatal("accepted implicit account migration")}
+    if _,err:=desiredServerSpec([]string{"--external-openbao","https://external.example.invalid","--admin-token-file","/root/token"},strings.NewReader(""),&bytes.Buffer{},loaded);err==nil{t.Fatal("accepted implicit backend migration")}
+    loaded.Pending=&next
+    if err:=saveServerState(path,loaded);err!=nil{t.Fatal(err)}
+    resumed,err:=loadServerState(path)
+    if err!=nil||resumed.Pending==nil||*resumed.Pending!=next||*resumed.Applied!=applied{t.Fatal("pending transaction not persisted")}
 }

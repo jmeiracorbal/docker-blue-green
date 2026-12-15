@@ -26,13 +26,13 @@ import (
 
 var accountPattern = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,30}$`)
 
-func Run(ctx context.Context, args []string, out io.Writer) error {
+func Run(ctx context.Context, args []string, input io.Reader, out io.Writer) error {
 	if len(args) == 0 {
 		return errors.New("usage: bluegreen server configure|invite|openbao")
 	}
 	switch args[0] {
 	case "configure":
-        return configureServer(ctx,args[1:],out)
+        return configureServer(ctx,args[1:],input,out)
     case "invite":
         return inviteProject(ctx,args[1:],out)
     case "openbao":
@@ -56,26 +56,11 @@ func currentHome() (string, error) {
 	return u.HomeDir, nil
 }
 
-func setup(ctx context.Context, name, keyPath string, out io.Writer) error {
+func setup(ctx context.Context, name, key string, out io.Writer) error {
 	if os.Geteuid() != 0 {
 		return errors.New("server configuration requires root")
 	}
-	info, err := os.Stat(keyPath)
-	if err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() {
-		return errors.New("SSH public key must be a regular file")
-	}
-	f, err := os.Open(keyPath)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	key, err := readPublicKey(f)
-	if err != nil {
-		return err
-	}
+	if normalized,err:=readPublicKey(strings.NewReader(key));err!=nil||normalized!=key{return errors.New("invalid CI public key")}
 	if _, err := user.LookupGroup("docker"); err != nil {
 		return errors.New("Docker group not available; install Docker Engine first")
 	}
@@ -212,26 +197,29 @@ func authorize(home, key string) error {
 	if err != nil {
 		return err
 	}
-	// Do not append a second, unrestricted copy of a key that already has
-	// options or restrictions in the user's authorized_keys file.
-	for _, line := range strings.Split(string(old), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) == 0 || strings.HasPrefix(fields[0], "#") {
-			continue
-		}
-		for i := 0; i+1 < len(fields); i++ {
-			if fields[i]+" "+fields[i+1] == key {
-				return nil
-			}
-		}
-	}
-	var next bytes.Buffer
-	next.Write(old)
-	if len(old) > 0 && old[len(old)-1] != '\n' {
-		next.WriteByte('\n')
-	}
-	next.WriteString(key+"\n")
-	return writePrivateFile(path, next.Bytes())
+	// Exactly one managed key is reconciled. Independent authorizations are
+    // preserved, and a restricted/unmanaged copy is never bypassed.
+    const marker="bluegreen-managed-ci"
+    next:=[]string{}
+    managed:=0
+    for _,line:=range strings.Split(strings.TrimSuffix(string(old),"\n"),"\n"){
+        if line==""{continue}
+        fields:=strings.Fields(line)
+        if len(fields)==3&&fields[0]=="ssh-ed25519"&&fields[2]==marker{
+            managed++
+            if managed>1{return errors.New("multiple managed CI authorizations")}
+            if _,err:=readPublicKey(strings.NewReader(line));err!=nil{return err}
+            continue
+        }
+        for i:=0;i+1<len(fields)&&!strings.HasPrefix(fields[0],"#");i++{
+            if fields[i]+" "+fields[i+1]==key{return errors.New("CI key is already independently authorized; refusing to bypass its policy")}
+        }
+        next=append(next,line)
+    }
+    next=append(next,key+" "+marker)
+    content:=[]byte(strings.Join(next,"\n")+"\n")
+    if bytes.Equal(content,old){return nil}
+    return writePrivateFile(path,content)
 }
 
 // prepareHostEdge is the only provisioning entry point for shared Edge.
@@ -309,7 +297,7 @@ func readPrivateFile(path string) ([]byte, error) {
 }
 
 func writePrivateFile(path string, data []byte) error {
-	f, err := os.CreateTemp(filepath.Dir(path), ".authorized-keys-")
+	f, err := os.CreateTemp(filepath.Dir(path), ".bluegreen-private-")
 	if err != nil {
 		return err
 	}

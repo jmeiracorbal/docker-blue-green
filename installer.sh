@@ -346,7 +346,7 @@ main() (
             [[ -z "$recovery_file" ]] || die "External OpenBao requires an administrator token file"
             [[ -n "$admin_token_file" ]] || admin_token_file=$(ask "Absolute path to the protected OpenBao administrator token file")
         else
-            [[ -n "$openbao_domain" ]] || openbao_domain=$(ask "Managed OpenBao DNS hostname")
+            [[ -n "$openbao_domain" ]] || openbao_domain=$(ask "Public DNS hostname that OpenBao will use after provisioning (e.g. bao.example.com)")
             [[ "$openbao_domain" =~ ^[a-z0-9][a-z0-9.-]*\.[a-z0-9]+$ && "$openbao_domain" != *..* ]] || die "Invalid OpenBao DNS hostname"
             if [[ -z "$recovery_file$admin_token_file" ]]; then
                 recovery_file=$(ask "Absolute path to administrator recovery file (new or existing)")

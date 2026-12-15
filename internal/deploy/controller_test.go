@@ -9,6 +9,7 @@ import (
 	"testing"
 
     "github.com/jmeiracorbal/docker-blue-green/internal/config"
+    "github.com/jmeiracorbal/docker-blue-green/internal/edge"
 )
 
 type fakeRunner struct {
@@ -64,6 +65,7 @@ func testRoot(t *testing.T) string {
     t.Setenv("CADDY_ACME_EMAIL","test@example.invalid")
     t.Setenv("HTTP_PORT","18080")
     t.Setenv("HTTPS_PORT","18443")
+    prepareTestEdge(t,root,&fakeRunner{})
 	for _, p := range []string{"deploy/compose.yml", "deploy/infrastructure/compose.yml", "deploy/infrastructure/caddy/Caddyfile"} {
 		target := filepath.Join(root, p)
 		if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
@@ -249,6 +251,7 @@ func TestTwoProjectsShareOneEdgeAndPreserveIndependentRoutes(t *testing.T){
     t.Setenv("CADDY_ACME_EMAIL","ci@example.invalid")
     t.Setenv("HTTP_PORT","18080")
     t.Setenv("HTTPS_PORT","18443")
+    prepareTestEdge(t,filepath.Join(parent,"first"),&fakeRunner{})
     create:=func(project,host string)(Controller,Release){
         root:=filepath.Join(parent,project)
         if err:=os.MkdirAll(filepath.Join(root,"deploy"),0755);err!=nil{t.Fatal(err)}
@@ -283,4 +286,11 @@ func TestTwoProjectsShareOneEdgeAndPreserveIndependentRoutes(t *testing.T){
     if !strings.Contains(string(restored),"first-blue-api"){t.Fatal(string(restored))}
     after,err=os.ReadFile(b);if err!=nil{t.Fatal(err)}
     if string(prior)!=string(after){t.Fatal("rollback of first project affected second")}
+}
+
+func prepareTestEdge(t *testing.T,root string,runner edge.Runner){
+    t.Helper()
+    settings:=map[string]string{}
+    for _,key:=range []string{"DEPLOY_NETWORK","CADDY_IMAGE","CADDY_ACME_EMAIL","HTTP_PORT","HTTPS_PORT"}{settings[key]=os.Getenv(key)}
+    if err:=(edge.Manager{Root:edge.Root(root),Runner:runner}).PrepareHost(context.Background(),settings);err!=nil{t.Fatal(err)}
 }

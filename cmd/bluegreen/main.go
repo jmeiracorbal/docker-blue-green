@@ -29,7 +29,7 @@ func run(args []string, input io.Reader, output io.Writer) error {
         return server.RunWorker(context.Background(),args[1:],input)
     }
     if len(args) > 0 && args[0] == "server" {
-        return server.Run(context.Background(), args[1:], output)
+        return server.Run(context.Background(), args[1:], input, output)
     }
 	if len(args) > 0 && args[0] == "version" {
 		flags := flag.NewFlagSet("version", flag.ContinueOnError)

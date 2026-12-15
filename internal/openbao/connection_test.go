@@ -50,18 +50,18 @@ func TestConnectionExchange(t *testing.T){
     ctx:=context.Background()
     code,err:=issueInvitation(ctx,a,"myapi",s.URL,"fixture-role-id")
     if err!=nil{t.Fatal(err)}
-    if _,err:=ConnectionOrigin(code,"other");err==nil{t.Fatal("accepted another project")}
-    if err:=Connect(ctx,code,"myapi","https://other.invalid");err==nil{t.Fatal("accepted another server")}
+    if _,err:=ConnectionBinding(code,"other");err==nil{t.Fatal("accepted another project")}
+    if err:=Connect(ctx,code,"myapi",BindingID("other-role-id"));err==nil{t.Fatal("accepted another server")}
     lock.Lock();wrong=true;lock.Unlock()
-    if err:=Connect(ctx,code,"myapi",s.URL);err==nil{t.Fatal("accepted wrong creation path")}
+    if err:=Connect(ctx,code,"myapi",BindingID("fixture-role-id"));err==nil{t.Fatal("accepted wrong creation path")}
     lock.Lock();wrong=false;lock.Unlock()
-    if err:=Connect(ctx,code,"myapi",s.URL);err!=nil{t.Fatal(err)}
-    if err:=Connect(ctx,code,"myapi",s.URL);err==nil{t.Fatal("accepted reused invitation")}
-    path,err:=credentialPath(s.URL,"myapi",false)
+    if err:=Connect(ctx,code,"myapi",BindingID("fixture-role-id"));err!=nil{t.Fatal(err)}
+    if err:=Connect(ctx,code,"myapi",BindingID("fixture-role-id"));err==nil{t.Fatal("accepted reused invitation")}
+    path,err:=credentialPath(BindingID("fixture-role-id"),"myapi",false)
     if err!=nil{t.Fatal(err)}
     info,err:=os.Stat(path)
     if err!=nil||info.Mode().Perm()!=0600{t.Fatal("credential permissions")}
-    w,err:=NewWriter(s.URL,"myapi")
+    w,err:=NewWriter(BindingID("fixture-role-id"),"myapi")
     if err!=nil{t.Fatal(err)}
     if err:=w.Close();err!=nil{t.Fatal(err)}
     lock.Lock();defer lock.Unlock()
@@ -70,5 +70,5 @@ func TestConnectionExchange(t *testing.T){
 func TestMalformedConnection(t *testing.T){
     c:=connectionCode{Project:"myapi",Address:"http://unsafe.invalid",RoleID:"fixture-role-id",Token:"secret"}
     b,_:=json.Marshal(c)
-    if _,err:=ConnectionOrigin(connectionPrefix+base64.RawURLEncoding.EncodeToString(b),"myapi");err==nil{t.Fatal("accepted insecure endpoint")}
+    if _,err:=ConnectionBinding(connectionPrefix+base64.RawURLEncoding.EncodeToString(b),"myapi");err==nil{t.Fatal("accepted insecure endpoint")}
 }

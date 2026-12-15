@@ -35,7 +35,6 @@ const (
 type HostConfig struct {
 	Mode string `json:"mode"`
 	Origin string `json:"origin"`
-	PublicHost string `json:"public_host,omitempty"`
 	Network string `json:"network,omitempty"`
 }
 
@@ -68,31 +67,34 @@ func SelectHost(external string) (HostConfig, error) {
 var publicHostPattern=regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
 var managedNetworkPattern=regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 
-func hostSelection(external,domain,network string)(HostConfig,error){
-	cfg,err:=SelectHost(external)
-	if err!=nil{return cfg,err}
-	if cfg.Mode=="external"{
-		if domain!=""||network!=""{return cfg,errors.New("external OpenBao does not use a managed domain or network")}
-		return cfg,nil
-	}
-	if len(domain)>253||!publicHostPattern.MatchString(domain){return cfg,errors.New("managed OpenBao requires its lowercase HTTPS DNS hostname")}
-	for _,label:=range strings.Split(domain,"."){if len(label)>63{return cfg,errors.New("invalid OpenBao DNS label")}}
-	if !managedNetworkPattern.MatchString(network){return cfg,errors.New("managed OpenBao requires the existing shared Edge network")}
-	cfg.PublicHost,cfg.Network=domain,network
-	return cfg,nil
+// ValidatePublicHostname validates the future managed ingress name without
+// assuming that a backend or a DNS record already exists.
+func ValidatePublicHostname(domain string)error{
+    if len(domain)>253||!publicHostPattern.MatchString(domain){return errors.New("managed OpenBao requires its lowercase HTTPS DNS hostname")}
+    for _,label:=range strings.Split(domain,"."){if len(label)>63{return errors.New("invalid OpenBao DNS label")}}
+    return nil
 }
 
-func (cfg HostConfig) ClientOrigin()string{
-	if cfg.Mode=="managed"{return "https://"+cfg.PublicHost}
-	return cfg.Origin
+// The backend record contains only immutable storage and transport identity.
+// The public Caddy hostname belongs exclusively to server configuration.
+func hostSelection(external,network string)(HostConfig,error){
+    cfg,err:=SelectHost(external)
+    if err!=nil{return cfg,err}
+    if cfg.Mode=="external"{
+        if network!=""{return cfg,errors.New("external OpenBao does not use a managed network")}
+        return cfg,nil
+    }
+    if !managedNetworkPattern.MatchString(network){return cfg,errors.New("managed OpenBao requires the existing shared Edge network")}
+    cfg.Network=network
+    return cfg,nil
 }
 
 // PrepareHost starts a persistent, TLS-protected single-node OpenBao instance
 // or verifies an explicitly selected external instance. Initialization and
 // credential provisioning are separate administrative operations. In particular
 // this function never initializes with a root token or unseal keys in logs.
-func PrepareHost(ctx context.Context, external, domain, network string) (HostConfig, HostHealth, error) {
-	cfg, err := hostSelection(external,domain,network)
+func PrepareHost(ctx context.Context, external, network string) (HostConfig, HostHealth, error) {
+	cfg, err := hostSelection(external,network)
 	if err != nil { return cfg, HostHealth{}, err }
 	if runtime.GOOS != "linux" || os.Geteuid() != 0 {
 		return cfg, HostHealth{}, errors.New("OpenBao host provisioning requires Linux and root")
@@ -113,7 +115,7 @@ func PrepareHost(ctx context.Context, external, domain, network string) (HostCon
 		raw, err := os.ReadFile(path)
 		if err != nil { return cfg, HostHealth{}, err }
 		var saved HostConfig
-		if err := json.Unmarshal(raw, &saved); err != nil || saved != cfg {
+		if err := decodeHostConfig(raw, &saved); err != nil || saved != cfg {
 			return cfg, HostHealth{}, errors.New("OpenBao host backend already configured differently; explicit migration required")
 		}
 	} else if !errors.Is(err, os.ErrNotExist) { return cfg, HostHealth{}, err }
@@ -287,4 +289,13 @@ func readHealth(ctx context.Context, origin string, ca []byte) (HostHealth, erro
 		return HostHealth{}, errors.New("inconsistent OpenBao health response")
 	}
 	return HostHealth{Initialized: *payload.Initialized, Sealed: *payload.Sealed}, nil
+}
+
+func decodeHostConfig(raw []byte,cfg *HostConfig)error{
+    decoder:=json.NewDecoder(bytes.NewReader(raw))
+    decoder.DisallowUnknownFields()
+    if err:=decoder.Decode(cfg);err!=nil{return errors.New("invalid OpenBao backend record")}
+    var extra any
+    if decoder.Decode(&extra)!=io.EOF{return errors.New("invalid trailing OpenBao backend data")}
+    return nil
 }

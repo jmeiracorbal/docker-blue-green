@@ -15,6 +15,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/jmeiracorbal/docker-blue-green/internal/openbao"
 	"time"
 
 	"github.com/jmeiracorbal/docker-blue-green/internal/config"
@@ -114,7 +116,7 @@ path "auth/token/revoke-self" {
 	project := prepareImportFixture(t)
 	envFile := filepath.Join(project, "selected.env")
 	if err := os.WriteFile(envFile, []byte("DATABASE_PASSWORD=import-test-one\n"), 0600); err != nil { t.Fatal(err) }
-	declareImportFixture(t,project,address,"DATABASE_PASSWORD")
+	declareImportFixture(t,project,openbao.BindingID(roleID),"DATABASE_PASSWORD")
 	t.Setenv("SSL_CERT_FILE", caPath)
 	setImportWriterCredential(t,address,roleID,secretID)
 	args := []string{"--dir", project, "--env-file", envFile}

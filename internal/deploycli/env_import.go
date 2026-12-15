@@ -23,7 +23,7 @@ var dotenvKey = regexp.MustCompile("^[A-Za-z_][A-Za-z0-9_]*$")
 // Neither path bypasses the contract's duplicate and service validations.
 func appendSecretReferences(cfg config.Document, refs []openbao.Reference) (config.Document, int, error) {
 	if cfg.OpenBao == nil {
-		return config.Document{}, 0, errors.New("configure the OpenBao HTTPS origin before adding references")
+		return config.Document{}, 0, errors.New("connect to the server before adding references")
 	}
 	cloned := *cfg.OpenBao
 	cloned.Secrets = append([]openbao.Reference(nil), cloned.Secrets...)
@@ -81,7 +81,7 @@ func importSecrets(args []string, input io.Reader, out io.Writer) (result error)
 	answer,err:=bufio.NewReader(input).ReadString('\n')
 	if err!=nil&&!(errors.Is(err,io.EOF)&&answer!=""){return errors.New("import cancelled: confirmation not received")}
 	if strings.TrimSpace(answer)!="yes"{return errors.New("import cancelled")}
-	writer,err:=openbao.NewWriter(cfg.OpenBao.Address,cfg.Project)
+	writer,err:=openbao.NewWriter(cfg.OpenBao.Binding,cfg.Project)
 	if err!=nil{return err}
 	defer func(){result=errors.Join(result,writer.Close())}()
 	for _,path:=range paths{

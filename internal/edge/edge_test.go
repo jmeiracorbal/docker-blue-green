@@ -25,7 +25,11 @@ func testManager(t *testing.T)*Manager{
  t.Setenv("CADDY_ACME_EMAIL","test@example.invalid")
  t.Setenv("HTTP_PORT","18080")
  t.Setenv("HTTPS_PORT","18443")
- return &Manager{Root:root,Runner:&fakeRunner{}}
+ m:=&Manager{Root:root,Runner:&fakeRunner{}}
+ settings:=map[string]string{}
+ for _,key:=range settingNames{settings[key]=os.Getenv(key)}
+ if err:=m.PrepareHost(context.Background(),settings);err!=nil{t.Fatal(err)}
+ return m
 }
 func TestEnsureIsIdempotentAndCorrective(t *testing.T) {
  m:=testManager(t);ctx:=context.Background()
@@ -125,4 +129,13 @@ func TestMatchingRouteFileStillRequiresReloadAcknowledgement(t *testing.T) {
     if err:=m.Publish(ctx,"demo","",nil);err!=nil{t.Fatal(err)}
     f.fail="caddy reload"
     if err:=m.Publish(ctx,"demo","",nil);err==nil{t.Fatal("absent file bypassed failed reload")}
+}
+
+func TestEnsureRejectsUnconfiguredHost(t *testing.T){
+    root:=filepath.Join(t.TempDir(),"edge")
+    runner:=&fakeRunner{}
+    m:=Manager{Root:root,Runner:runner}
+    if err:=m.Ensure(context.Background());err==nil||!strings.Contains(err.Error(),"configure the server first"){t.Fatalf("unconfigured Edge accepted: %v",err)}
+    if len(runner.calls)!=0{t.Fatal("deployment provisioned Edge")}
+    if _,err:=os.Stat(root);!errors.Is(err,os.ErrNotExist){t.Fatal("deployment created host state")}
 }

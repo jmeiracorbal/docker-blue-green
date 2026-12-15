@@ -158,6 +158,14 @@ sudo bluegreen server invite miapi
 
 The project identifier must match the application contract. This operation creates the project environment and scoped runtime identity, then issues a one-use connection code valid for 15 minutes. The developer pastes it in `bluegreen configure`; it is not a reusable credential. Keep the administrator recovery material protected and available when generating invitations. Existing project environments and shared infrastructure are preserved. No application containers are deployed.
 
+### Reconfigure an existing server
+
+```bash
+sudo bluegreen server configure
+```
+
+The same command edits and reconciles the complete stored server configuration, including the managed OpenBao hostname, ACME contact and managed CI public key. It checks all shared components and enrolled proxies, commits only after verified HTTPS connectivity, and compensates a failed change. No backend replacement or account migration is performed implicitly. A hostname change requires a new invitation consumed with `bluegreen configure --connect` on each developer workstation; the immutable deployment binding and secret data do not change. See [getting started](docs/getting-started.md).
+
 ### Build from source
 
 From a clean checkout of the exact engine release commit:

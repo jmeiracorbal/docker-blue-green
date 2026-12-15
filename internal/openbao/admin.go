@@ -40,11 +40,11 @@ func openHostAdmin() (HostConfig, *adminClient, func(), error) {
 	unlock := func() { syscall.Flock(int(lock.Fd()),syscall.LOCK_UN); lock.Close() }
 	raw, err := readRootPrivate(filepath.Join(hostRoot,"host.json"), 4096)
 	if err != nil { unlock(); return cfg,nil,nil,err }
-	if err := json.Unmarshal(raw,&cfg); err != nil { unlock(); return cfg,nil,nil,errors.New("invalid OpenBao host configuration") }
+	if err := decodeHostConfig(raw,&cfg); err != nil { unlock(); return cfg,nil,nil,errors.New("invalid OpenBao host configuration") }
 	if cfg.Mode != "managed" && cfg.Mode != "external" { unlock(); return cfg,nil,nil,errors.New("invalid OpenBao host mode") }
 	external := cfg.Origin
 	if cfg.Mode == "managed" { external = "" }
-	expected, err := hostSelection(external,cfg.PublicHost,cfg.Network)
+	expected, err := hostSelection(external,cfg.Network)
 	if err != nil || expected != cfg { unlock(); return cfg,nil,nil,errors.New("invalid OpenBao host identity") }
 	var roots *x509.CertPool
 	if cfg.Mode == "managed" {

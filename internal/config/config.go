@@ -78,7 +78,7 @@ type LifecycleStep struct {
 }
 
 type OpenBao struct {
-    Address string `yaml:"address"`
+    Binding string `yaml:"binding"`
     Mount string `yaml:"mount"`
     Secrets []openbao.Reference `yaml:"secrets"`
 }
@@ -340,7 +340,7 @@ func (cfg Document) Validate(complete bool) error {
         }
     }
     if cfg.OpenBao != nil {
-        if err:=openbao.ValidateOrigin(cfg.OpenBao.Address);err!=nil{return err}
+        if err:=openbao.ValidateBinding(cfg.OpenBao.Binding);err!=nil{return err}
         if cfg.OpenBao.Mount != openbao.KVMount {
             return errors.New("OpenBao must use the provisioned kv mount")
         }

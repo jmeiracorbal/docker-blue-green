@@ -22,9 +22,9 @@ import (
 // Host authorization retains only the account and protected administrator
 // credential location, never the administrator credential itself.
 type hostAuthorization struct{
-    DeployUser string `json:"deploy_user"`
-    RecoveryFile string `json:"recovery_file,omitempty"`
-    AdminTokenFile string `json:"admin_token_file,omitempty"`
+    DeployUser string
+    RecoveryFile string
+    AdminTokenFile string
 }
 func authorizeHost(cfg HostConfig,a *adminClient,p hostAuthorization)error{
     if (p.RecoveryFile=="")== (p.AdminTokenFile==""){return errors.New("provide exactly one administrator credential file")}
@@ -41,7 +41,9 @@ func authorizeHost(cfg HostConfig,a *adminClient,p hostAuthorization)error{
     }
     return nil
 }
-func ConfigureHostAuthorization(ctx context.Context,account,recovery,token string)error{
+// ReconcileProjects checks the backend, its mounts and every already enrolled
+// project's policies, identity, proxy and timer without issuing writer credentials.
+func ReconcileProjects(ctx context.Context,account,recovery,token string)error{
     cfg,a,close,err:=openHostAdmin()
     if err!=nil{return err}
     defer close()
@@ -51,20 +53,33 @@ func ConfigureHostAuthorization(ctx context.Context,account,recovery,token strin
     if err!=nil{return err}
     if !health.Initialized||health.Sealed{return errors.New("OpenBao must be initialized and unsealed")}
     if err:=a.ensureMounts(ctx);err!=nil{return err}
-    raw,err:=json.Marshal(p)
+    dir:=filepath.Join(hostRoot,"projects")
+    entries,err:=os.ReadDir(dir)
+    if errors.Is(err,os.ErrNotExist){return nil}
     if err!=nil{return err}
-    return writeHostFile(filepath.Join(hostRoot,"authorization.json"),raw,0600,0,0)
+    if err:=ensurePrivateDir(dir,0,0);err!=nil{return err}
+    uid,gid,err:=deploymentIDs(account)
+    if err!=nil{return err}
+    for _,entry:=range entries{
+        project:=strings.TrimSuffix(entry.Name(),".json")
+        if entry.IsDir()||entry.Name()!=project+".json"||!projectName.MatchString(project){return errors.New("unexpected project enrollment entry")}
+        raw,err:=readRootPrivate(filepath.Join(dir,entry.Name()),64<<10)
+        if err!=nil{return err}
+        var state projectEnrollmentState
+        if err:=decodeEnrollment(raw,&state);err!=nil{return err}
+        if err:=reconcileEnrollment(ctx,a,cfg,state,project,account,uid,gid);err!=nil{return fmt.Errorf("reconcile project %s: %w",project,err)}
+    }
+    return nil
 }
-func readHostAuthorization()(hostAuthorization,error){
-    var p hostAuthorization
-    raw,err:=readRootPrivate(filepath.Join(hostRoot,"authorization.json"),16<<10)
-    if err!=nil{return p,errors.New("configure the Blue-Green server before inviting projects")}
-    if json.Unmarshal(raw,&p)!=nil||p.DeployUser==""{return p,errors.New("invalid server authorization configuration")}
-    return p,nil
-}
-func DeploymentAccount()(string,error){
-    p,err:=readHostAuthorization()
-    return p.DeployUser,err
+
+func deploymentIDs(account string)(int,int,error){
+    u,err:=user.Lookup(account)
+    if err!=nil{return 0,0,errors.New("deployment account does not exist")}
+    uid,err:=strconv.Atoi(u.Uid)
+    if err!=nil||uid<1000||uid==65534{return 0,0,errors.New("invalid deployment account")}
+    gid,err:=strconv.Atoi(u.Gid)
+    if err!=nil{return 0,0,err}
+    return uid,gid,nil
 }
 func ManagedCA()([]byte,error){return ensureHostTLS(managedRoot)}
 
@@ -182,18 +197,14 @@ func (a *adminClient) ensureReaderSecretID(ctx context.Context,role readerRole)e
 
 // InviteProject enrolls the runtime identity and issues a new wrapped writer
 // SecretID. Repeating an invitation never replaces the reader identity.
-func InviteProject(ctx context.Context,project string)(string,error){
+func InviteProject(ctx context.Context,project,account,recovery,token,origin string)(string,error){
     if !projectName.MatchString(project)||project=="bluegreen-openbao"||project=="edge"{return "",errors.New("invalid project identifier")}
     cfg,a,close,err:=openHostAdmin()
     if err!=nil{return "",err}
     defer close()
-    p,err:=readHostAuthorization()
-    if err!=nil{return "",err}
-    account,err:=user.Lookup(p.DeployUser)
-    if err!=nil{return "",errors.New("deployment account does not exist")}
-    uid,err:=strconv.Atoi(account.Uid)
-    if err!=nil||uid<1000||uid==65534{return "",errors.New("invalid deployment account")}
-    gid,err:=strconv.Atoi(account.Gid)
+    p:=hostAuthorization{DeployUser:account,RecoveryFile:recovery,AdminTokenFile:token}
+    if ValidateOrigin(origin)!=nil||(cfg.Mode=="external"&&origin!=cfg.Origin){return "",errors.New("invalid enrolled server endpoint")}
+    uid,gid,err:=deploymentIDs(account)
     if err!=nil{return "",err}
     if err:=authorizeHost(cfg,a,p);err!=nil{return "",err}
     health,err:=a.status(ctx)
@@ -228,16 +239,21 @@ func InviteProject(ctx context.Context,project string)(string,error){
 		if err!=nil{return "",err}
 		if err:=writeHostFile(path,append(raw,'\n'),0600,0,0);err!=nil{return "",err}
 	}
-	for i,role:=range []projectRole{state.Reader.projectRole,state.Writer}{
-		suffix:="reader"
-		if i==1{suffix="writer"}
-		if role.Name!="bluegreen-"+project+"-"+suffix||!identityPattern.MatchString(role.RoleID){return "",errors.New("invalid saved OpenBao enrollment identity")}
-		if err:=a.ensurePolicy(ctx,role.Name,rolePolicy(project,i==1));err!=nil{return "",err}
-		if err:=a.ensureRole(ctx,role);err!=nil{return "",err}
-	}
-	if err:=a.ensureReaderSecretID(ctx,state.Reader);err!=nil{return "",err}
-	if err:=provisionProxy(ctx,cfg,state,uid,gid);err!=nil{return "",err}
-	return issueInvitation(ctx,a,project,cfg.ClientOrigin(),state.Writer.RoleID)
+    if err:=reconcileEnrollment(ctx,a,cfg,state,project,account,uid,gid);err!=nil{return "",err}
+    return issueInvitation(ctx,a,project,origin,state.Writer.RoleID)
+}
+
+func reconcileEnrollment(ctx context.Context,a *adminClient,cfg HostConfig,state projectEnrollmentState,project,account string,uid,gid int)error{
+    if state.Project!=project||state.DeployUser!=account||state.Origin!=cfg.Origin{return errors.New("existing project enrollment differs")}
+    for i,role:=range []projectRole{state.Reader.projectRole,state.Writer}{
+        suffix:="reader"
+        if i==1{suffix="writer"}
+        if role.Name!="bluegreen-"+project+"-"+suffix||!identityPattern.MatchString(role.RoleID){return errors.New("invalid saved OpenBao enrollment identity")}
+        if err:=a.ensurePolicy(ctx,role.Name,rolePolicy(project,i==1));err!=nil{return err}
+        if err:=a.ensureRole(ctx,role);err!=nil{return err}
+    }
+    if err:=a.ensureReaderSecretID(ctx,state.Reader);err!=nil{return err}
+    return provisionProxy(ctx,cfg,state,uid,gid)
 }
 
 func publishProjectIdentities(cfg HostConfig,state projectEnrollmentState,gid int)error {
@@ -257,7 +273,7 @@ func publishProjectIdentities(cfg HostConfig,state projectEnrollmentState,gid in
 	// to silently replace any existing identity.
 	for _,f:=range []struct{name,value string}{
 		{"role_id",state.Reader.RoleID},{"secret_id",state.Reader.SecretID},
-		{"client_origin",cfg.ClientOrigin()},
+		{"binding",BindingID(state.Writer.RoleID)},
 	}{
 		if err:=writeHostFile(filepath.Join(dir,f.name),[]byte(f.value),0640,0,gid);err!=nil{return err}
 	}
