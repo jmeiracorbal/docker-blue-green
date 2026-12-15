@@ -24,6 +24,7 @@ func TestManifestValidation(t *testing.T) {
         {Mount:"kv",Secrets:[]Reference{{Service:"api",Name:"pw",Path:"database?version=1",Field:"password"}}},
         {Mount:"kv",Secrets:[]Reference{{Service:"api",Name:"pw",Path:"db",Field:"password"},{Service:"api",Name:"pw",Path:"db",Field:"password"}}},
         {Mount:"kv",Secrets:nil},
+        {Mount:"other",Secrets:[]Reference{{Service:"api",Name:"pw",Path:"db",Field:"password"}}},
         {Mount:"bad/path",Secrets:[]Reference{{Service:"api",Name:"pw",Path:"db",Field:"password"}}},
     }
     for _,m:=range cases{

@@ -72,7 +72,8 @@ var settingNames = []string{"DEPLOY_NETWORK","CADDY_IMAGE","CADDY_ACME_EMAIL","H
 
 func (m Manager) env() (map[string]string,error) {
     values:=map[string]string{}
-    for _,key:=range settingNames { values[key]=os.Getenv(key) }
+    for _,key:=range settingNames { values[key]="" }
+    if m.ProjectEnvFile==""{for _,key:=range settingNames{values[key]=os.Getenv(key)}}
     if m.ProjectEnvFile!="" {
         if err:=readSettings(m.ProjectEnvFile,values);err!=nil{return nil,err}
     }
@@ -186,32 +187,28 @@ func (m Manager) reload(ctx context.Context) error {
     if err:=m.run(ctx,"exec","-T","caddy","caddy","reload","--config","/etc/caddy/Caddyfile");err!=nil{return fmt.Errorf("reload Edge Caddy: %w",err)}
     return nil
 }
-func (m Manager) Ensure(ctx context.Context) error {
+// Ensure reconciles only an already configured shared Edge. A release must
+// never bootstrap host infrastructure from project or process settings.
+func (m Manager) Ensure(ctx context.Context)error{
     if m.Runner==nil{return errors.New("Edge runner is required")}
-    values,err:=m.env()
-    if err!=nil{return err}
-    return m.ensure(ctx,values)
-}
-
-func (m Manager) ensure(ctx context.Context, values map[string]string) error {
-    if m.Runner==nil{return errors.New("Edge runner is required")}
-    if err:=validateSettings(values);err!=nil{return err}
+    path:=filepath.Join(m.Root,".env")
+    if _,exists,err:=loadProvisioningSettings(path);err!=nil{return err}else if !exists{return errors.New("shared Edge is not configured; configure the server first")}
     unlock,err:=m.lock()
     if err!=nil{return err}
     defer unlock()
+    values,err:=m.env()
+    if err!=nil{return err}
+    return m.ensureLocked(ctx,values,false)
+}
+
+func (m Manager) ensureLocked(ctx context.Context,values map[string]string,initial bool)error{
+    if err:=validateSettings(values);err!=nil{return err}
     configPath:=filepath.Join(m.Root,".env")
     current,err:=os.ReadFile(configPath)
-    newInstall:=errors.Is(err,os.ErrNotExist)
-    if errors.Is(err,os.ErrNotExist) {
-        entries,readErr:=os.ReadDir(m.Root)
-        if readErr!=nil{return readErr}
-        for _,entry:=range entries {
-            if entry.Name()!="lock" {return errors.New("refusing to adopt an unmanaged Edge installation")}
-        }
-        if err=writeAtomic(configPath,encodeEnv(values),0600);err!=nil{return err}
-    } else if err!=nil{return err
-    } else if !bytes.Equal(current,encodeEnv(values)) {
-        return errors.New("shared Edge configuration differs from the requested network, image, ACME identity or ports; update Edge separately")
+    if errors.Is(err,os.ErrNotExist){return errors.New("shared Edge is not configured; configure the server first")}
+    if err!=nil{return err}
+    if !bytes.Equal(current,encodeEnv(values)){
+        return errors.New("shared Edge configuration differs from the requested network, image, ACME identity or ports; reconcile the server using server configure")
     }
     changed:=false
     for path,data:=range map[string][]byte{
@@ -226,7 +223,7 @@ func (m Manager) ensure(ctx context.Context, values map[string]string) error {
     if err=syncDirectory(m.Root);err!=nil{return err}
     if err=syncDirectory(filepath.Dir(m.Root));err!=nil{return err}
     if err=m.run(ctx,"up","-d","--wait");err!=nil{return fmt.Errorf("reconcile shared Edge: %w",err)}
-    if changed && !newInstall {
+    if changed && !initial {
         if err=m.reload(ctx);err!=nil{return err}
     }
     return nil
@@ -236,7 +233,7 @@ func (m Manager) routeFile(project string) string {
 }
 func (m Manager) RouteFile(project string) string { return m.routeFile(project) }
 func render(project,slot string,routes []Route) ([]byte,error) {
-    if !projectName.MatchString(project) || (slot!="blue" && slot!="green" && slot!="") {return nil,errors.New("invalid Edge project or slot")}
+    if !projectName.MatchString(project) || project=="bluegreen-openbao" || (slot!="blue" && slot!="green" && slot!="") {return nil,errors.New("invalid Edge project or slot")}
     cp:=append([]Route(nil),routes...)
     sort.Slice(cp,func(i,j int)bool{return cp[i].Host<cp[j].Host})
     seen:=map[string]bool{}
@@ -270,14 +267,37 @@ func (m Manager) Publish(ctx context.Context,project,slot string,routes []Route)
     if m.Runner==nil{return errors.New("Edge runner is required")}
     next,err:=render(project,slot,routes)
     if err!=nil{return err}
+    desired:=map[string]bool{}
+    for _,route:=range routes{desired[strings.ToLower(route.Host)]=true}
+    return m.publish(ctx,project,next,desired,nil)
+}
+
+// PublishOpenBao installs a reserved host-wide import endpoint, independent
+// of application slots and releases. Administrative APIs are not routed.
+func (m Manager) PublishOpenBao(ctx context.Context,host string,ca []byte)error{
+    if m.Runner==nil{return errors.New("Edge runner is required")}
+    if !hostName.MatchString(host)||strings.Contains(host,"..")||!strings.Contains(host,".")||host!=strings.ToLower(host){return errors.New("invalid OpenBao ingress hostname")}
+    if len(ca)==0{return errors.New("managed OpenBao CA is required")}
+    next:=[]byte(fmt.Sprintf(templates.MustString("edge/openbao.caddy.tmpl"),host))
+    return m.publish(ctx,"bluegreen-openbao",next,map[string]bool{host:true},ca)
+}
+
+// Network returns the already-provisioned shared network; no implicit network
+// adoption or second reverse proxy is allowed.
+func (m Manager) Network()(string,error){
+    values,exists,err:=loadProvisioningSettings(filepath.Join(m.Root,".env"))
+    if err!=nil{return "",err}
+    if !exists{return "",errors.New("shared Edge is not provisioned")}
+    return values["DEPLOY_NETWORK"],nil
+}
+
+func (m Manager) publish(ctx context.Context,project string,next []byte,desired map[string]bool,ca []byte)error{
     unlock,err:=m.lock()
     if err!=nil{return err}
     defer unlock()
     dir:=filepath.Join(m.Root,"apps")
     entries,err:=os.ReadDir(dir)
     if err!=nil{return err}
-    desired:=map[string]bool{}
-    for _,route:=range routes {desired[strings.ToLower(route.Host)]=true}
     for _,item:=range entries {
         if item.IsDir() || !strings.HasSuffix(item.Name(),".caddy"){continue}
         if item.Name()==project+".caddy"{continue}
@@ -292,6 +312,18 @@ func (m Manager) Publish(ctx context.Context,project,slot string,routes []Route)
         for _,hostname:=range listed {
             if desired[hostname]{return fmt.Errorf("Edge hostname %s is already owned by %s",hostname,item.Name())}
         }
+    }
+    if ca!=nil{
+        caPath:=filepath.Join(dir,"openbao-ca.pem")
+        info,err:=os.Lstat(caPath)
+        if err==nil{
+            if !info.Mode().IsRegular(){return errors.New("unsafe managed OpenBao CA")}
+            existing,err:=os.ReadFile(caPath)
+            if err!=nil{return err}
+            if !bytes.Equal(existing,ca){return errors.New("managed OpenBao CA differs; explicit renewal required")}
+        }else if errors.Is(err,os.ErrNotExist){
+            if err:=writeAtomic(caPath,ca,0644);err!=nil{return err}
+        }else{return err}
     }
     path:=m.routeFile(project)
     old,err:=os.ReadFile(path)

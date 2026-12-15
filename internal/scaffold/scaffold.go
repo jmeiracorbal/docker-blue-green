@@ -550,6 +550,10 @@ func rebasePaths(doc map[string]any, source, destination string) {
 		}
 		return p
 	}
+	rewriteEnv := func(p string) string {
+		if filepath.IsAbs(p)||strings.Contains(p,"${"){return p}
+		return filepath.ToSlash(filepath.Clean(filepath.Join(prefix,p)))
+	}
 	services, _ := asMap(doc["services"])
 	for _, raw := range services {
 		s, _ := asMap(raw)
@@ -561,15 +565,15 @@ func rebasePaths(doc map[string]any, source, destination string) {
 			s["build"] = rewrite(v)
 		}
 		if v, ok := s["env_file"].(string); ok {
-			s["env_file"] = rewrite(v)
+			s["env_file"] = rewriteEnv(v)
 		}
 		if list, ok := s["env_file"].([]any); ok {
 			for i, v := range list {
 				if str, yes := v.(string); yes {
-					list[i] = rewrite(str)
+					list[i] = rewriteEnv(str)
 				} else if m, yes := asMap(v); yes {
 					if str, yes := m["path"].(string); yes {
-						m["path"] = rewrite(str)
+						m["path"] = rewriteEnv(str)
 					}
 				}
 			}

@@ -125,6 +125,13 @@ tar -C "$FIXTURE" -czf "$TMP/deploy.tgz" deploy
 
 ssh "${SSH_ARGS[@]}" "$SSH_TARGET" "install -d -m 700 '$REMOTE_REL/.incoming'"
 scp "${SCP_ARGS[@]}" "$FIXTURE/.env.example" "$SSH_TARGET:$REMOTE_REL/.env"
+# Explicitly provision the isolated host fixture before application deployment.
+edge_root="$HOME/.local/share/docker-blue-green/edge"
+install -d -m 700 "$edge_root" "$edge_root/apps"
+install -m 644 "$ROOT/templates/edge/Caddyfile" "$edge_root/Caddyfile"
+install -m 644 "$ROOT/templates/edge/compose.yml" "$edge_root/compose.yml"
+(umask 077; grep -E '^(DEPLOY_NETWORK|CADDY_IMAGE|CADDY_ACME_EMAIL|HTTP_PORT|HTTPS_PORT)=' "$FIXTURE/.env.example" | sort > "$edge_root/.env")
+docker compose --env-file "$edge_root/.env" -f "$edge_root/compose.yml" up -d --wait
 scp "${SCP_ARGS[@]}" "$TMP/deploy.tgz" "$SSH_TARGET:$REMOTE_REL/.incoming/"
 ssh "${SSH_ARGS[@]}" "$SSH_TARGET" \
   "cd '$REMOTE_REL' && tar -xzf .incoming/deploy.tgz"

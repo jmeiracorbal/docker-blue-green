@@ -8,7 +8,6 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -29,72 +28,15 @@ var accountPattern = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,30}$`)
 
 func Run(ctx context.Context, args []string, input io.Reader, out io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: bluegreen server setup|project|authorize")
+		return errors.New("usage: bluegreen server configure|invite|openbao")
 	}
 	switch args[0] {
-	case "setup":
-		flags := flag.NewFlagSet("server setup", flag.ContinueOnError)
-		flags.SetOutput(out)
-		name := flags.String("user", "", "dedicated Linux deployment account")
-		keyPath := flags.String("public-key-file", "", "CI SSH Ed25519 public key file")
-		if err := flags.Parse(args[1:]); err != nil {
-			return err
-		}
-		if flags.NArg() != 0 || !accountPattern.MatchString(*name) || *name == "root" || *keyPath == "" {
-			return errors.New("usage: sudo bluegreen server setup --user NAME --public-key-file FILE")
-		}
-		return setup(ctx, *name, *keyPath, out)
-	case "authorize":
-		if len(args) != 1 {
-			return errors.New("usage: bluegreen server authorize (public key on stdin)")
-		}
-		home, err := currentHome()
-		if err != nil {
-			return err
-		}
-		key, err := readPublicKey(input)
-		if err != nil {
-			return err
-		}
-		return authorize(home, key)
-	case "project":
-		flags := flag.NewFlagSet("server project", flag.ContinueOnError)
-		flags.SetOutput(out)
-		name := flags.String("project", "", "project identifier from deploy/bluegreen.yml")
-		email := flags.String("acme-email", "", "shared Edge ACME email (required on a new host)")
-		network := flags.String("network", "", "shared Edge network")
-		image := flags.String("caddy-image", "", "shared Edge Caddy image")
-		httpPort := flags.String("http-port", "", "shared Edge HTTP bind")
-		httpsPort := flags.String("https-port", "", "shared Edge HTTPS bind")
-		if err := flags.Parse(args[1:]); err != nil {
-			return err
-		}
-		if flags.NArg() != 0 || *name == "" {
-			return errors.New("usage: bluegreen server project --project NAME [--acme-email EMAIL]")
-		}
-		home, err := currentHome()
-		if err != nil {
-			return err
-		}
-		requested := map[string]string{}
-		for k, v := range map[string]string{
-			"CADDY_ACME_EMAIL": *email, "DEPLOY_NETWORK": *network,
-			"CADDY_IMAGE": *image, "HTTP_PORT": *httpPort, "HTTPS_PORT": *httpsPort,
-		} {
-			if v != "" {
-				requested[k] = v
-			}
-		}
-		runner := deploy.ExecRunner{}
-		if err := checkDocker(ctx, runner); err != nil {
-			return err
-		}
-		path, err := prepareProject(ctx, home, *name, requested, runner)
-		if err != nil {
-			return err
-		}
-		_, err = fmt.Fprintln(out, path)
-		return err
+	case "configure":
+        return configureServer(ctx,args[1:],input,out)
+    case "invite":
+        return inviteProject(ctx,args[1:],out)
+    case "openbao":
+        return runOpenBao(ctx,args[1:],out)
 	default:
 		return fmt.Errorf("unknown server command %q", args[0])
 	}
@@ -114,26 +56,11 @@ func currentHome() (string, error) {
 	return u.HomeDir, nil
 }
 
-func setup(ctx context.Context, name, keyPath string, out io.Writer) error {
+func setup(ctx context.Context, name, key string, out io.Writer) error {
 	if os.Geteuid() != 0 {
-		return errors.New("server setup requires root")
+		return errors.New("server configuration requires root")
 	}
-	info, err := os.Stat(keyPath)
-	if err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() {
-		return errors.New("SSH public key must be a regular file")
-	}
-	f, err := os.Open(keyPath)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	key, err := readPublicKey(f)
-	if err != nil {
-		return err
-	}
+	if normalized,err:=readPublicKey(strings.NewReader(key));err!=nil||normalized!=key{return errors.New("invalid CI public key")}
 	if _, err := user.LookupGroup("docker"); err != nil {
 		return errors.New("Docker group not available; install Docker Engine first")
 	}
@@ -172,20 +99,8 @@ func setup(ctx context.Context, name, keyPath string, out io.Writer) error {
 			return err
 		}
 	}
-	executable, err := os.Executable()
-	if err != nil {
-		return err
-	}
 	// Never write user-controlled files with root privileges.
-	if err := systemCommand(ctx, strings.NewReader(key+"\n"), "runuser", "-u", name, "--", executable, "server", "authorize"); err != nil {
-		return err
-	}
-	if err := systemCommand(ctx, nil, "runuser", "-u", name, "--", "docker", "--context", "default", "info"); err != nil {
-		return err
-	}
-	if err := systemCommand(ctx, nil, "runuser", "-u", name, "--", "docker", "--context", "default", "compose", "version"); err != nil {
-		return err
-	}
+	if err := asDeploymentUser(ctx,name,strings.NewReader(key+"\n"),out,"authorize");err!=nil{return err}
 	_, err = fmt.Fprintf(out, "Deployment account %s is ready; Docker access is equivalent to root.\n", name)
 	return err
 }
@@ -282,67 +197,61 @@ func authorize(home, key string) error {
 	if err != nil {
 		return err
 	}
-	// Do not append a second, unrestricted copy of a key that already has
-	// options or restrictions in the user's authorized_keys file.
-	for _, line := range strings.Split(string(old), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) == 0 || strings.HasPrefix(fields[0], "#") {
-			continue
-		}
-		for i := 0; i+1 < len(fields); i++ {
-			if fields[i]+" "+fields[i+1] == key {
-				return nil
-			}
-		}
-	}
-	var next bytes.Buffer
-	next.Write(old)
-	if len(old) > 0 && old[len(old)-1] != '\n' {
-		next.WriteByte('\n')
-	}
-	next.WriteString(key+"\n")
-	return writePrivateFile(path, next.Bytes())
+	// Exactly one managed key is reconciled. Independent authorizations are
+    // preserved, and a restricted/unmanaged copy is never bypassed.
+    const marker="bluegreen-managed-ci"
+    next:=[]string{}
+    managed:=0
+    for _,line:=range strings.Split(strings.TrimSuffix(string(old),"\n"),"\n"){
+        if line==""{continue}
+        fields:=strings.Fields(line)
+        if len(fields)==3&&fields[0]=="ssh-ed25519"&&fields[2]==marker{
+            managed++
+            if managed>1{return errors.New("multiple managed CI authorizations")}
+            if _,err:=readPublicKey(strings.NewReader(line));err!=nil{return err}
+            continue
+        }
+        for i:=0;i+1<len(fields)&&!strings.HasPrefix(fields[0],"#");i++{
+            if fields[i]+" "+fields[i+1]==key{return errors.New("CI key is already independently authorized; refusing to bypass its policy")}
+        }
+        next=append(next,line)
+    }
+    next=append(next,key+" "+marker)
+    content:=[]byte(strings.Join(next,"\n")+"\n")
+    if bytes.Equal(content,old){return nil}
+    return writePrivateFile(path,content)
 }
 
-func prepareProject(ctx context.Context, home, name string, settings map[string]string, runner edge.Runner) (string, error) {
-	if name == "" || name == "edge" {
-		return "", errors.New("invalid or reserved project identifier")
-	}
-	if err := (config.Document{Version: 1, Project: name}).Validate(false); err != nil {
-		return "", err
-	}
-	if err := directory(home, false); err != nil {
-		return "", err
-	}
-	base := home
-	for _, part := range []string{".local", "share", "docker-blue-green"} {
-		base = filepath.Join(base, part)
-		if err := directory(base, true); err != nil {
-			return "", err
-		}
-	}
-	unlock, err := lockDirectory(base)
-	if err != nil {
-		return "", err
-	}
-	defer unlock()
-	root := filepath.Join(base, name)
-	if err := directory(root, true); err != nil {
-		return "", err
-	}
-	edgeRoot := edge.Root(root)
-	if info, err := os.Lstat(edgeRoot); err == nil {
-		if !info.IsDir() || info.Mode().Perm()&0022 != 0 {
-			return "", errors.New("unsafe existing shared Edge directory")
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return "", err
-	}
-	manager := edge.Manager{Root: edgeRoot, Runner: runner}
-	if err := manager.PrepareProject(ctx, filepath.Join(root, ".env"), settings); err != nil {
-		return "", err
-	}
-	return root, nil
+// prepareHostEdge is the only provisioning entry point for shared Edge.
+func prepareHostEdge(ctx context.Context,home string,settings map[string]string,runner edge.Runner)error{
+    base,err:=prepareBase(home,true)
+    if err!=nil{return err}
+    unlock,err:=lockDirectory(base)
+    if err!=nil{return err}
+    defer unlock()
+    root:=filepath.Join(base,"edge")
+    if err:=directory(root,true);err!=nil{return err}
+    return (edge.Manager{Root:root,Runner:runner}).PrepareHost(ctx,settings)
+}
+
+// prepareProject copies the established host contract. It never creates or
+// reconciles Edge and cannot supply host-level overrides.
+func prepareProject(home,name string)(string,error){
+    if name==""||name=="edge"||name=="bluegreen-openbao"{return "",errors.New("invalid or reserved project identifier")}
+    if err:=(config.Document{Version:1,Project:name}).Validate(false);err!=nil{return "",err}
+    base,err:=prepareBase(home,false)
+    if err!=nil{return "",fmt.Errorf("shared Edge is not configured: %w",err)}
+    unlock,err:=lockDirectory(base)
+    if err!=nil{return "",err}
+    defer unlock()
+    edgeRoot:=filepath.Join(base,"edge")
+    if err:=directory(edgeRoot,false);err!=nil{return "",fmt.Errorf("shared Edge is not configured: %w",err)}
+    manager:=edge.Manager{Root:edgeRoot}
+    if _,err:=manager.Network();err!=nil{return "",err}
+    root:=filepath.Join(base,name)
+    if err:=directory(root,true);err!=nil{return "",err}
+    if err:=manager.PrepareProject(filepath.Join(root,".env"));err!=nil{return "",err}
+    return root,nil
 }
 
 func directory(path string, create bool) error {
@@ -388,7 +297,7 @@ func readPrivateFile(path string) ([]byte, error) {
 }
 
 func writePrivateFile(path string, data []byte) error {
-	f, err := os.CreateTemp(filepath.Dir(path), ".authorized-keys-")
+	f, err := os.CreateTemp(filepath.Dir(path), ".bluegreen-private-")
 	if err != nil {
 		return err
 	}
@@ -412,4 +321,18 @@ func writePrivateFile(path string, data []byte) error {
 	}
 	defer dir.Close()
 	return dir.Sync()
+}
+
+func prepareBase(home string,create bool)(string,error){
+	if err := directory(home, false); err != nil {
+		return "", err
+	}
+	base := home
+	for _, part := range []string{".local", "share", "docker-blue-green"} {
+		base = filepath.Join(base, part)
+		if err := directory(base, create); err != nil {
+			return "", err
+		}
+	}
+	return base,nil
 }

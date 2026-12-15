@@ -100,7 +100,7 @@ x-bluegreen:
 		}
 	}
 	t.Setenv("PROJECT_NAME", name)
-    configYAML:=fmt.Sprintf("version: 1\nproject: %s\nopenbao:\n  mount: kv\n  secrets:\n    - service: app\n      name: database_password\n      path: db\n      field: password\n",name)
+    configYAML:=fmt.Sprintf("version: 1\nproject: %s\nopenbao:\n  binding: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n  mount: kv\n  secrets:\n    - service: app\n      name: database_password\n      path: db\n      field: password\n",name)
     // Exercise both lifecycle phases against a real, digest-pinned application
     // container. nginx -v and nginx -t are harmless framework-neutral probes.
     configYAML += "lifecycle:\n  before_start:\n    - service: app\n      entrypoint: nginx\n      args: [-v]\n      timeout_seconds: 30\n  before_switch:\n    - service: app\n      entrypoint: nginx\n      args: [-t]\n      timeout_seconds: 30\n"
@@ -118,6 +118,7 @@ x-bluegreen:
 		}
 		_ = ExecRunner{}.Run(context.Background(), root, c.environment(release, "blue"), "docker", "compose", "--env-file", filepath.Join(filepath.Dir(root), "edge", ".env"), "-f", filepath.Join(filepath.Dir(root), "edge", "compose.yml"), "down", "--volumes", "--remove-orphans")
 	})
+    prepareTestEdge(t,root,ExecRunner{})
 	if err := c.Deploy(ctx, release); err != nil {
 		t.Fatalf("deploy v1: %v", err)
 	}

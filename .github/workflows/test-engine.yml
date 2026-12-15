@@ -77,5 +77,9 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - name: Validate installer and acceptance script syntax
+        run: |
+          bash -n installer.sh
+          for script in tests/integration/*.sh; do bash -n "$script"; done
       - name: Exercise clean bootstrap, recovery, SSH and repeated installation
         run: bash tests/integration/test-provision.sh

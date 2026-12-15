@@ -7,6 +7,9 @@ import (
 	"strings"
 )
 
+// KVMount is the single mount provisioned on both managed and external hosts.
+const KVMount = "kv"
+
 // Manifest declares read-only references; it never contains secret values.
 // The KV v2 API path is: /v1/{mount}/data/projects/{project}/{path}.
 type Manifest struct {
@@ -19,6 +22,7 @@ type Reference struct {
 	Name    string `json:"name"`
 	Path    string `json:"path"`
 	Field   string `json:"field"`
+	Environment string `json:"environment,omitempty" yaml:"environment,omitempty"`
 }
 
 var (
@@ -26,6 +30,7 @@ var (
 	componentName = regexp.MustCompile(`^[a-z][a-z0-9_-]*$`)
 	serviceName   = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]*$`)
 	fieldName     = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_-]*$`)
+	environmentName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 )
 
 // Parse validates the complete configuration and rejects unknown fields.
@@ -33,13 +38,14 @@ func (m Manifest) Validate(project string) error {
 	if !projectName.MatchString(project) {
 		return fmt.Errorf("invalid OpenBao project name %q", project)
 	}
-	if !componentName.MatchString(m.Mount) {
-		return errors.New("OpenBao KV v2 mount must be explicitly configured")
+	if m.Mount != KVMount {
+		return errors.New("OpenBao must use the provisioned kv mount")
 	}
 	if len(m.Secrets) == 0 {
 		return errors.New("OpenBao references contain no secrets")
 	}
 	seen := make(map[string]struct{}, len(m.Secrets))
+	environment := map[string]bool{}
 	for _, ref := range m.Secrets {
 		if !serviceName.MatchString(ref.Service) {
 			return fmt.Errorf("invalid OpenBao service name %q", ref.Service)
@@ -57,6 +63,12 @@ func (m Manifest) Validate(project string) error {
 		}
 		if !fieldName.MatchString(ref.Field) {
 			return fmt.Errorf("invalid field in OpenBao reference %q", ref.Name)
+		}
+		if ref.Environment!="" {
+			if !environmentName.MatchString(ref.Environment){return fmt.Errorf("invalid environment variable for OpenBao reference %q",ref.Name)}
+			key:=ref.Service+"/"+ref.Environment
+			if environment[key]{return fmt.Errorf("duplicate environment variable %q",key)}
+			environment[key]=true
 		}
 		key := ref.Service + "/" + ref.Name
 		if _, exists := seen[key]; exists {

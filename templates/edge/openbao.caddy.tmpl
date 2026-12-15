@@ -1,0 +1,18 @@
+%s {
+    @import {
+        method GET POST
+        path_regexp ^/v1/(auth/approle/login|auth/token/revoke-self|sys/wrapping/(lookup|unwrap)|kv/data/projects/[a-z][a-z0-9_-]*/env/[a-z][a-z0-9_-]*)$
+    }
+    handle @import {
+        reverse_proxy https://bluegreen-openbao:8200 {
+            header_up Host 127.0.0.1:8200
+            transport http {
+                tls_server_name 127.0.0.1
+                tls_trust_pool file /etc/caddy/apps/openbao-ca.pem
+            }
+        }
+    }
+    handle {
+        respond 404
+    }
+}

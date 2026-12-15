@@ -1,0 +1,15 @@
+path "kv/data/projects/%s/*" {
+  capabilities = ["read"]
+}
+path "kv/metadata/projects/%s" {
+  capabilities = ["list"]
+}
+path "kv/metadata/projects/%s/*" {
+  capabilities = ["list"]
+}
+path "auth/token/renew-self" {
+  capabilities = ["update"]
+}
+path "auth/token/lookup-self" {
+  capabilities = ["read"]
+}
