@@ -128,7 +128,8 @@ func Generate(o Options) ([]File, error) {
 	// The application and infrastructure are separate Compose projects.
 	app["name"] = "${PROJECT_NAME}-${DEPLOYMENT_SLOT}"
 	infra["name"] = "${PROJECT_NAME}-infrastructure"
-	if err := adjustServices(appServices, infraServices, o.SourcePath, classification); err != nil {
+	public, err := adjustServices(appServices, infraServices, o.SourcePath, classification)
+	if err != nil {
         return nil, err
     }
     // Application Compose is the sole ingress contract; project infrastructure
@@ -137,7 +138,7 @@ func Generate(o Options) ([]File, error) {
     if _,exists:=app["x-bluegreen"];!exists {
         app["x-bluegreen"]=map[string]any{"ingress":[]any{}}
     }
-	if err := prepareNetworks(app, infra, appServices, infraServices); err != nil {
+	if err := prepareNetworks(app, infra, appServices, infraServices, public); err != nil {
 		return nil, err
 	}
 	if err := prepareVolumes(app, infra, appServices, infraServices); err != nil {
@@ -260,18 +261,24 @@ func clone(m map[string]any) map[string]any {
 	return out
 }
 
-func adjustServices(app, infra map[string]any, source string, classification map[string]string) error {
+// adjustServices rewrites services for slot isolation and returns the
+// application services that published host ports in the source Compose file.
+// Those are the services meant to be reached from outside, so they are the
+// only ones attached to the shared Edge network.
+func adjustServices(app, infra map[string]any, source string, classification map[string]string) (map[string]bool, error) {
+	public := map[string]bool{}
 	for name, raw := range app {
 		service, ok := asMap(raw)
 		if !ok {
-			return fmt.Errorf("invalid application service %s", name)
+			return nil, fmt.Errorf("invalid application service %s", name)
 		}
 		if _, exists := service["network_mode"]; exists {
-			return fmt.Errorf("application %s uses network_mode; it cannot be isolated automatically", name)
+			return nil, fmt.Errorf("application %s uses network_mode; it cannot be isolated automatically", name)
 		}
 		delete(service, "container_name")
 		// Published host ports would conflict between Blue and Green.
 		if ports, ok := service["ports"].([]any); ok && len(ports) > 0 {
+			public[name] = true
 			var exposed []any
 			if previous, ok := service["expose"].([]any); ok {
 				exposed = append(exposed, previous...)
@@ -280,22 +287,22 @@ func adjustServices(app, infra map[string]any, source string, classification map
 				switch port := entry.(type) {
 				case map[string]any:
 					if proto, exists := port["protocol"].(string); exists && proto != "tcp" {
-						return fmt.Errorf("application %s publishes a non-TCP port; handle it explicitly", name)
+						return nil, fmt.Errorf("application %s publishes a non-TCP port; handle it explicitly", name)
 					}
 					target, exists := port["target"]
 					if !exists {
-						return fmt.Errorf("application %s has a port without a target", name)
+						return nil, fmt.Errorf("application %s has a port without a target", name)
 					}
 					exposed = append(exposed, fmt.Sprint(target))
 				case string:
 					parts := strings.Split(port, ":")
 					target := parts[len(parts)-1]
 					if strings.Contains(target, "/") && !strings.HasSuffix(target, "/tcp") {
-						return fmt.Errorf("application %s publishes a non-TCP port; handle it explicitly", name)
+						return nil, fmt.Errorf("application %s publishes a non-TCP port; handle it explicitly", name)
 					}
 					exposed = append(exposed, strings.TrimSuffix(target, "/tcp"))
 				default:
-					return fmt.Errorf("unsupported port mapping in %s", name)
+					return nil, fmt.Errorf("unsupported port mapping in %s", name)
 				}
 			}
 			service["expose"] = exposed
@@ -303,19 +310,19 @@ func adjustServices(app, infra map[string]any, source string, classification map
 		delete(service, "ports")
 		service["image"] = "${" + strings.ToUpper(strings.ReplaceAll(name, "-", "_")) + "_IMAGE}"
 		if err := pruneDependencies(service, classification, "infra", name); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	for name, raw := range infra {
 		service, ok := asMap(raw)
 		if !ok {
-			return fmt.Errorf("invalid infrastructure service %s", name)
+			return nil, fmt.Errorf("invalid infrastructure service %s", name)
 		}
 		if err := pruneDependencies(service, classification, "app", name); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return nil
+	return public, nil
 }
 
 func pruneDependencies(service map[string]any, class map[string]string, excluded, serviceName string) error {
@@ -362,7 +369,19 @@ func pruneDependencies(service map[string]any, class map[string]string, excluded
 	return nil
 }
 
-func prepareNetworks(app, infra map[string]any, appServices, infraServices map[string]any) error {
+// infrastructureNetwork is the private default network of the project's
+// infrastructure Compose project. Only that project's services live on it.
+const infrastructureNetwork = "infrastructure"
+
+// prepareNetworks isolates traffic between slots and projects:
+//   - Application services without explicit networks keep the source Compose
+//     semantics: they share their slot-private default network and reach the
+//     project infrastructure through its private network.
+//   - Only services that published ports in the source (public) join the
+//     shared Edge network with a slot-aware alias. A service name on that
+//     network would otherwise resolve to every slot and every project.
+//   - Infrastructure never joins the Edge network implicitly.
+func prepareNetworks(app, infra map[string]any, appServices, infraServices map[string]any, public map[string]bool) error {
 	original, _ := asMap(app["networks"])
 	if _, exists := original["bluegreen"]; exists {
 		return errors.New("source network name bluegreen is reserved")
@@ -398,8 +417,25 @@ func prepareNetworks(app, infra map[string]any, appServices, infraServices map[s
 			}
 		}
 	}
+	// The infrastructure default network exists only if an infrastructure
+	// service relies on it (no explicit networks in the source).
+	infraDefault := false
+	for _, raw := range infraServices {
+		service, _ := asMap(raw)
+		if _, has := service["network_mode"]; has {
+			continue
+		}
+		if service["networks"] == nil {
+			infraDefault = true
+		}
+	}
+	// Declared even when unused: a service routed later through Edge, or an
+	// infrastructure service with a shared ingress, attaches to it explicitly.
 	appNets["bluegreen"] = map[string]any{"external": true, "name": "${DEPLOY_NETWORK}"}
 	infraNets["bluegreen"] = map[string]any{"external": true, "name": "${DEPLOY_NETWORK}"}
+	if infraDefault {
+		appNets[infrastructureNetwork] = map[string]any{"external": true, "name": "${PROJECT_NAME}-infrastructure_default"}
+	}
 	app["networks"] = appNets
 	infra["networks"] = infraNets
 	for _, group := range []struct {
@@ -411,15 +447,28 @@ func prepareNetworks(app, infra map[string]any, appServices, infraServices map[s
 			if _, has := service["network_mode"]; has {
 				continue
 			}
+			implicit := service["networks"] == nil
 			net, err := asNetworkMap(service["networks"])
 			if err != nil {
 				return err
 			}
 			if group.app {
-                net["bluegreen"]=map[string]any{"aliases":[]any{"${PROJECT_NAME}-${DEPLOYMENT_SLOT}-"+name}}
-            }
-            // Stateful services stay off the public Edge network unless their
-            // Compose file explicitly attaches them with a shared ingress alias.
+				if implicit {
+					net["default"] = nil
+					if infraDefault {
+						net[infrastructureNetwork] = nil
+					}
+				}
+				if public[name] {
+					net["bluegreen"] = map[string]any{"aliases": []any{"${PROJECT_NAME}-${DEPLOYMENT_SLOT}-" + name}}
+				}
+			}
+			// Stateful services stay off the public Edge network unless their
+			// Compose file explicitly attaches them with a shared ingress alias.
+			if len(net) == 0 {
+				delete(service, "networks")
+				continue
+			}
 			service["networks"] = net
 		}
 	}
