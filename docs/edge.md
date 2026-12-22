@@ -35,3 +35,15 @@ OpenBao secret values, or connects to a production host.
 
 The consumer must pass `engine_ref` equal to the pinned workflow revision
 and `validation_env_file` as a repository-relative file path.
+
+## Network isolation
+
+`bluegreen init` attaches each service only to the networks it needs:
+
+- Application services share a private network per slot, so Blue and Green never see each other.
+- Infrastructure services share a private network per project and are reachable only from that project's slots.
+- Only services that published ports in the source Compose file join the shared Edge network, under a slot-aware alias.
+
+Networks declared explicitly in the source Compose file are kept as written.
+
+Compose also registers each service name as an alias on every network it joins. On the shared Edge network, two projects that both expose a service with the same name can therefore resolve each other's. Reach peer services of the same slot through a slot-aware alias, or keep the dependency off Edge, rather than relying on a bare service name that another project may also use.
