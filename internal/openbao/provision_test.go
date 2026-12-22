@@ -60,6 +60,7 @@ func TestRenderReconciliationTimer(t *testing.T) {
         "User=deploy",
         "secrets reconcile --project myapp",
         "ExecStart=/usr/local/bin/bluegreen secrets reconcile",
+        "--env-file /home/deploy/.local/share/docker-blue-green/myapp/.env",
         "ConditionPathExists=/usr/local/bin/bluegreen",
         "ConditionPathExists=/home/deploy/.local/share/docker-blue-green/myapp/.env",
     }{

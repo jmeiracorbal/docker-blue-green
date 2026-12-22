@@ -169,7 +169,8 @@ listener "unix" {
     forbidden.Body.Close()
     if forbidden.StatusCode!=http.StatusForbidden {t.Fatalf("cross-project KV read was not denied: HTTP %d",forbidden.StatusCode)}
 
-    projectRoot:=t.TempDir()
+    projectRoot:=filepath.Join(t.TempDir(),project)
+    if err:=os.Mkdir(projectRoot,0700);err!=nil{t.Fatal(err)}
     if err:=os.CopyFS(projectRoot,os.DirFS("../../tests/fixtures/openbao-demo"));err!=nil{t.Fatal(err)}
     // The test proxy uses a disposable loopback dev server; the repository
     // still declares the enrolled public HTTPS origin as in production.
@@ -240,8 +241,8 @@ services:
     httpsListener,err:=net.Listen("tcp","127.0.0.1:0");if err!=nil{t.Fatal(err)}
     httpsPort:=httpsListener.Addr().(*net.TCPAddr).Port;httpsListener.Close()
     envFile:=filepath.Join(projectRoot,".env")
-    envText:=fmt.Sprintf("DEPLOY_NETWORK=%s-edge\nCADDY_IMAGE=caddy:2.10-alpine\nCADDY_ACME_EMAIL=test@example.invalid\nHTTP_PORT=%d\nHTTPS_PORT=%d\n",
-        project,httpPort,httpsPort)
+    envText:=fmt.Sprintf("DEPLOY_NETWORK=%s-edge-ingress-%s\nCADDY_IMAGE=caddy:2.10-alpine\nCADDY_ACME_EMAIL=test@example.invalid\nHTTP_PORT=%d\nHTTPS_PORT=%d\n",
+        project,project,httpPort,httpsPort)
     if err:=os.WriteFile(envFile,[]byte(envText),0600);err!=nil{t.Fatal(err)}
     t.Setenv("DEPLOY_NETWORK",project+"-edge")
     t.Setenv("CADDY_IMAGE","caddy:2.10-alpine")
@@ -313,7 +314,7 @@ services:
     if actual:=slotSecret("blue");actual!=firstSecret{t.Fatalf("blue did not mount initial KV secret")}
     if containerEnv(project+"-blue","app","DATABASE_PASSWORD")!=firstSecret||containerEnv(project+"-infrastructure","db","POSTGRES_PASSWORD")!=sharedSecret{t.Fatal("initial environment delivery failed")}
     mustRun(adminEnv,bao,"kv","put","-mount=kv","projects/"+project+"/database","password="+secondSecret)
-    invokeCLI("","secrets","reconcile","--project",project,"--dir",projectRoot)
+    invokeCLI("","secrets","reconcile","--project",project,"--dir",projectRoot,"--env-file",envFile)
     probe()
     if actual:=slotSecret("green");actual!=secondSecret{t.Fatalf("green did not receive rotated KV secret")}
     if containerEnv(project+"-green","app","DATABASE_PASSWORD")!=secondSecret||containerEnv(project+"-infrastructure","db","POSTGRES_PASSWORD")!=sharedSecret{t.Fatal("environment rotation failed")}
@@ -321,6 +322,6 @@ services:
     probe()
     if actual:=slotSecret("blue");actual!=firstSecret{t.Fatalf("rollback did not preserve old secret")}
     if containerEnv(project+"-blue","app","DATABASE_PASSWORD")!=firstSecret||containerEnv(project+"-infrastructure","db","POSTGRES_PASSWORD")!=sharedSecret{t.Fatal("rollback changed shared infrastructure or lost retained environment")}
-    invokeCLI("","secrets","reconcile","--project",project,"--dir",projectRoot)
+    invokeCLI("","secrets","reconcile","--project",project,"--dir",projectRoot,"--env-file",envFile)
     if actual:=slotSecret("blue");actual!=firstSecret{t.Fatalf("reconciliation undid explicit rollback")}
 }

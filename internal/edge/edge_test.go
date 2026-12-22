@@ -1,6 +1,7 @@
 package edge
 
 import (
+ "gopkg.in/yaml.v3"
  "context"
  "errors"
  "fmt"
@@ -138,4 +139,56 @@ func TestEnsureRejectsUnconfiguredHost(t *testing.T){
     if err:=m.Ensure(context.Background());err==nil||!strings.Contains(err.Error(),"configure the server first"){t.Fatalf("unconfigured Edge accepted: %v",err)}
     if len(runner.calls)!=0{t.Fatal("deployment provisioned Edge")}
     if _,err:=os.Stat(root);!errors.Is(err,os.ErrNotExist){t.Fatal("deployment created host state")}
+}
+
+func registerProject(t *testing.T, m *Manager, name string) string {
+ t.Helper()
+ dir:=filepath.Join(filepath.Dir(m.Root),name)
+ if err:=os.Mkdir(dir,0700);err!=nil{t.Fatal(err)}
+ path:=filepath.Join(dir,".env")
+ if err:=m.PrepareProject(path);err!=nil{t.Fatal(err)}
+ return path
+}
+func TestCaddyJoinsOnlyRegisteredProjectNetworks(t *testing.T) {
+ m:=testManager(t);ctx:=context.Background()
+ if err:=m.Ensure(ctx);err!=nil{t.Fatal(err)}
+ before,_:=os.ReadFile(filepath.Join(m.Root,"compose.yml"))
+ if strings.Contains(string(before),"-ingress-"){t.Fatal("network created before any project exists")}
+ registerProject(t,m,"first")
+ registerProject(t,m,"second")
+ if err:=m.Ensure(ctx);err!=nil{t.Fatal(err)}
+ b,err:=os.ReadFile(filepath.Join(m.Root,"compose.yml"))
+ if err!=nil{t.Fatal(err)}
+ var document struct{
+  Services map[string]struct{Networks []string `yaml:"networks"`} `yaml:"services"`
+  Networks map[string]struct{Name string `yaml:"name"`} `yaml:"networks"`
+ }
+ if err=yaml.Unmarshal(b,&document);err!=nil{t.Fatal(err)}
+ attached:=document.Services["caddy"].Networks
+ want:=map[string]string{
+  "project_first":"${DEPLOY_NETWORK:?}-ingress-first",
+  "project_second":"${DEPLOY_NETWORK:?}-ingress-second",
+ }
+ for key,name:=range want{
+  if document.Networks[key].Name!=name{t.Fatalf("%s: %q",key,document.Networks[key].Name)}
+  found:=false
+  for _,item:=range attached{found=found||item==key}
+  if !found{t.Fatalf("Caddy is not attached to %s: %v",key,attached)}
+ }
+ if len(attached)!=3{t.Fatalf("unexpected Caddy networks: %v",attached)}
+ if err:=m.Ensure(ctx);err!=nil{t.Fatal(err)}
+ again,_:=os.ReadFile(filepath.Join(m.Root,"compose.yml"))
+ if string(again)!=string(b){t.Fatal("managed Compose is not stable")}
+}
+func TestProjectCannotUseAnotherProjectsNetwork(t *testing.T) {
+ m:=testManager(t);ctx:=context.Background()
+ first:=registerProject(t,m,"first")
+ second:=registerProject(t,m,"second")
+ raw,err:=os.ReadFile(first)
+ if err!=nil{t.Fatal(err)}
+ if err=os.WriteFile(second,raw,0600);err!=nil{t.Fatal(err)}
+ project:=&Manager{Root:m.Root,ProjectEnvFile:second,Runner:m.Runner}
+ if err=project.Ensure(ctx);err==nil{t.Fatal("project joined another project's ingress network")}
+ project.ProjectEnvFile=first
+ if err=project.Ensure(ctx);err!=nil{t.Fatal(err)}
 }

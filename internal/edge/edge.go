@@ -16,6 +16,8 @@ import (
     "sync"
     "syscall"
 
+    "gopkg.in/yaml.v3"
+
     "github.com/jmeiracorbal/docker-blue-green/templates"
 )
 
@@ -78,7 +80,62 @@ func (m Manager) env() (map[string]string,error) {
         if err:=readSettings(m.ProjectEnvFile,values);err!=nil{return nil,err}
     }
     if err:=validateSettings(values);err!=nil{return nil,err}
+    if m.ProjectEnvFile!="" {
+        // A project environment carries its own ingress network. Translate it
+        // back to the host network so both are compared as one contract.
+        host,exists,err:=loadProvisioningSettings(filepath.Join(m.Root,".env"))
+        if err!=nil{return nil,err}
+        if !exists{return nil,errors.New("shared Edge is not configured; configure the server first")}
+        project:=filepath.Base(filepath.Dir(m.ProjectEnvFile))
+        if values["DEPLOY_NETWORK"]!=ProjectNetwork(host["DEPLOY_NETWORK"],project) {
+            return nil,errors.New("project ingress network does not match the shared Edge")
+        }
+        values["DEPLOY_NETWORK"]=host["DEPLOY_NETWORK"]
+    }
     return values,nil
+}
+
+// ProjectNetwork names the private Docker network joining the shared Caddy
+// with the publicly routed services of one project. Projects never share it,
+// so a service name is only ever visible to the project that declares it.
+func ProjectNetwork(base,project string) string {
+    return base+"-ingress-"+project
+}
+
+// projects lists the registered projects whose ingress networks Caddy joins.
+func (m Manager) projects() ([]string,error) {
+    entries,err:=os.ReadDir(filepath.Dir(m.Root))
+    if err!=nil{return nil,err}
+    var names []string
+    for _,entry:=range entries {
+        if entry.Name()==filepath.Base(m.Root)||!projectName.MatchString(entry.Name()){continue}
+        if !entry.IsDir() {
+            if entry.Type()&os.ModeSymlink!=0{return nil,errors.New("unsafe project directory in shared Edge root")}
+            continue
+        }
+        _,registered,err:=loadProvisioningSettings(filepath.Join(filepath.Dir(m.Root),entry.Name(),".env"))
+        if err!=nil{return nil,err}
+        if registered{names=append(names,entry.Name())}
+    }
+    sort.Strings(names)
+    return names,nil
+}
+
+// renderCompose adds one project ingress network to the managed Edge Compose.
+func renderCompose(projects []string) ([]byte,error) {
+    var document map[string]any
+    if err:=yaml.Unmarshal([]byte(compose),&document);err!=nil{return nil,err}
+    networks,_:=document["networks"].(map[string]any)
+    caddy,_:=document["services"].(map[string]any)["caddy"].(map[string]any)
+    attached,_:=caddy["networks"].([]any)
+    if networks==nil||caddy==nil{return nil,errors.New("invalid Edge Compose template")}
+    for _,project:=range projects {
+        key:="project_"+strings.ReplaceAll(project,"-","_")
+        networks[key]=map[string]any{"name":"${DEPLOY_NETWORK:?}-ingress-"+project}
+        attached=append(attached,key)
+    }
+    caddy["networks"]=attached
+    return yaml.Marshal(document)
 }
 
 // readSettings parses the same Edge keys for deployment and provisioning.
@@ -210,9 +267,13 @@ func (m Manager) ensureLocked(ctx context.Context,values map[string]string,initi
     if !bytes.Equal(current,encodeEnv(values)){
         return errors.New("shared Edge configuration differs from the requested network, image, ACME identity or ports; reconcile the server using server configure")
     }
+    registered,err:=m.projects()
+    if err!=nil{return err}
+    managedCompose,err:=renderCompose(registered)
+    if err!=nil{return err}
     changed:=false
     for path,data:=range map[string][]byte{
-        "compose.yml":[]byte(compose),
+        "compose.yml":managedCompose,
         "Caddyfile":[]byte(caddyfile),
     } {
         modified,e:=ensureManagedFile(filepath.Join(m.Root,path),data,0644)

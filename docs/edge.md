@@ -42,8 +42,16 @@ and `validation_env_file` as a repository-relative file path.
 
 - Application services share a private network per slot, so Blue and Green never see each other.
 - Infrastructure services share a private network per project and are reachable only from that project's slots.
-- Only services that published ports in the source Compose file join the shared Edge network, under a slot-aware alias.
+- Only services that published ports in the source Compose file join the project's ingress network, under a slot-aware alias.
 
 Networks declared explicitly in the source Compose file are kept as written.
 
-Compose also registers each service name as an alias on every network it joins. On the shared Edge network, two projects that both expose a service with the same name can therefore resolve each other's. Reach peer services of the same slot through a slot-aware alias, or keep the dependency off Edge, rather than relying on a bare service name that another project may also use.
+Compose also registers each service name as an alias on every network it joins. Because the ingress network is private to each project (see below), two projects that expose a service with the same name never resolve each other's.
+
+### Project ingress networks
+
+Caddy is the only container that joins more than one project's ingress network. When a project is registered, its `.env` receives `DEPLOY_NETWORK=<host network>-ingress-<project>`; the next Edge reconciliation (every deployment runs one) adds that network to the managed Caddy Compose file. Generated project Compose files keep referring to `${DEPLOY_NETWORK}`, so they need no change. A project environment that names another project's network is rejected.
+
+The OpenBao network (`<host network>-openbao`) is separate and unchanged.
+
+Hosts configured by an earlier release have project environments that still name the shared network. Registration rejects them as conflicting; migrating them is an explicit administrative step.

@@ -58,6 +58,10 @@ func TestLiveBlueGreen(t *testing.T) {
 	}
 	httpPort := listen.Addr().(*net.TCPAddr).Port
 	listen.Close()
+	root = filepath.Join(root, name)
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("DEPLOY_NETWORK", name+"-edge")
 	t.Setenv("CADDY_IMAGE", "caddy:2.10-alpine")
 	t.Setenv("CADDY_ACME_EMAIL", "test@example.invalid")
@@ -106,7 +110,7 @@ x-bluegreen:
     configYAML += "lifecycle:\n  before_start:\n    - service: app\n      entrypoint: nginx\n      args: [-v]\n      timeout_seconds: 30\n  before_switch:\n    - service: app\n      entrypoint: nginx\n      args: [-t]\n      timeout_seconds: 30\n"
     if err:=os.WriteFile(filepath.Join(root,"deploy","bluegreen.yml"),[]byte(configYAML),0644);err!=nil{t.Fatal(err)}
 	secretVersion := 1
-	c := Controller{Root: root, WaitTimeout: 90 * time.Second}
+	c := Controller{Root: root, EnvFile: filepath.Join(root, ".env"), WaitTimeout: 90 * time.Second}
 	c.SecretResolver = func(_ context.Context, _ string, m openbao.Manifest) ([]openbao.Resolved,error) {
 		return []openbao.Resolved{{Reference:m.Secrets[0], Version:secretVersion, Data:[]byte(fmt.Sprintf("password-v%d",secretVersion))}},nil
 	}
@@ -114,11 +118,12 @@ x-bluegreen:
 	t.Cleanup(func() {
 		for _, slot := range []string{"blue", "green"} {
 			env := c.environment(release, slot)
-			_ = ExecRunner{}.Run(context.Background(), root, env, "docker", "compose", "-f", filepath.Join(root, "deploy/compose.yml"), "down", "--remove-orphans")
+			_ = ExecRunner{}.Run(context.Background(), root, env, "docker", "compose", "--env-file", c.EnvFile, "-f", filepath.Join(root, "deploy/compose.yml"), "down", "--remove-orphans")
 		}
 		_ = ExecRunner{}.Run(context.Background(), root, c.environment(release, "blue"), "docker", "compose", "--env-file", filepath.Join(filepath.Dir(root), "edge", ".env"), "-f", filepath.Join(filepath.Dir(root), "edge", "compose.yml"), "down", "--volumes", "--remove-orphans")
 	})
     prepareTestEdge(t,root,ExecRunner{})
+    registerTestProject(t,root)
 	if err := c.Deploy(ctx, release); err != nil {
 		t.Fatalf("deploy v1: %v", err)
 	}

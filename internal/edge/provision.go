@@ -18,11 +18,14 @@ func (m Manager) PrepareProject(path string)error{
     if !ready{return errors.New("shared Edge is not configured; configure the server first")}
     values,existing,err:=loadProvisioningSettings(path)
     if err!=nil{return err}
+    project:=filepath.Base(filepath.Dir(path))
+    if !projectName.MatchString(project){return errors.New("invalid project identifier")}
+    projected:=projectSettings(shared,project)
     if existing{
-        if !bytes.Equal(encodeEnv(values),encodeEnv(shared)){return errors.New("project environment conflicts with existing Edge settings")}
+        if !bytes.Equal(encodeEnv(values),encodeEnv(projected)){return errors.New("project environment conflicts with existing Edge settings")}
         return nil
     }
-    values=shared
+    values=projected
 	// Do not overwrite another process's file or any existing application
 	// variables. A completed Edge setup can be reused after interruption.
 	f, err := os.CreateTemp(filepath.Dir(path), ".project-env-")
@@ -44,6 +47,15 @@ func (m Manager) PrepareProject(path string)error{
 		return fmt.Errorf("create project environment without replacing existing file: %w", err)
 	}
 	return syncDirectory(filepath.Dir(path))
+}
+
+// projectSettings is the host contract as one project sees it: identical,
+// except that its ingress network is private to that project.
+func projectSettings(host map[string]string,project string) map[string]string {
+    values:=make(map[string]string,len(host))
+    for key,value:=range host{values[key]=value}
+    values["DEPLOY_NETWORK"]=ProjectNetwork(host["DEPLOY_NETWORK"],project)
+    return values
 }
 
 func loadProvisioningSettings(path string) (map[string]string, bool, error) {
@@ -125,8 +137,9 @@ func (m Manager) projectProjections(desired map[string]string)([]environmentProj
         values,exists,err:=loadProvisioningSettings(path)
         if err!=nil{return nil,err}
         if !exists{continue}
+        expected:=projectSettings(desired,entry.Name())
         for _,key:=range settingNames{
-            if key!="CADDY_ACME_EMAIL"&&values[key]!=desired[key]{return nil,fmt.Errorf("project %s has incompatible Edge setting %s",entry.Name(),key)}
+            if key!="CADDY_ACME_EMAIL"&&values[key]!=expected[key]{return nil,fmt.Errorf("project %s has incompatible Edge setting %s",entry.Name(),key)}
         }
         raw,err:=os.ReadFile(path)
         if err!=nil{return nil,err}

@@ -125,14 +125,20 @@ func TestPrepareProjectRequiresConfiguredHost(t *testing.T){
     second,err:=prepareProject(home,"second")
     if err!=nil{t.Fatal(err)}
     other,err:=os.ReadFile(filepath.Join(second,".env"))
-    if err!=nil||!bytes.Equal(other,original){t.Fatal("second project did not reuse host settings")}
+    if err!=nil{t.Fatal(err)}
+    firstNetwork:=envValue(t,original,"DEPLOY_NETWORK")
+    secondNetwork:=envValue(t,other,"DEPLOY_NETWORK")
+    if firstNetwork==secondNetwork||!strings.HasSuffix(firstNetwork,"-ingress-first")||!strings.HasSuffix(secondNetwork,"-ingress-second"){
+        t.Fatalf("projects must not share an ingress network: %s %s",firstNetwork,secondNetwork)
+    }
+    if strings.Replace(string(other),secondNetwork,firstNetwork,1)!=string(original){t.Fatal("second project did not reuse host settings")}
     if len(runner.calls)!=calls{t.Fatal("project registration reconciled Edge")}
     conflict:=strings.Replace(string(original),"HTTP_PORT=18080","HTTP_PORT=19080",1)
     if conflict==string(original){t.Fatal("test fixture did not contain HTTP port")}
     if err:=os.WriteFile(filepath.Join(second,".env"),[]byte(conflict),0600);err!=nil{t.Fatal(err)}
     if _,err:=prepareProject(home,"second");err==nil{t.Fatal("accepted conflicting project environment")}
     if err:=prepareHostEdge(ctx,home,map[string]string{"HTTP_PORT":"19080"},runner);err==nil{t.Fatal("accepted conflicting host settings")}
-    if err:=os.WriteFile(filepath.Join(second,".env"),original,0600);err!=nil{t.Fatal(err)}
+    if err:=os.WriteFile(filepath.Join(second,".env"),other,0600);err!=nil{t.Fatal(err)}
     if err:=prepareHostEdge(ctx,home,map[string]string{"CADDY_ACME_EMAIL":"new@example.invalid"},runner);err!=nil{t.Fatal(err)}
     changed,err:=os.ReadFile(path)
     if err!=nil||!strings.Contains(string(changed),"CADDY_ACME_EMAIL=new@example.invalid")||!strings.Contains(string(changed),"APP_MODE=production"){t.Fatal("project projection did not preserve application settings")}
@@ -183,4 +189,13 @@ func TestServerDesiredConfigurationAndPendingState(t *testing.T){
     if err:=saveServerState(path,loaded);err!=nil{t.Fatal(err)}
     resumed,err:=loadServerState(path)
     if err!=nil||resumed.Pending==nil||*resumed.Pending!=next||*resumed.Applied!=applied{t.Fatal("pending transaction not persisted")}
+}
+
+func envValue(t *testing.T,env []byte,key string) string {
+    t.Helper()
+    for _,line:=range strings.Split(string(env),"\n") {
+        if value,ok:=strings.CutPrefix(line,key+"=");ok{return value}
+    }
+    t.Fatalf("%s missing from project environment",key)
+    return ""
 }

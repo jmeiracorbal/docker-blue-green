@@ -11,5 +11,5 @@ ConditionPathExists=/usr/local/bin/bluegreen
 [Service]
 Type=oneshot
 User=%s
-ExecStart=/usr/local/bin/bluegreen secrets reconcile --project %s --dir %s
+ExecStart=/usr/local/bin/bluegreen secrets reconcile --project %s --dir %s --env-file %s/.env
 NoNewPrivileges=yes

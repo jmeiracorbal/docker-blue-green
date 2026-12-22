@@ -43,11 +43,12 @@ func checkSecrets(args []string, out io.Writer) error {
         flags.SetOutput(io.Discard)
         dir:=flags.String("dir",".","project directory")
         project:=flags.String("project","","optional project confirmation")
+        envFile:=flags.String("env-file","","local Compose environment file")
         if err:=flags.Parse(args[1:]);err!=nil{return err}
-        if flags.NArg()!=0{return errors.New("usage: bluegreen secrets reconcile [--project NAME] [--dir PATH]")}
+        if flags.NArg()!=0{return errors.New("usage: bluegreen secrets reconcile [--project NAME] [--dir PATH] [--env-file FILE]")}
         cfg,err:=config.Load(*dir);if err!=nil{return err}
         if err:=matchProject(cfg,*project);err!=nil{return err}
-        controller,err:=newController(*dir,"",0);if err!=nil{return err}
+        controller,err:=newController(*dir,*envFile,0);if err!=nil{return err}
         if err:=controller.ReconcileSecrets(context.Background(),cfg.Project);err!=nil{return err}
         _,err=fmt.Fprintf(out,"OpenBao reconciliation completed for %s\n",cfg.Project)
         return err
