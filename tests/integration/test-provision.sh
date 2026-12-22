@@ -309,7 +309,7 @@ sudo grep -Fxq 'CADDY_ACME_EMAIL=changed@example.invalid' "$base/first/.env"
 test "$(sudo sha256sum /etc/bluegreen/openbao-host/projects/{first,second}.json /etc/bluegreen/openbao/first/{role_id,secret_id,binding})" = "$enrollment_before"
 expect_error "already configured differently" sudo "$binary" server configure --user "$account" --public-key-file "$tmp/ci-key.pub" --external-openbao https://bao.example.invalid --admin-token-file "$recovery"
 before=$(sudo sha256sum "$binary" "$base/first/.env" "$home/.ssh/authorized_keys")
-sudo diff <(sudo grep -v '^DEPLOY_NETWORK=' "$base/edge/.env") <(sudo grep -v '^DEPLOY_NETWORK=' "$base/second/.env")
+diff <(sudo grep -v '^DEPLOY_NETWORK=' "$base/edge/.env") <(sudo grep -v '^DEPLOY_NETWORK=' "$base/second/.env")
 host_network=$(sudo sed -n 's/^DEPLOY_NETWORK=//p' "$base/edge/.env")
 test "$(sudo sed -n 's/^DEPLOY_NETWORK=//p' "$base/second/.env")" = "$host_network-ingress-second"
 test "$(sudo sed -n 's/^DEPLOY_NETWORK=//p' "$base/first/.env")" = "$host_network-ingress-first"

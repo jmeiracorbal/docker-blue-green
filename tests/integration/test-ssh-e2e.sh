@@ -126,6 +126,7 @@ tar -C "$FIXTURE" -czf "$TMP/deploy.tgz" deploy
 ssh "${SSH_ARGS[@]}" "$SSH_TARGET" "install -d -m 700 '$REMOTE_REL/.incoming'"
 # A registered project's environment names its private ingress network.
 sed 's/^DEPLOY_NETWORK=\(.*\)$/DEPLOY_NETWORK=\1-ingress-bge2e/' "$FIXTURE/.env.example" > "$TMP/project.env"
+chmod 600 "$TMP/project.env"
 scp "${SCP_ARGS[@]}" "$TMP/project.env" "$SSH_TARGET:$REMOTE_REL/.env"
 # Explicitly provision the isolated host fixture before application deployment.
 edge_root="$HOME/.local/share/docker-blue-green/edge"
