@@ -288,6 +288,12 @@ func TestTwoProjectsShareOneEdgeAndPreserveIndependentRoutes(t *testing.T){
     if string(prior)!=string(after){t.Fatal("rollback of first project affected second")}
 }
 
+// registerTestProject registers root as a project the way the server does, so
+// its environment names the project's private ingress network.
+func registerTestProject(t *testing.T,root string){
+    t.Helper()
+    if err:=(edge.Manager{Root:edge.Root(root)}).PrepareProject(filepath.Join(root,".env"));err!=nil{t.Fatal(err)}
+}
 func prepareTestEdge(t *testing.T,root string,runner edge.Runner){
     t.Helper()
     settings:=map[string]string{}
