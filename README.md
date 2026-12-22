@@ -29,7 +29,7 @@ The repository is the engine, not a consumer deployment. Application `deploy/` a
 
 - Initialize an existing Docker Compose project without rewriting its source files.
 - Separate application services from long-lived infrastructure.
-- Prepare isolated Blue/Green application project names and a shared Docker network.
+- Prepare isolated Blue/Green application project names and a private ingress network per project.
 - Preserve service configuration, named volumes and relative paths where safe.
 - Generate `.env.example` with empty values, and avoid overwriting customized deployment files.
 - Install the release workflow and a mandatory Blue-Green validation workflow, both pinned to immutable engine commits.
@@ -272,7 +272,7 @@ To enable remote deployment, add the verified SSH target to the same configurati
 
 The file also contains optional OpenBao KV references. Legacy `deploy/routes.json` and `deploy/secrets.json` are rejected rather than silently ignored: move their settings into the project contract before deploying. Docker Compose retains service definitions, persistent volumes and networking. The immutable release JSON remains a runtime input (image digests and version), and the engine rejects a release whose project or routes differ from the Compose ingress and project contract. `bluegreen config export` validates the OCI registry configuration and emits project, routes, registry and optional deployment settings as JSON for the reusable workflows. It never includes OpenBao references, tokens or SSH private keys.
 
-Set the environment variables required by the generated Compose files and the shared Edge installation. Edge is a single host-wide Caddy managed by bluegreen under the sibling `edge/` directory of the project deployment roots; each project owns exactly one `apps/<project>.caddy` route file. Shared Caddy and its network are provisioned/reconciled once, never created in an application's infrastructure Compose. All applications on a server must use identical Edge configuration (`DEPLOY_NETWORK`, `CADDY_IMAGE`, `CADDY_ACME_EMAIL`, `HTTP_PORT`, `HTTPS_PORT`); a mismatch fails explicitly. See [Edge](docs/edge.md).
+Set the environment variables required by the generated Compose files and the shared Edge installation. Edge is a single host-wide Caddy managed by bluegreen under the sibling `edge/` directory of the project deployment roots; each project owns exactly one `apps/<project>.caddy` route file. Shared Caddy is provisioned/reconciled once, never created in an application's infrastructure Compose; it joins one private ingress network per registered project, so projects cannot reach each other's services. All applications on a server must use identical Edge configuration (`DEPLOY_NETWORK`, `CADDY_IMAGE`, `CADDY_ACME_EMAIL`, `HTTP_PORT`, `HTTPS_PORT`); a mismatch fails explicitly. See [Edge](docs/edge.md).
 
 Set the environment variables required by the generated Compose files. Application images use per-service variables such as `API_IMAGE` so that releases can provide immutable image references. Host-published application ports are converted into container-only exposed ports; shared infrastructure remains outside the Blue/Green slots.
 
@@ -284,7 +284,7 @@ The initializer does not start containers. It rejects configurations that cannot
 A persistent infrastructure service such as an S3-compatible object store may
 explicitly opt into shared Edge ingress with `shared: true` in the application's
 `x-bluegreen.ingress` contract. The engine routes it to
-`<project>-infrastructure-<service>` on the shared Edge Docker network; unlike
+`<project>-infrastructure-<service>` on the project's Edge ingress network; unlike
 application routes, its destination does not change between Blue and Green.
 Only the explicitly declared infrastructure service must join the Edge network
 with that alias. Keep databases, queues and private services on internal networks

@@ -14,10 +14,8 @@ services:
       - caddy_data:/data
       - caddy_config:/config
     restart: unless-stopped
-    networks: [edge, openbao]
+    networks: [openbao]
 networks:
-  edge:
-    name: "${DEPLOY_NETWORK:?}"
   openbao:
     name: "${DEPLOY_NETWORK:?}-openbao"
 volumes:
