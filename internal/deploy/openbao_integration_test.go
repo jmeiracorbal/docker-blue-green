@@ -314,7 +314,7 @@ services:
     if actual:=slotSecret("blue");actual!=firstSecret{t.Fatalf("blue did not mount initial KV secret")}
     if containerEnv(project+"-blue","app","DATABASE_PASSWORD")!=firstSecret||containerEnv(project+"-infrastructure","db","POSTGRES_PASSWORD")!=sharedSecret{t.Fatal("initial environment delivery failed")}
     mustRun(adminEnv,bao,"kv","put","-mount=kv","projects/"+project+"/database","password="+secondSecret)
-    invokeCLI("","secrets","reconcile","--project",project,"--dir",projectRoot)
+    invokeCLI("","secrets","reconcile","--project",project,"--dir",projectRoot,"--env-file",envFile)
     probe()
     if actual:=slotSecret("green");actual!=secondSecret{t.Fatalf("green did not receive rotated KV secret")}
     if containerEnv(project+"-green","app","DATABASE_PASSWORD")!=secondSecret||containerEnv(project+"-infrastructure","db","POSTGRES_PASSWORD")!=sharedSecret{t.Fatal("environment rotation failed")}
@@ -322,6 +322,6 @@ services:
     probe()
     if actual:=slotSecret("blue");actual!=firstSecret{t.Fatalf("rollback did not preserve old secret")}
     if containerEnv(project+"-blue","app","DATABASE_PASSWORD")!=firstSecret||containerEnv(project+"-infrastructure","db","POSTGRES_PASSWORD")!=sharedSecret{t.Fatal("rollback changed shared infrastructure or lost retained environment")}
-    invokeCLI("","secrets","reconcile","--project",project,"--dir",projectRoot)
+    invokeCLI("","secrets","reconcile","--project",project,"--dir",projectRoot,"--env-file",envFile)
     if actual:=slotSecret("blue");actual!=firstSecret{t.Fatalf("reconciliation undid explicit rollback")}
 }

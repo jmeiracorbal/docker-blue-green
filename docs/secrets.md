@@ -51,7 +51,7 @@ Application-only secret changes can be reconciled against the active release wit
 
 - Local: `bluegreen secrets plan` reports declared requirements without reading values.
 - Server: `bluegreen secrets check` validates required live references through the project proxy.
-- Server: `bluegreen secrets reconcile --project NAME --dir PATH` checks the currently active application contract; the timer never follows a new release automatically.
+- Server: `bluegreen secrets reconcile --project NAME --dir PATH --env-file FILE` checks the currently active application contract; the timer never follows a new release automatically.
 - Explicit file references can be declared with `bluegreen secrets add --service SERVICE --name NAME --path PATH --field FIELD`. Provision their values separately through an authorized OpenBao interface. The server-local `secrets list` and `secrets fields` commands discover names only.
 
 GitHub PR validation does not test production connectivity or actual values. The native server acceptance and real OpenBao integration workflows test provisioning, TLS, isolation, import and container delivery. Production compatibility, volume migration, DNS and credential custody must be verified for the target host.

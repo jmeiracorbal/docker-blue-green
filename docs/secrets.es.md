@@ -51,7 +51,7 @@ Los cambios exclusivos de secretos de aplicación pueden reconciliarse sobre la 
 
 - Local: `bluegreen secrets plan` enumera referencias sin leer valores.
 - Servidor: `bluegreen secrets check` comprueba las referencias reales mediante el proxy.
-- Servidor: `bluegreen secrets reconcile --project NAME --dir PATH` comprueba el contrato activo; el temporizador no sigue nuevas releases.
+- Servidor: `bluegreen secrets reconcile --project NAME --dir PATH --env-file FILE` comprueba el contrato activo; el temporizador no sigue nuevas releases.
 - Para referencias explícitas a archivos, `bluegreen secrets add --service SERVICE --name NAME --path PATH --field FIELD`. Sus valores se provisionan en una interfaz autorizada de OpenBao. `secrets list` y `secrets fields` descubren únicamente nombres desde el servidor.
 
 La validación de PR no prueba la conexión productiva ni los valores reales. Los workflows de aceptación e integración verifican aprovisionamiento, TLS, aislamiento, importación y entrega. La compatibilidad del proyecto real, migración de volúmenes, DNS y custodia deben verificarse en el entorno de destino.

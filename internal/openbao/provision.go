@@ -54,7 +54,7 @@ func renderReconciler(p proxyProvision, home string) (string, string, error) {
         return "", "", errors.New("unsupported deployment account home directory")
     }
     root := filepath.Join(home, ".local", "share", "docker-blue-green", p.Project)
-    service := fmt.Sprintf(templates.MustString("openbao/reconcile.service.tmpl"), p.Project, p.Project, p.Project, root, root, root, p.DeployUser, p.Project, root)
+    service := fmt.Sprintf(templates.MustString("openbao/reconcile.service.tmpl"), p.Project, p.Project, p.Project, root, root, root, p.DeployUser, p.Project, root, root)
     timer := fmt.Sprintf(templates.MustString("openbao/reconcile.timer.tmpl"), p.Project, p.Project)
     return service, timer, nil
 }
