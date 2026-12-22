@@ -57,6 +57,7 @@ OpenSSH is required for remote deployment. The installer provisions these depend
 | Platform | Server installer status |
 | --- | --- |
 | Ubuntu 24.04 LTS | Implemented; native AMD64 and ARM64 acceptance matrix |
+| Ubuntu 26.04 LTS | Implemented; full installer acceptance coverage pending |
 | Ubuntu 22.04 LTS | Implemented; full installer acceptance coverage pending |
 | Debian 12 and 13 | Implemented; full installer acceptance coverage pending |
 | Fedora, Rocky Linux, AlmaLinux and RHEL | Planned; not supported by the current installer |
@@ -86,7 +87,7 @@ From the application repository, run `bluegreen init`, `bluegreen configure` and
 
 ### Linux server installer
 
-On Debian 12/13 or Ubuntu 22.04/24.04 LTS with systemd, AMD64 or ARM64, run the installer directly. Review the [installer source](installer.sh) before executing downloaded code with administrative privileges.
+On Debian 12/13 or Ubuntu 22.04/24.04/26.04 LTS with systemd, AMD64 or ARM64, run the installer directly. Review the [installer source](installer.sh) before executing downloaded code with administrative privileges.
 
 Latest stable release (default):
 

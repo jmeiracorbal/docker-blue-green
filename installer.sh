@@ -159,8 +159,8 @@ server_platform() {
     # shellcheck disable=SC1091
     . /etc/os-release
     case "${ID:-}:${VERSION_CODENAME:-}" in
-        debian:bookworm|debian:trixie|ubuntu:jammy|ubuntu:noble) ;;
-        *) die "Supported systems: Debian 12/13 and Ubuntu 22.04/24.04 LTS" ;;
+        debian:bookworm|debian:trixie|ubuntu:jammy|ubuntu:noble|ubuntu:resolute) ;;
+        *) die "Supported systems: Debian 12/13 and Ubuntu 22.04/24.04/26.04 LTS" ;;
     esac
     distro=$ID
     codename=$VERSION_CODENAME
