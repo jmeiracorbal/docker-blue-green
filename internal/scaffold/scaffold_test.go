@@ -242,6 +242,20 @@ func TestOCIReusableWorkflowAllowsPackagePublication(t *testing.T){
     }
 }
 
+func TestOCIReusableWorkflowDelegatesBuildValidationToCLI(t *testing.T){
+    content,err:=os.ReadFile(filepath.Join("..","..",".github","workflows","publish-images.yml"))
+    if err!=nil{t.Fatal(err)}
+    workflow:=string(content)
+    if !strings.Contains(workflow,"config build-matrix --dir ."){
+        t.Fatal("build targets must come from the CLI")
+    }
+    for _,forbidden:=range []string{"realpath","GITHUB_WORKSPACE","deploy/${{ matrix.context }}"}{
+        if strings.Contains(workflow,forbidden){
+            t.Fatalf("path validation must not be reimplemented in the workflow: %s",forbidden)
+        }
+    }
+}
+
 func TestGeneratedRepositorySecretCheckDoesNotReceiveValues(t *testing.T) {
     files,err:=Generate(Options{EngineRef: testEngineRef,})
     if err!=nil{t.Fatal(err)}
