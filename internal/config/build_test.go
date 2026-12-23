@@ -108,3 +108,25 @@ func TestBuildMatrixIsCompactJSON(t *testing.T) {
 		t.Fatalf("got %s", data)
 	}
 }
+
+func TestInspectBuildsReportsEveryInvalidContext(t *testing.T) {
+	root := buildProject(t, "services:\n  a:\n    build: ../missing-a\n  b:\n    build: ../missing-b\n  c:\n    build: ..\n", "Dockerfile")
+	data, err := os.ReadFile(filepath.Join(root, "deploy", "compose.yml"))
+	if err != nil { t.Fatal(err) }
+	items, err := InspectBuilds(root, data)
+	if err != nil || len(items) != 3 || items[0].Err == nil || items[1].Err == nil || items[2].Err != nil {
+		t.Fatalf("unexpected inspections: %+v, %v", items, err)
+	}
+	if _, err := BuildTargets(root); err == nil || !strings.Contains(err.Error(), "missing-a") || !strings.Contains(err.Error(), "missing-b") {
+		t.Fatalf("publication did not report both errors: %v", err)
+	}
+}
+
+func TestBuildTargetsRejectRemoteAndInterpolatedPaths(t *testing.T) {
+	for _, value := range []string{"https://example.org/app.git", "git@host:org/app.git", "github.com/org/app", "${APP_DIR}", "$APP_DIR"} {
+		root := buildProject(t, "services:\n  app:\n    build: "+value+"\n")
+		if _, err := BuildTargets(root); err == nil || !strings.Contains(err.Error(), "literal relative local path") {
+			t.Errorf("accepted unsupported path %q: %v", value, err)
+		}
+	}
+}

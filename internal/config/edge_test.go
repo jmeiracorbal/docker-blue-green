@@ -51,7 +51,7 @@ func TestAttachEdgeServiceWiresAServiceWithImplicitNetworks(t *testing.T) {
 	if err := routable(t, root, "api"); err == nil {
 		t.Fatal("the service must not be routable before it is attached")
 	}
-	if err := AttachEdgeService(root, "api"); err != nil {
+	if err := attachTestEdge(root, "api"); err != nil {
 		t.Fatal(err)
 	}
 	if err := routable(t, root, "api"); err != nil {
@@ -77,7 +77,7 @@ func TestAttachEdgeServiceKeepsInfrastructureAccess(t *testing.T) {
         external: true
         name: "${PROJECT_NAME}-infrastructure_default"
 `)
-	if err := AttachEdgeService(root, "api"); err != nil {
+	if err := attachTestEdge(root, "api"); err != nil {
 		t.Fatal(err)
 	}
 	got := composeOf(t, root)
@@ -98,7 +98,7 @@ networks:
     backend: {}
     cache: {}
 `)
-	if err := AttachEdgeService(root, "api"); err != nil {
+	if err := attachTestEdge(root, "api"); err != nil {
 		t.Fatal(err)
 	}
 	got := composeOf(t, root)
@@ -125,7 +125,7 @@ networks:
         external: true
         name: "${DEPLOY_NETWORK}"
 `)
-	if err := AttachEdgeService(root, "api"); err != nil {
+	if err := attachTestEdge(root, "api"); err != nil {
 		t.Fatal(err)
 	}
 	got := composeOf(t, root)
@@ -139,11 +139,11 @@ networks:
 
 func TestAttachEdgeServiceIsIdempotent(t *testing.T) {
 	root := edgeProject(t, edgeBase)
-	if err := AttachEdgeService(root, "api"); err != nil {
+	if err := attachTestEdge(root, "api"); err != nil {
 		t.Fatal(err)
 	}
 	first := composeOf(t, root)
-	if err := AttachEdgeService(root, "api"); err != nil {
+	if err := attachTestEdge(root, "api"); err != nil {
 		t.Fatal(err)
 	}
 	if composeOf(t, root) != first {
@@ -160,7 +160,7 @@ func TestAttachEdgeServiceRefusesWithoutChangingTheFile(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			root := edgeProject(t, tc.compose)
-			if err := AttachEdgeService(root, tc.service); err == nil {
+			if err := attachTestEdge(root, tc.service); err == nil {
 				t.Fatal("expected an error")
 			}
 			if composeOf(t, root) != tc.compose {
@@ -168,4 +168,14 @@ func TestAttachEdgeServiceRefusesWithoutChangingTheFile(t *testing.T) {
 			}
 		})
 	}
+}
+
+func attachTestEdge(root, service string) error {
+	edit, err := ReadComposeEdit(root)
+	if err != nil { return err }
+	if err := edit.AttachEdgeService(service); err != nil { return err }
+	prepared, err := PrepareFileUpdates(root, edit.Updates())
+	if err != nil { return err }
+	defer prepared.Close()
+	return prepared.Commit()
 }

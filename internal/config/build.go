@@ -21,15 +21,19 @@ type BuildTarget struct {
 	Target     string `json:"target"`
 }
 
-// BuildTargets resolves the build definition of every application service in
-// deploy/compose.yml. Compose paths are relative to the deployment file; they
-// may point anywhere inside the project, including its root, but never outside
-// it, even through symbolic links.
-func BuildTargets(root string) ([]BuildTarget, error) {
-	data, err := os.ReadFile(filepath.Join(root, "deploy", "compose.yml"))
-	if err != nil {
-		return nil, fmt.Errorf("read application Compose: %w", err)
-	}
+// BuildInspection describes one declared build, including an independently
+// actionable diagnostic. A malformed build never hides the other services.
+type BuildInspection struct {
+	Service string
+	Target BuildTarget
+	Args int
+	Err error
+	Fix string
+}
+
+// InspectBuilds interprets application Compose for validation, diagnostics
+// and publication. Paths are relative to deploy/.
+func InspectBuilds(root string, data []byte) ([]BuildInspection, error) {
 	var model struct {
 		Services map[string]struct {
 			Build yaml.Node `yaml:"build"`
@@ -45,25 +49,76 @@ func BuildTargets(root string) ([]BuildTarget, error) {
 	if projectRoot, err = filepath.EvalSymlinks(projectRoot); err != nil {
 		return nil, fmt.Errorf("resolve project root: %w", err)
 	}
-	var targets []BuildTarget
-	for name, service := range model.Services {
-		if service.Build.IsZero() || service.Build.Tag == "!!null" {
+	names := make([]string, 0, len(model.Services))
+	for name := range model.Services {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	var inspections []BuildInspection
+	for _, name := range names {
+		node := model.Services[name].Build
+		if node.IsZero() || node.Tag == "!!null" {
 			continue
 		}
-		spec, err := buildSpec(service.Build)
-		if err != nil {
-			return nil, fmt.Errorf("service %q: %w", name, err)
+		item := BuildInspection{Service: name}
+		spec, err := buildSpec(node)
+		item.Args = buildArgsCount(spec.Args)
+		if err == nil {
+			item.Target, err = resolveBuild(projectRoot, name, spec)
 		}
-		target, err := resolveBuild(projectRoot, name, spec)
 		if err != nil {
-			return nil, fmt.Errorf("service %q: %w", name, err)
+			item.Err = fmt.Errorf("service %q: %w", name, err)
+			item.Fix = "use a literal repository-local build context relative to deploy/ and a Dockerfile relative to that context"
+			var missing *missingBuildContext
+			if errors.As(err, &missing) {
+				item.Fix = missing.Fix
+			}
 		}
-		targets = append(targets, target)
+		inspections = append(inspections, item)
 	}
-	if len(targets) == 0 {
+	return inspections, nil
+}
+
+func inspectionErrors(inspections []BuildInspection) error {
+	var failures []error
+	for _, item := range inspections {
+		if item.Err != nil {
+			failures = append(failures, item.Err)
+		}
+	}
+	return errors.Join(failures...)
+}
+
+// ValidateBuildContexts checks every declared build before init writes its
+// generated files. An unfinished scaffold may have no build definitions yet.
+func ValidateBuildContexts(root string, data []byte) error {
+	inspections, err := InspectBuilds(root, data)
+	if err != nil {
+		return err
+	}
+	return inspectionErrors(inspections)
+}
+
+// BuildTargets requires at least one valid build for a publishable project.
+func BuildTargets(root string) ([]BuildTarget, error) {
+	data, err := os.ReadFile(filepath.Join(root, "deploy", "compose.yml"))
+	if err != nil {
+		return nil, fmt.Errorf("read application Compose: %w", err)
+	}
+	inspections, err := InspectBuilds(root, data)
+	if err != nil {
+		return nil, err
+	}
+	if err := inspectionErrors(inspections); err != nil {
+		return nil, err
+	}
+	if len(inspections) == 0 {
 		return nil, errors.New("no application services with a build definition were found in deploy/compose.yml")
 	}
-	sort.Slice(targets, func(i, j int) bool { return targets[i].Service < targets[j].Service })
+	targets := make([]BuildTarget, 0, len(inspections))
+	for _, item := range inspections {
+		targets = append(targets, item.Target)
+	}
 	return targets, nil
 }
 
@@ -82,47 +137,124 @@ type buildDefinition struct {
 	Context    string `yaml:"context"`
 	Dockerfile string `yaml:"dockerfile"`
 	Target     string `yaml:"target"`
+	Args       any    `yaml:"args"`
 }
 
 func buildSpec(node yaml.Node) (buildDefinition, error) {
+	var spec buildDefinition
 	switch node.Kind {
 	case yaml.ScalarNode:
-		var context string
-		if err := node.Decode(&context); err != nil {
-			return buildDefinition{}, err
+		if node.Tag != "!!str" {
+			return spec, errors.New("build must be a path or a mapping")
 		}
-		return buildDefinition{Context: context}, nil
+		spec.Context = node.Value
 	case yaml.MappingNode:
-		var spec buildDefinition
 		if err := node.Decode(&spec); err != nil {
-			return buildDefinition{}, err
+			return spec, err
 		}
 		if spec.Context == "" {
 			spec.Context = "."
 		}
-		return spec, nil
+	default:
+		return spec, errors.New("build must be a path or a mapping")
 	}
-	return buildDefinition{}, errors.New("build must be a path or a mapping")
+	if spec.Dockerfile == "" {
+		spec.Dockerfile = "Dockerfile"
+	}
+	if err := localBuildPath(spec.Context); err != nil {
+		return spec, fmt.Errorf("build context: %w", err)
+	}
+	if err := localBuildPath(spec.Dockerfile); err != nil {
+		return spec, fmt.Errorf("Dockerfile: %w", err)
+	}
+	if strings.Contains(spec.Target, "$") {
+		return spec, errors.New("build target must be literal")
+	}
+	return spec, nil
+}
+
+func localBuildPath(path string) error {
+	if path == "" || filepath.IsAbs(path) || strings.ContainsAny(path, "$\\:") ||
+		strings.HasPrefix(path, "git@") || strings.HasPrefix(path, "github.com/") ||
+		strings.HasPrefix(path, "~") {
+		return errors.New("must be a literal relative local path; remote, absolute and interpolated paths are not supported")
+	}
+	return nil
+}
+
+func buildArgsCount(args any) int {
+	switch value := args.(type) {
+	case map[string]any:
+		return len(value)
+	case []any:
+		return len(value)
+	default:
+		return 0
+	}
+}
+
+// RebaseBuild uses the same build grammar when moving a source Compose file.
+// Dockerfile paths stay relative to the build context, not the Compose file.
+func RebaseBuild(raw any, sourceDir, destination string) (any, error) {
+	data, err := yaml.Marshal(raw)
+	if err != nil {
+		return nil, err
+	}
+	var document yaml.Node
+	if err := yaml.Unmarshal(data, &document); err != nil {
+		return nil, err
+	}
+	if len(document.Content) != 1 {
+		return nil, errors.New("invalid build definition")
+	}
+	spec, err := buildSpec(*document.Content[0])
+	if err != nil {
+		return nil, err
+	}
+	prefix, err := filepath.Rel(destination, sourceDir)
+	if err != nil {
+		return nil, err
+	}
+	context := filepath.ToSlash(filepath.Clean(filepath.Join(prefix, filepath.FromSlash(spec.Context))))
+	switch value := raw.(type) {
+	case string:
+		return context, nil
+	case map[string]any:
+		value["context"] = context
+		return value, nil
+	default:
+		return nil, errors.New("build must be a path or a mapping")
+	}
+}
+
+type missingBuildContext struct {
+	Path string
+	Fix string
+}
+
+func (e *missingBuildContext) Error() string {
+	return fmt.Sprintf("build context does not exist: %s", e.Path)
 }
 
 func resolveBuild(projectRoot, service string, spec buildDefinition) (BuildTarget, error) {
-	if spec.Context == "" || filepath.IsAbs(spec.Context) {
-		return BuildTarget{}, errors.New("build context must be a relative path")
-	}
 	dockerfile := spec.Dockerfile
-	if dockerfile == "" {
-		dockerfile = "Dockerfile"
-	}
-	if filepath.IsAbs(dockerfile) {
-		return BuildTarget{}, errors.New("Dockerfile must be a relative path")
-	}
 	context := filepath.Join(projectRoot, "deploy", filepath.FromSlash(spec.Context))
 	if err := insideProject(projectRoot, context); err != nil {
 		return BuildTarget{}, fmt.Errorf("build context: %w", err)
 	}
 	resolvedContext, err := filepath.EvalSymlinks(context)
 	if err != nil {
-		return BuildTarget{}, fmt.Errorf("build context does not exist: %s", spec.Context)
+		fix := "build contexts are resolved relative to deploy/; choose an existing directory inside the project"
+		// Suggest the common root-relative mistake, but never resolve it as a fallback.
+		candidate := filepath.Join(projectRoot, filepath.FromSlash(spec.Context))
+		if resolved, candidateErr := filepath.EvalSymlinks(candidate); candidateErr == nil && insideProject(projectRoot, resolved) == nil {
+			if info, statErr := os.Stat(resolved); statErr == nil && info.IsDir() {
+				if relative, relErr := filepath.Rel(filepath.Join(projectRoot, "deploy"), resolved); relErr == nil {
+					fix = fmt.Sprintf("the context is relative to deploy/; write %q to reach the directory from deploy/", filepath.ToSlash(relative))
+				}
+			}
+		}
+		return BuildTarget{}, &missingBuildContext{Path: spec.Context, Fix: fix}
 	}
 	if err := insideProject(projectRoot, resolvedContext); err != nil {
 		return BuildTarget{}, fmt.Errorf("build context: %w", err)

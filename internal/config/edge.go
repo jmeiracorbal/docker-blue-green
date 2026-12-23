@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 
 	"gopkg.in/yaml.v3"
 )
@@ -15,43 +13,34 @@ const (
 	infrastructureNetwork = "infrastructure"
 )
 
-// AttachEdgeService makes an application service reachable from the shared
-// Edge by joining the managed network with its slot-aware alias, which is what
-// a public route requires. It edits only that service and the top-level
-// networks entry, preserving every other node, and does nothing when the
-// service is already attached.
-//
-// A service without explicit networks is on the implicit default network, so
-// that membership is written out (as bluegreen init does), together with the
-// project infrastructure network when the Compose file declares it.
-func AttachEdgeService(root, service string) error {
-	path := filepath.Join(root, "deploy", "compose.yml")
-	original, err := os.ReadFile(path)
-	if err != nil {
-		return fmt.Errorf("read application Compose: %w", err)
-	}
+// attachEdgeService prepares an in-memory Compose update without touching files.
+// The service retains its existing network memberships.
+func attachEdgeService(original []byte, service string) ([]byte, error) {
 	var document yaml.Node
 	if err := yaml.Unmarshal(original, &document); err != nil {
-		return fmt.Errorf("parse application Compose: %w", err)
+		return nil, fmt.Errorf("parse application Compose: %w", err)
 	}
 	if len(document.Content) != 1 || document.Content[0].Kind != yaml.MappingNode {
-		return errors.New("Compose must be a YAML mapping")
+		return nil, errors.New("Compose must be a YAML mapping")
 	}
 	top := document.Content[0]
 
 	services := mappingValue(top, "services")
 	if services == nil || services.Kind != yaml.MappingNode {
-		return errors.New("application Compose has no services")
+		return nil, errors.New("application Compose has no services")
 	}
 	svc := mappingValue(services, service)
 	if svc == nil {
-		return fmt.Errorf("route refers to an unknown application service %q", service)
+		return nil, fmt.Errorf("route refers to an unknown application service %q", service)
 	}
 	if svc.Kind != yaml.MappingNode {
-		return fmt.Errorf("service %s must be a mapping", service)
+		return nil, fmt.Errorf("service %s must be a mapping", service)
 	}
 	if mappingValue(svc, "network_mode") != nil {
-		return fmt.Errorf("service %s uses network_mode and cannot join the Edge network", service)
+		return nil, fmt.Errorf("service %s uses network_mode and cannot join the Edge network", service)
+	}
+	if validateApplicationIngressNetwork(original, service) == nil {
+		return original, nil
 	}
 
 	declared := mappingValue(top, "networks")
@@ -60,7 +49,7 @@ func AttachEdgeService(root, service string) error {
 		top.Content = append(top.Content, scalar("networks"), declared)
 	}
 	if declared.Kind != yaml.MappingNode {
-		return errors.New("networks must be a mapping")
+		return nil, errors.New("networks must be a mapping")
 	}
 	if mappingValue(declared, edgeNetwork) == nil {
 		setMapping(declared, edgeNetwork, &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: []*yaml.Node{
@@ -82,14 +71,14 @@ func AttachEdgeService(root, service string) error {
 		converted := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
 		for _, item := range attached.Content {
 			if item.Kind != yaml.ScalarNode {
-				return fmt.Errorf("service %s has an unsupported network definition", service)
+				return nil, fmt.Errorf("service %s has an unsupported network definition", service)
 			}
 			setMapping(converted, item.Value, nullNode())
 		}
 		setMapping(svc, "networks", converted)
 		attached = converted
 	case attached.Kind != yaml.MappingNode:
-		return fmt.Errorf("service %s has an unsupported network definition", service)
+		return nil, fmt.Errorf("service %s has an unsupported network definition", service)
 	}
 
 	alias := "${PROJECT_NAME}-${DEPLOYMENT_SLOT}-" + service
@@ -104,26 +93,24 @@ func AttachEdgeService(root, service string) error {
 		setMapping(entry, "aliases", aliases)
 	}
 	if aliases.Kind != yaml.SequenceNode {
-		return fmt.Errorf("service %s has unsupported network aliases", service)
+		return nil, fmt.Errorf("service %s has unsupported network aliases", service)
 	}
 	for _, existing := range aliases.Content {
 		if existing.Value == alias {
-			return saveIfChanged(path, original, &document)
+			return marshalCompose(original, &document)
 		}
 	}
 	aliases.Content = append(aliases.Content, quoted(alias))
-	return saveIfChanged(path, original, &document)
+	return marshalCompose(original, &document)
 }
 
-func saveIfChanged(path string, original []byte, document *yaml.Node) error {
+func marshalCompose(original []byte, document *yaml.Node) ([]byte, error) {
 	updated, err := yaml.Marshal(document)
-	if err != nil {
-		return err
-	}
+	if err != nil { return nil, err }
 	if bytes.Equal(bytes.TrimSpace(updated), bytes.TrimSpace(original)) {
-		return nil
+		return original, nil
 	}
-	return atomicYAML(path, updated)
+	return updated, nil
 }
 
 func mappingValue(mapping *yaml.Node, key string) *yaml.Node {

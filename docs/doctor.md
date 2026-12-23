@@ -16,7 +16,7 @@ only that cause is reported.
 | Check | Reports |
 | --- | --- |
 | `contract` | unreadable `deploy/*`, missing healthcheck, published ports, `container_name`, `network_mode`, image not supplied by `${SERVICE_IMAGE}`, wrong project `name:` |
-| `build-context` | a build context that does not resolve (contexts are relative to `deploy/`) |
+| `build-context` | an unsupported or invalid local build context or Dockerfile; all declared builds are checked with the same resolver as `config check` and publication |
 | `build-args` | `build.args`, which are not passed when images are published |
 | `dockerignore` | a build context that does not exclude `.env*` |
 | `interpolation` | `${VAR}` that nothing provides at release time |

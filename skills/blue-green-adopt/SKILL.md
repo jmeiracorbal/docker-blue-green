@@ -43,6 +43,8 @@ that differs between environments therefore has to arrive at runtime.
 
 ## Build contexts
 
+Only literal, repository-local relative paths are supported. `init` rejects remote, absolute and interpolated build paths before writing the scaffold. `doctor`, `config check` and image publication use the same path resolver.
+
 Contexts and Dockerfile paths in `deploy/compose.yml` are relative to
 `deploy/`. A project whose Dockerfile sits at `docker/Dockerfile` and builds
 from the repository root uses `context: ..` and `dockerfile: docker/Dockerfile`.

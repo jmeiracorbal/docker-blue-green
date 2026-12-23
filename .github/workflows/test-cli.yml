@@ -45,7 +45,8 @@ jobs:
           index = matches[0]
           line = lines[index]
           indent = line[:len(line) - len(line.lstrip())]
-          lines.insert(index + 1, indent + 'healthcheck:\n' + indent + '  test: ["CMD", "true"]\n')
+          lines.insert(index + 1, indent + 'build: ..\n' + indent + 'healthcheck:\n' + indent + '  test: ["CMD", "true"]\n')
+          (path.parent.parent / 'Dockerfile').write_text('FROM scratch\n')
           path.write_text(''.join(lines))
           PY
           ./bluegreen config check --dir "$RUNNER_TEMP/bluegreen-smoke"

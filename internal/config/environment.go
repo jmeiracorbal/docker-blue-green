@@ -3,7 +3,6 @@ package config
 import (
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -12,40 +11,33 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// EnvironmentDeclaration prepares changes only in the generated deployment
-// Compose file. Local dotenv values and the original source are never read.
-type EnvironmentDeclaration struct {
-	path string
-	data []byte
-	References []openbao.Reference
-}
-
-func (d EnvironmentDeclaration) Save()error{return atomicYAML(d.path,d.data)}
-
-// DeclareEnvironment preserves explicit service bindings, including aliases
-// such as POSTGRES_PASSWORD: ${DB_PASSWORD}, and removes the selected
-// developer-side env_file from the generated deployment definition.
-func DeclareEnvironment(root,service,source string,names []string,existing []openbao.Reference)(EnvironmentDeclaration,error){
-	var result EnvironmentDeclaration
+// DeclareEnvironment preserves explicit service bindings and removes the
+// selected developer-side env_file from the proposed Compose document.
+func (e *ComposeEdit) DeclareEnvironment(service,source string,names []string,existing []openbao.Reference)([]openbao.Reference,error){
+	var result []openbao.Reference
 	var document map[string]any
 	var definition map[string]any
-	for _,path:=range []string{filepath.Join(root,"deploy","compose.yml"),filepath.Join(root,"deploy","infrastructure","compose.yml")}{
-		raw,err:=os.ReadFile(path)
-		if errors.Is(err,os.ErrNotExist)&&filepath.Base(filepath.Dir(path))=="infrastructure"{continue}
-		if err!=nil{return result,err}
+	var target *[]byte
+	var path string
+	for _,entry:=range []struct{path string; data *[]byte}{
+		{applicationComposePath,&e.application},
+		{infrastructureComposePath,&e.infrastructure},
+	}{
+		if *entry.data==nil{continue}
 		var model map[string]any
-		if err:=yaml.Unmarshal(raw,&model);err!=nil{return result,errors.New("invalid generated Compose")}
+		if err:=yaml.Unmarshal(*entry.data,&model);err!=nil{return nil,errors.New("invalid generated Compose")}
 		services,ok:=model["services"].(map[string]any)
 		if !ok{continue}
 		rawService,ok:=services[service]
 		if !ok{continue}
-		if result.path!=""{return result,errors.New("dotenv service is ambiguous across Compose files")}
+		if target!=nil{return nil,errors.New("dotenv service is ambiguous across Compose files")}
 		var valid bool
 		definition,valid=rawService.(map[string]any)
-		if !valid{return result,errors.New("dotenv service must be a mapping")}
-		result.path,document=path,model
+		if !valid{return nil,errors.New("dotenv service must be a mapping")}
+		target,document,path=entry.data,model,filepath.Join(e.root,entry.path)
 	}
-	if result.path==""{return result,fmt.Errorf("unknown Compose service %q",service)}
+	if target==nil{return nil,fmt.Errorf("unknown Compose service %q",service)}
+	pathForCompose:=path
 	selected,err:=filepath.Abs(source)
 	if err!=nil{return result,err}
 	usesFile:=false
@@ -65,7 +57,7 @@ func DeclareEnvironment(root,service,source string,names []string,existing []ope
 			default:return result,errors.New("invalid Compose env_file entry")
 			}
 			if path==""{return result,errors.New("invalid Compose env_file path")}
-			if !filepath.IsAbs(path){path=filepath.Join(filepath.Dir(result.path),path)}
+			if !filepath.IsAbs(path){path=filepath.Join(filepath.Dir(pathForCompose),path)}
 			absolute,err:=filepath.Abs(path)
 			if err!=nil{return result,err}
 			if absolute==selected{usesFile=true;continue}
@@ -110,12 +102,14 @@ func DeclareEnvironment(root,service,source string,names []string,existing []ope
 			// An explicit empty declaration avoids host interpolation or
 			// leaking local values. The immutable runtime overlay supplies it.
 			environment[target]=""
-			result.References=append(result.References,openbao.Reference{
+			result=append(result,openbao.Reference{
 				Service:service,Name:strings.ToLower(target),Path:"env/"+service,Field:field,Environment:target,
 			})
 		}
 	}
 	definition["environment"]=environment
-	result.data,err=yaml.Marshal(document)
-	return result,err
+	updated,err:=yaml.Marshal(document)
+	if err!=nil{return nil,err}
+	*target=updated
+	return result,nil
 }

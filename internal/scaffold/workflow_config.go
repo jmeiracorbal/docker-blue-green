@@ -1,7 +1,6 @@
 package scaffold
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,12 +12,6 @@ import (
 	"github.com/jmeiracorbal/docker-blue-green/internal/config"
 	"gopkg.in/yaml.v3"
 )
-
-type WorkflowUpdate struct {
-	Path     string
-	Original []byte
-	Data     []byte
-}
 
 func validateRunnerSelection(ci *config.CI) error {
 	if ci == nil {
@@ -52,14 +45,14 @@ func generatedWorkflows(ci *config.CI, revision string) ([]File, error) {
 
 // PrepareWorkflowUpdate checks both managed files before any writes.
 // It refuses missing, symlinked or unrelated files rather than replacing them.
-func PrepareWorkflowUpdate(root string, ci *config.CI, revision string) ([]WorkflowUpdate, error) {
+func PrepareWorkflowUpdate(root string, ci *config.CI, revision string) ([]config.FileUpdate, error) {
 	if !buildinfo.ValidRevision(revision) {
 		return nil, errors.New("workflow configuration requires an immutable engine revision")
 	}
 	if err := validateRunnerSelection(ci); err != nil {
 		return nil, err
 	}
-	var updates []WorkflowUpdate
+	var updates []config.FileUpdate
 	for _, path := range []string{".github/workflows/release.yml", ".github/workflows/blue-green.yml"} {
 		target := filepath.Join(root, path)
 		info, err := os.Lstat(target)
@@ -77,70 +70,9 @@ func PrepareWorkflowUpdate(root string, ci *config.CI, revision string) ([]Workf
 		if err != nil {
 			return nil, fmt.Errorf("cannot reconcile %s: %w", path, err)
 		}
-		updates = append(updates, WorkflowUpdate{Path: path, Original: current, Data: next})
+		updates = append(updates, config.FileUpdate{Path: path, Original: current, Data: next})
 	}
 	return updates, nil
-}
-
-// ApplyWorkflowUpdate stages every changed YAML file before replacing any
-// source. Unchanged files are left untouched, preserving idempotence.
-func ApplyWorkflowUpdate(root string, updates []WorkflowUpdate) error {
-	type staged struct{ target, temp string }
-	var staging []staged
-	defer func() {
-		for _, f := range staging {
-			_ = os.Remove(f.temp)
-		}
-	}()
-	for _, change := range updates {
-		if change.Path != ".github/workflows/release.yml" && change.Path != ".github/workflows/blue-green.yml" {
-			return fmt.Errorf("unmanaged workflow path %q", change.Path)
-		}
-		target := filepath.Join(root, change.Path)
-		info, err := os.Lstat(target)
-		if err != nil {
-			return err
-		}
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf("managed workflow %s must be a regular file", change.Path)
-		}
-		current, err := os.ReadFile(target)
-		if err != nil {
-			return err
-		}
-		if !bytes.Equal(current, change.Original) {
-			return fmt.Errorf("workflow %s changed while configuring CI", change.Path)
-		}
-		if bytes.Equal(current, change.Data) {
-			continue
-		}
-		f, err := os.CreateTemp(filepath.Dir(target), ".bluegreen-workflow-")
-		if err != nil {
-			return err
-		}
-		staging = append(staging, staged{target: target, temp: f.Name()})
-		if err := f.Chmod(info.Mode().Perm()); err != nil {
-			_ = f.Close()
-			return err
-		}
-		if _, err := f.Write(change.Data); err != nil {
-			_ = f.Close()
-			return err
-		}
-		if err := f.Sync(); err != nil {
-			_ = f.Close()
-			return err
-		}
-		if err := f.Close(); err != nil {
-			return err
-		}
-	}
-	for _, f := range staging {
-		if err := os.Rename(f.temp, f.target); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func updateWorkflow(path string, source []byte, ci *config.CI, revision string) ([]byte, error) {

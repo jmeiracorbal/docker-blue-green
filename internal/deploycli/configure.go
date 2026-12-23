@@ -42,7 +42,11 @@ func Configure(args []string, input io.Reader, output io.Writer, revision string
     if err:=flags.Parse(args);err!=nil{return err}
     if flags.NArg()!=0{return errors.New("usage: bluegreen configure [--dir PATH] [--project NAME] [--host HOST --service SERVICE --port PORT] [--registry-host HOST --registry-repository PATH --registry-username USER] [--deploy-host HOST --deploy-user USER --deploy-port PORT --deploy-known-hosts KEY] [--ci-runner-labels LABEL1,LABEL2] [--connect] [--env-file FILE --env-service SERVICE]")}
 
+    originalConfig,err:=os.ReadFile(config.Path(*dir))
+    if err!=nil{return err}
     cfg,err:=config.Load(*dir)
+    if err!=nil{return err}
+    compose,err:=config.ReadComposeEdit(*dir)
     if err!=nil{return err}
     reader:=bufio.NewReader(input)
     ask:=func(question string)(string,error){
@@ -88,7 +92,7 @@ func Configure(args []string, input io.Reader, output io.Writer, revision string
         }
         // A public route requires the service on the Edge network; wire it
         // here so the declared route is valid without editing Compose by hand.
-        if err:=config.AttachEdgeService(*dir,*service);err!=nil{return err}
+        if err:=compose.AttachEdgeService(*service);err!=nil{return err}
     }
     // One guided setup path and one fully declarative, noninteractive path.
     // Ingress is owned by the application Compose; other settings remain in bluegreen.yml.
@@ -169,28 +173,30 @@ func Configure(args []string, input io.Reader, output io.Writer, revision string
         if cfg.OpenBao.Binding!=binding{return errors.New("connection code belongs to a different project enrollment")}
     }
     if (*envFile=="")!=(*envService==""){return errors.New("provide --env-file and --env-service together")}
-    var environmentUpdate *config.EnvironmentDeclaration
     if *envFile!="" {
         if cfg.OpenBao==nil||cfg.OpenBao.Binding==""{return errors.New("connect to the server before declaring dotenv fields (configure --connect)")}
         _,names,err:=readDotenv(*envFile,true)
         if err!=nil{return err}
-        update,err:=config.DeclareEnvironment(*dir,*envService,*envFile,names,cfg.OpenBao.Secrets)
+        references,err:=compose.DeclareEnvironment(*envService,*envFile,names,cfg.OpenBao.Secrets)
         if err!=nil{return err}
-        environmentUpdate=&update
-        cfg,_,err=appendSecretReferences(cfg,update.References)
+        cfg,_,err=appendSecretReferences(cfg,references)
         if err!=nil{return err}
     }
     if err:=cfg.Validate(true);err!=nil{return err}
-    if err:=cfg.ValidateApplicationServices(*dir);err!=nil{return err}
-    if err:=cfg.ValidateInfrastructureServices(*dir);err!=nil{return err}
-    // Validate both managed workflows before changing the project contract.
+    if err:=compose.SetIngress(cfg.Routes);err!=nil{return err}
+    if err:=compose.Validate(cfg);err!=nil{return err}
+    // Prepare the complete local change before consuming the invitation.
     workflowUpdates,err:=scaffold.PrepareWorkflowUpdate(*dir,cfg.CI,revision)
     if err!=nil{return err}
+    documentUpdate,err:=cfg.PrepareUpdate(originalConfig)
+    if err!=nil{return err}
+    updates:=append(compose.Updates(),documentUpdate)
+    updates=append(updates,workflowUpdates...)
+    prepared,err:=config.PrepareFileUpdates(*dir,updates)
+    if err!=nil{return err}
+    defer prepared.Close()
     if code!=""{if err:=openbao.Connect(context.Background(),code,cfg.Project,cfg.OpenBao.Binding);err!=nil{return err}}
-    if environmentUpdate!=nil{if err:=environmentUpdate.Save();err!=nil{return err}}
-    if err:=config.SaveIngress(*dir,cfg.Routes);err!=nil{return err}
-    if err:=config.Save(*dir,cfg);err!=nil{return err}
-    if err:=scaffold.ApplyWorkflowUpdate(*dir,workflowUpdates);err!=nil{return err}
+    if err:=prepared.Commit();err!=nil{return err}
     _,err=fmt.Fprintf(output,"Configured %s in %s\n",cfg.Project,config.Path(*dir))
     return err
 }
@@ -211,6 +217,9 @@ func Config(args []string, out io.Writer) error {
     if err:=cfg.ValidateInfrastructureServices(*dir);err!=nil{return err}
     if err:=cfg.ValidateSlotIsolation(*dir);err!=nil{return err}
     if _,err:=cfg.Export();err!=nil{return err}
+    if action=="check" {
+        if _,err:=config.BuildTargets(*dir);err!=nil{return err}
+    }
     if action=="export" {
         b,err:=cfg.Export()
         if err!=nil{return err}

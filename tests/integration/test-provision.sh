@@ -159,6 +159,9 @@ mkdir "$consumer"
 "$tmp/release/$asset" init --dir "$consumer"
 # The developer supplies the real service healthcheck and ingress contract.
 cp "$root/tests/fixtures/openbao-demo/deploy/compose.yml" "$consumer/deploy/compose.yml"
+# The publishable consumer needs an actual repository-local build context.
+sed -i '/^  app:$/a\    build: ..' "$consumer/deploy/compose.yml"
+printf 'FROM scratch\n' > "$consumer/Dockerfile"
 printf '%s\n' APP_TOKEN= > "$tmp/declaration.env"
 install_release() {
     local assets=$1 selected=$2
