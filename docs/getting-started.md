@@ -11,8 +11,8 @@ Choose one infrastructure domain under your control, separate from application d
 | DNS A record | Destination |
 | --- | --- |
 | `bao1.example.net` | VPS 1 public IP |
-| `t-room.es` | VPS 1 public IP |
-| `soylab.es` | VPS 1 public IP |
+| `app-a.example.org` | VPS 1 public IP |
+| `app-b.example.org` | VPS 1 public IP |
 | `bao2.example.net` | VPS 2 public IP |
 
 Each VPS runs its own managed OpenBao instance; projects on the same host have separate roles and policies. Configure ports 80/443 for Edge and allow CI to reach SSH. Use the server IP or an independent DNS name for SSH.
@@ -43,7 +43,7 @@ Enter `bao1.example.net` for the managed public hostname, `/root/bluegreen-recov
 When the client is ready, register an application and generate a one-use connection code:
 
 ```bash
-sudo bluegreen server invite t-room
+sudo bluegreen server invite app-a
 ```
 
 Transfer the code securely to the developer. It expires after 15 minutes and contains no reusable SecretID; OpenBao issues a different writer identity per invitation. Repeating an invitation does not replace the runtime reader identity.
@@ -54,7 +54,7 @@ Install as your normal user. Git, Bash, curl and Docker Compose v2 are required;
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/jmeiracorbal/docker-blue-green/v0.1.0-beta.5/installer.sh | bash -s -- --client --version v0.1.0-beta.5
-cd t-room
+cd app-a
 bluegreen init
 bluegreen configure
 ```
@@ -111,9 +111,9 @@ After a hostname change, developers obtain a fresh invitation with `sudo bluegre
 As the deployment user:
 
 ```bash
-cd ~/.local/share/docker-blue-green/t-room
-bluegreen rollback --project t-room --env-file .env
-bluegreen recover --project t-room --env-file .env
+cd ~/.local/share/docker-blue-green/app-a
+bluegreen rollback --project app-a --env-file .env
+bluegreen recover --project app-a --env-file .env
 ```
 
 Rollback does not revert database schema, data, shared infrastructure credentials or external side effects. Keep database changes compatible with both slots. Recovery resolves interrupted application transactions. For managed OpenBao after a restart, the administrator runs `sudo bluegreen server openbao unseal --recovery-file FILE` with protected recovery material. See the [secrets lifecycle](secrets.md) for credential custody, delivery and rotation. An existing application with incompatible Compose interpolation, storage or proxy configuration requires explicit adaptation; the installer does not silently migrate it.

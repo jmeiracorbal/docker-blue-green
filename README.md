@@ -17,8 +17,8 @@ flowchart TB
         direction TB
         E1["Caddy · Docker"]
         E1 --> B1["OpenBao · bao1.example.net"]
-        E1 --> A1["t-room.es"]
-        E1 --> A2["soylab.es"]
+        E1 --> A1["app-a.example.org"]
+        E1 --> A2["app-b.example.org"]
     end
     subgraph V2["VPS 2"]
         direction TB
@@ -93,7 +93,7 @@ bluegreen init
 On the server, generate a one-use invitation (valid for 15 minutes):
 
 ```bash
-sudo bluegreen server invite t-room
+sudo bluegreen server invite app-a
 ```
 
 From the application repository, enter the application hostname, registry, verified SSH destination, dotenv service and connection code:
