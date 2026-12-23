@@ -599,6 +599,15 @@ func rebasePaths(doc map[string]any, source, destination string) {
 		}
 		return p
 	}
+	// A build context is a path even without a leading "./", unlike a bind
+	// mount source where a bare name is a named volume. Remote contexts and
+	// values that depend on variables cannot be rebased.
+	rewriteContext := func(p string) string {
+		if filepath.IsAbs(p) || strings.Contains(p, "${") || strings.Contains(p, "://") || strings.HasPrefix(p, "git@") || strings.HasPrefix(p, "github.com/") {
+			return p
+		}
+		return filepath.ToSlash(filepath.Clean(filepath.Join(prefix, p)))
+	}
 	rewriteEnv := func(p string) string {
 		if filepath.IsAbs(p)||strings.Contains(p,"${"){return p}
 		return filepath.ToSlash(filepath.Clean(filepath.Join(prefix,p)))
@@ -608,10 +617,10 @@ func rebasePaths(doc map[string]any, source, destination string) {
 		s, _ := asMap(raw)
 		if build, ok := asMap(s["build"]); ok {
 			if v, yes := build["context"].(string); yes {
-				build["context"] = rewrite(v)
+				build["context"] = rewriteContext(v)
 			}
 		} else if v, ok := s["build"].(string); ok {
-			s["build"] = rewrite(v)
+			s["build"] = rewriteContext(v)
 		}
 		if v, ok := s["env_file"].(string); ok {
 			s["env_file"] = rewriteEnv(v)

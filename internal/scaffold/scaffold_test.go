@@ -275,3 +275,36 @@ func TestGeneratedRepositorySecretCheckDoesNotReceiveValues(t *testing.T) {
         t.Fatal("releases do not reuse the mandatory repository-secret gate")
     }
 }
+
+func TestRebasePathsRewritesBareBuildContexts(t *testing.T) {
+	doc := map[string]any{"services": map[string]any{
+		"bare":    map[string]any{"build": map[string]any{"context": "backend"}},
+		"short":   map[string]any{"build": "backend"},
+		"dotted":  map[string]any{"build": map[string]any{"context": "./web"}},
+		"root":    map[string]any{"build": map[string]any{"context": "."}},
+		"remote":  map[string]any{"build": map[string]any{"context": "https://example.org/app.git"}},
+		"git":     map[string]any{"build": map[string]any{"context": "git@host:org/app.git"}},
+		"var":     map[string]any{"build": map[string]any{"context": "${APP_DIR}"}},
+		"volumes": map[string]any{"volumes": []any{"data:/var/lib/data", "./conf:/etc/conf"}},
+	}}
+	rebasePaths(doc, "/project/compose.yml", "/project/deploy")
+	services := doc["services"].(map[string]any)
+	context := func(name string) any {
+		if build, ok := services[name].(map[string]any)["build"].(map[string]any); ok {
+			return build["context"]
+		}
+		return services[name].(map[string]any)["build"]
+	}
+	for name, want := range map[string]string{
+		"bare": "../backend", "short": "../backend", "dotted": "../web", "root": "..",
+		"remote": "https://example.org/app.git", "git": "git@host:org/app.git", "var": "${APP_DIR}",
+	} {
+		if got := context(name); got != want {
+			t.Errorf("%s: context = %v, want %s", name, got, want)
+		}
+	}
+	volumes := services["volumes"].(map[string]any)["volumes"].([]any)
+	if volumes[0] != "data:/var/lib/data" || volumes[1] != "../conf:/etc/conf" {
+		t.Errorf("a named volume must stay a name and a bind source must be rebased: %v", volumes)
+	}
+}

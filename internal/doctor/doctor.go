@@ -171,7 +171,7 @@ var hints = []struct{ contains, fix string }{
 	{"must use name:", "set name: ${PROJECT_NAME}-${DEPLOYMENT_SLOT}"},
 	{"container_name", "remove container_name; names are assigned per slot"},
 	{"network_mode", "remove network_mode; slot networks are managed"},
-	{"must declare the Edge network", "attach the service to the bluegreen network with the alias ${PROJECT_NAME}-${DEPLOYMENT_SLOT}-<service>"},
+	{"must declare the Edge network", "run bluegreen configure --host HOST --service SERVICE --port PORT for the routed service; it joins the bluegreen network with the alias ${PROJECT_NAME}-${DEPLOYMENT_SLOT}-<service>"},
 	{"configure the project with", configureFix},
 	{"configure OCI registry", configureFix},
 }

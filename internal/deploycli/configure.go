@@ -86,6 +86,9 @@ func Configure(args []string, input io.Reader, output io.Writer, revision string
         if !found {
             cfg.Routes=append(cfg.Routes,config.Route{Host:*host,Service:*service,Port:*port})
         }
+        // A public route requires the service on the Edge network; wire it
+        // here so the declared route is valid without editing Compose by hand.
+        if err:=config.AttachEdgeService(*dir,*service);err!=nil{return err}
     }
     // One guided setup path and one fully declarative, noninteractive path.
     // Ingress is owned by the application Compose; other settings remain in bluegreen.yml.
