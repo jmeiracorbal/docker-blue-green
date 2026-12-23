@@ -4,13 +4,13 @@
 
 This guide describes the **implemented** integration flow for a Docker Compose application, from its first `bluegreen init` through CI, OCI image publication, optional SSH deployment, Edge route switching and rollback. GitHub Actions validation does **not** itself deploy containers or prove production health.
 
-For a practical walkthrough from an existing API and PostgreSQL project to the first two releases, including interactive CLI examples and the user/server responsibilities, see [Getting started](getting-started.md).
+For installation and onboarding, see [Getting started](getting-started.md).
 
 ## 1. Preconditions and ownership
 
 The developer needs Git, Bash, curl, Docker Compose v2 for importing an existing Compose project, and the installed Blue-Green client. Go is needed only for source builds. The repository owns its application, long-lived infrastructure and declarative ingress. `docker-blue-green` owns the generated deployment contract and workflows; on the destination Docker host it manages a **single shared Edge/Caddy** installation for all projects.
 
-The deployment server must be Linux AMD64 or ARM64 with local Docker Engine, Docker Compose v2 and systemd. The installer currently implements Debian 12/13 and Ubuntu 22.04/24.04/26.04; Ubuntu 24.04 is covered by the native acceptance matrix. macOS and WSL are client targets, not deployment hosts. See the [platform compatibility matrix](../README.md#supported-platforms) for validation status and planned distributions. The [one-line installer](../README.md#installation) requires an explicit `--client` or `--server` mode and selects the latest stable release by default, the latest published prerelease with `--canary`, or an exact tag with `--version TAG`.
+The deployment server must be Linux AMD64 or ARM64 with local Docker Engine, Docker Compose v2 and systemd. The installer currently implements Debian 12/13 and Ubuntu 22.04/24.04/26.04; Ubuntu 24.04 is covered by the native acceptance matrix. macOS and WSL are client targets, not deployment hosts. See the [platform compatibility matrix](installation.md#supported-platforms) for validation status and planned distributions. The [one-line installer](../README.md#installation) requires an explicit `--client` or `--server` mode and selects the latest stable release by default, the latest published prerelease with `--canary`, or an exact tag with `--version TAG`.
 
 Docker host configuration, TLS state and any OpenBao installation are not created by a pull-request validation. If a different Caddy instance already owns ports 80/443, it requires a controlled handover; the engine does not silently adopt it.
 
@@ -241,6 +241,63 @@ bluegreen migrate --dir /srv/myapi --project myapi --env-file .env \
 Supply the three previous-release arguments whenever state records a previous release; omit them only for an installation with no previous release. The migration locks the existing state, checks the historical release identities, lifecycle, routes, image inventory and retained secret snapshot files, verifies the archive content and checks the running containers in each recorded slot against the local immutable OCI image IDs and health. It publishes the bundles before replacing state in one durable write. It does not pull images, recreate containers, rotate secrets, run lifecycle hooks or change Edge routing. Retrying with the same evidence is safe while the recorded versions remain unchanged.
 
 If a historical contract cannot be authenticated, a recorded slot is missing or unhealthy, an old contract fails the current isolation checks, or a required secret snapshot is missing, migration fails closed. Restore the verified prerequisites before retrying; there is no implicit adoption of the mutable `deploy/` directory or invented rollback history. If a host loses power after bundle publication but before state replacement, verified content-addressed bundles may be reused on retry. This procedure does not restore external volumes, host-local files or secret values.
+
+## Declarative deployment lifecycle
+
+Every Compose project can declare one-off operations through `deploy/bluegreen.yml`.
+The deployment engine executes commands using the **immutable image of the
+declared application service**, without framework-specific integrations or
+separate shell scripts on the deployment host.
+
+```yaml
+lifecycle:
+  before_start:
+    - service: app
+      entrypoint: /app/migrate
+      args: [--non-interactive]
+      timeout_seconds: 300
+  before_switch:
+    - service: app
+      entrypoint: /app/verify
+      args: [--readiness]
+      timeout_seconds: 60
+```
+
+The commands are examples: each consuming application supplies its own
+executables inside its published OCI image. `service` must be declared in the
+application Compose file and be present in the release's digest-pinned image
+set. The CLI passes the configured executable and argument list directly
+to Docker Compose, without invoking a shell on the deployment host.
+
+Execution order:
+
+1. Recover any interrupted transaction, validate the immutable contract, prepare the OpenBao snapshot, and durably register the new operation before inactive-slot mutation. Reconcile shared Edge and infrastructure.
+2. Pull the immutable application images. For new application releases,
+   run `before_start` steps sequentially, each in an ephemeral container
+   belonging to the inactive slot's Compose project.
+3. Start the inactive application slot and require its Docker healthchecks
+   to succeed.
+4. Run `before_switch` steps sequentially. Switch Caddy only when **all**
+   operations and healthchecks have succeeded.
+5. Confirm the new stable state and preserve the former active slot for explicit rollback until its reuse.
+
+Each step requires a Compose service, executable and a timeout between 1 and
+3600 seconds; `args` is an optional list of literal arguments. The engine
+uses `docker compose run --rm --no-deps -T --pull never --entrypoint`.
+It rejects unknown YAML fields, invalid services and malformed operations.
+
+A nonzero exit code or timeout aborts the deployment without changing the
+active Caddy route. On retry, the engine recovers the last committed state before proceeding. The overwritten previous slot is no longer available for rollback.
+Operations can run **more than once after a failure or interruption**;
+database migrations must be idempotent and backward compatible with the
+previous application version. No automatic database rollback is attempted.
+An application rollback only restores container and routing state, not
+database schema or data. Design schema changes using expand/migrate/contract.
+
+Automatic OpenBao secret reconciliation skips lifecycle operations: a
+credential rotation must not accidentally rerun database migrations. A
+change to lifecycle instructions for the same already-active application
+release is rejected; publish a new version instead.
 
 ## Related references
 

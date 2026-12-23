@@ -6,18 +6,44 @@ The server is configured first, independently of any project. Use the same publi
 
 ## 1. Deployment server
 
-Point the application and managed OpenBao domains to the Linux host. Ports 80/443 must be available to Edge; CI must be able to reach SSH. Prepare a dedicated CI Ed25519 public key and keep its private key outside the server.
+Choose one infrastructure domain under your control, separate from application domains. For example:
+
+| DNS A record | Destination |
+| --- | --- |
+| `bao1.example.net` | VPS 1 public IP |
+| `t-room.es` | VPS 1 public IP |
+| `soylab.es` | VPS 1 public IP |
+| `bao2.example.net` | VPS 2 public IP |
+
+Each VPS runs its own managed OpenBao instance; projects on the same host have separate roles and policies. Configure ports 80/443 for Edge and allow CI to reach SSH. Use the server IP or an independent DNS name for SSH.
+
+Generate a dedicated CI key on a trusted administration machine and transfer only the public key:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/jmeiracorbal/docker-blue-green/main/installer.sh | sudo bash -s -- --server
+ssh-keygen -t ed25519 -f ~/.ssh/bluegreen-ci -N ""
+scp ~/.ssh/bluegreen-ci.pub admin@SERVER_IP:~/
+```
+
+Keep the private key for the application's GitHub Actions secret. On the server, prepare a protected recovery directory:
+
+```bash
+sudo install -d -m 700 /root/bluegreen-recovery
+```
+
+Use the same published release for both installers (the commands below pin an example release). See [installation details](installation.md) for channel selection and platform support.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/jmeiracorbal/docker-blue-green/v0.1.0-beta.5/installer.sh | sudo bash -s -- --server --version v0.1.0-beta.5
 ```
 
 The installer configures the shared Docker, SSH, Edge and OpenBao infrastructure without asking for an application project. Select managed OpenBao (default) or an existing trusted HTTPS instance, and supply protected administrator recovery material or an administrator token file. The administrator retains the recovery material; it is not copied into engine state. The file must be available when issuing invitations.
 
-Register an application and generate a one-use connection code:
+Enter `bao1.example.net` for the managed public hostname, `/root/bluegreen-recovery/recovery.json` for the recovery file, `deploy` for the deployment account, the transferred public key path and your ACME email. Substitute your actual values.
+
+When the client is ready, register an application and generate a one-use connection code:
 
 ```bash
-sudo bluegreen server invite miapi
+sudo bluegreen server invite t-room
 ```
 
 Transfer the code securely to the developer. It expires after 15 minutes and contains no reusable SecretID; OpenBao issues a different writer identity per invitation. Repeating an invitation does not replace the runtime reader identity.
@@ -27,8 +53,8 @@ Transfer the code securely to the developer. It expires after 15 minutes and con
 Install as your normal user. Git, Bash, curl and Docker Compose v2 are required; Go is not.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/jmeiracorbal/docker-blue-green/main/installer.sh | bash -s -- --client
-cd miapi
+curl -fsSL https://raw.githubusercontent.com/jmeiracorbal/docker-blue-green/v0.1.0-beta.5/installer.sh | bash -s -- --client --version v0.1.0-beta.5
+cd t-room
 bluegreen init
 bluegreen configure
 ```
@@ -42,11 +68,19 @@ git commit -m "Configure Blue-Green deployment"
 git push
 ```
 
-Open a PR. Never add production dotenv files, connection codes or private keys to Git. Require the blue-green check before merging.
+Never add production dotenv files, connection codes or private keys to Git. Configure GitHub secrets before opening a PR and require the blue-green check before merging.
 
 ## 3. GitHub
 
-Configure the repository Actions secrets `SERVER_SSH_PRIVATE_KEY`, `OCI_REGISTRY_PULL_USERNAME` and `OCI_REGISTRY_PULL_TOKEN`. GitHub provides `GITHUB_TOKEN` automatically for image publication. Merge the validated PR into main.
+Configure the repository Actions secrets before opening the PR:
+
+| Name | Value |
+| --- | --- |
+| `SERVER_SSH_PRIVATE_KEY` | Full CI private key |
+| `OCI_REGISTRY_PULL_USERNAME` | Registry reader username |
+| `OCI_REGISTRY_PULL_TOKEN` | Registry read token (for GHCR, a classic PAT with read:packages and package access) |
+
+GitHub provides `GITHUB_TOKEN` automatically for GHCR image publication. Open the PR, require the blue-green status check and merge the validated PR into main.
 
 ## 4. Developer workstation — seed values
 
@@ -77,9 +111,9 @@ After a hostname change, developers obtain a fresh invitation with `sudo bluegre
 As the deployment user:
 
 ```bash
-cd ~/.local/share/docker-blue-green/miapi
-bluegreen rollback --project miapi --env-file .env
-bluegreen recover --project miapi --env-file .env
+cd ~/.local/share/docker-blue-green/t-room
+bluegreen rollback --project t-room --env-file .env
+bluegreen recover --project t-room --env-file .env
 ```
 
 Rollback does not revert database schema, data, shared infrastructure credentials or external side effects. Keep database changes compatible with both slots. Recovery resolves interrupted application transactions. For managed OpenBao after a restart, the administrator runs `sudo bluegreen server openbao unseal --recovery-file FILE` with protected recovery material. See the [secrets lifecycle](secrets.md) for credential custody, delivery and rotation. An existing application with incompatible Compose interpolation, storage or proxy configuration requires explicit adaptation; the installer does not silently migrate it.
