@@ -15,7 +15,8 @@ that differs between environments therefore has to arrive at runtime.
    to classify Compose services). It writes `deploy/` and the workflows.
 2. Make each application service satisfy the contract (see below).
 3. Run `bluegreen configure` for registry, runner labels, deployment host,
-   routes and secret fields.
+   routes and secret fields. Without a terminal pass them as flags (see
+   `blue-green`, "Without a terminal").
 4. Run `bluegreen doctor` and `bluegreen config check` until clean.
 5. Remove the old pipeline and scripts in the same change, so there is one
    deployment system and no dead path.

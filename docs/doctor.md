@@ -25,6 +25,11 @@ only that cause is reported.
 | `workflow-pins` | workflows not pinned to one immutable engine commit, or different from the installed CLI |
 | `env-file` | `env_file` pointing to a file that exists only on a workstation |
 
+Each `workflow-pins` finding states its repair: pins that differ are re-pinned
+with `bluegreen configure`; a mutable pin (`@main`) must first be replaced by
+the full commit from `bluegreen version`; missing workflows are restored from
+Git history or copied from `bluegreen init` in a temporary directory.
+
 A `workflow-pins` difference between the installed CLI and the workflows is a
 warning, not a defect: deployments require the server binary to match the
 pinned revision exactly, so upgrade the server first and then run

@@ -159,6 +159,10 @@ func (p *project) load() []Finding {
 	return findings
 }
 
+// configureFix is the repair for an unfinished contract. configure asks for
+// missing values on a terminal; agents and CI pass them as flags.
+const configureFix = "run bluegreen configure; without a terminal pass --project, --host/--service/--port, --registry-host/--registry-repository/--registry-username, --deploy-host/--deploy-user/--deploy-port/--deploy-known-hosts and --ci-runner-labels"
+
 var hints = []struct{ contains, fix string }{
 	{"healthcheck is required", "add a healthcheck whose probe succeeds only when the service can serve traffic"},
 	{"published ports", "remove ports and declare a route under x-bluegreen.ingress"},
@@ -168,7 +172,8 @@ var hints = []struct{ contains, fix string }{
 	{"container_name", "remove container_name; names are assigned per slot"},
 	{"network_mode", "remove network_mode; slot networks are managed"},
 	{"must declare the Edge network", "attach the service to the bluegreen network with the alias ${PROJECT_NAME}-${DEPLOYMENT_SLOT}-<service>"},
-	{"configure OCI registry", "set registry host, repository and username in deploy/bluegreen.yml (bluegreen configure)"},
+	{"configure the project with", configureFix},
+	{"configure OCI registry", configureFix},
 }
 
 func hintFor(message string) string {
@@ -445,14 +450,14 @@ func (p *project) checkWorkflowPins() []Finding {
 	if len(pins) == 0 {
 		return []Finding{{Check: "workflow-pins", Level: Warning, Subject: ".github/workflows",
 			Message: "no Blue-Green workflows were found, so nothing validates, publishes or deploys releases",
-			Fix:     "run bluegreen configure to generate the workflows"}}
+			Fix:     "restore .github/workflows from Git history; if the project never had them, run bluegreen init in an empty temporary directory with the same Compose file, copy its .github/workflows here and run bluegreen configure"}}
 	}
 	var findings []Finding
 	for _, pin := range sortedKeysBool(pins) {
 		if !immutableRef.MatchString(pin) {
 			findings = append(findings, Finding{Check: "workflow-pins", Level: Error, Subject: ".github/workflows",
 				Message: fmt.Sprintf("engine reference %q is not an immutable commit", pin),
-				Fix:     "run bluegreen configure to pin the workflows to the installed engine revision"})
+				Fix:     "set every engine reference (uses @ref, engine_ref, ENGINE_REF) to the full commit printed by bluegreen version, then run bluegreen configure"})
 		}
 	}
 	if len(pins) > 1 {
