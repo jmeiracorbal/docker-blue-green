@@ -21,6 +21,8 @@ func Run(args []string, out io.Writer) error {
 	switch args[0] {
     case "config":
         return Config(args[1:],out)
+	case "doctor":
+		return Doctor(args[1:], out)
 	case "secrets":
 		return checkSecrets(args[1:], out)
 	case "migrate":

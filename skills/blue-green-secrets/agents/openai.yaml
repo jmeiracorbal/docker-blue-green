@@ -1,0 +1,4 @@
+interface:
+  display_name: "Blue-Green Secrets"
+  short_description: "Manage OpenBao and repository secrets"
+  default_prompt: "Use $blue-green-secrets to declare, import or rotate secrets safely."
