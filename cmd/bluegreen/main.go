@@ -60,7 +60,7 @@ func run(args []string, input io.Reader, output io.Writer) error {
         if err != nil { return err }
         return deploycli.Configure(args[1:],input,output,revision)
     }
-    if len(args)>0 && (args[0]=="migrate" || args[0]=="deploy" || args[0]=="rollback" || args[0]=="recover" || args[0]=="secrets" || args[0]=="config") {
+    if len(args)>0 && (args[0]=="migrate" || args[0]=="deploy" || args[0]=="rollback" || args[0]=="recover" || args[0]=="secrets" || args[0]=="config" || args[0]=="doctor") {
         return deploycli.Run(args, output)
     }
 	if len(args) == 0 || args[0] != "init" {

@@ -118,6 +118,14 @@ Configure these repository secrets in GitHub Actions before opening the applicat
 
 GitHub supplies `GITHUB_TOKEN` for GHCR publishing. Require the `blue-green` status check in the branch ruleset, commit the generated deployment files (never the real `.env`), merge and publish a GitHub Release. No manual deployment command is needed.
 
+### Diagnose
+
+```bash
+bluegreen doctor
+```
+
+Reports every problem in the project contract with its fix, offline. Coding agents can learn Blue-Green with `npx skills add jmeiracorbal/docker-blue-green`. See [doctor and agent skills](docs/doctor.md).
+
 ## Supported platforms
 
 | Server | Client |
@@ -134,6 +142,7 @@ Ubuntu 24.04 has native server acceptance tests on AMD64 and ARM64. See [install
 | [Installation](docs/installation.md) | Platforms, installer options, release binaries and source builds |
 | [Deployment lifecycle](docs/README.md) ([Español](docs/README.es.md)) | Compose contract, CI, hooks, deployment, rollback and recovery |
 | [Secrets lifecycle](docs/secrets.md) ([Español](docs/secrets.es.md)) | OpenBao, imports, rotation and recovery |
+| [Doctor and agent skills](docs/doctor.md) | Project diagnosis checks and installable skills for coding agents |
 | [Shared Edge](docs/edge.md) | Caddy, TLS routing and project network isolation |
 
 Use a new Linux server or a controlled migration of existing services. The shared deployment account has Docker-equivalent root privileges; project networks and OpenBao policies do not isolate mutually untrusted administrators. Verify application compatibility on a real host before production.
