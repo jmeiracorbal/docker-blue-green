@@ -32,6 +32,15 @@ that differs between environments therefore has to arrive at runtime.
   share state. Durable state belongs in infrastructure services.
 - `name: ${PROJECT_NAME}-${DEPLOYMENT_SLOT}`.
 
+## What init and configure do for you
+
+- `init` rewrites build contexts, `env_file` and bind-mount paths to be relative
+  to `deploy/`, and attaches to the Edge only the services that published
+  `ports`.
+- `configure --host HOST --service SERVICE --port PORT` writes the route and
+  joins that service to the Edge network with its slot-aware alias, keeping its
+  other networks. Declare the route instead of editing networks by hand.
+
 ## Build contexts
 
 Contexts and Dockerfile paths in `deploy/compose.yml` are relative to
