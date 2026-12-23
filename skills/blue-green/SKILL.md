@@ -37,6 +37,30 @@ check everything with `bluegreen doctor`.
 | Installed engine identity | `bluegreen version` |
 | Server operations | `sudo bluegreen server configure\|invite\|openbao` |
 
+## Without a terminal
+
+`bluegreen configure` asks for missing values on a terminal. Agents and CI have
+none, so pass every value as a flag; nothing is prompted when all are given:
+
+```bash
+bluegreen configure --dir . --project NAME \
+  --host HOST --service SERVICE --port PORT \
+  --registry-host HOST --registry-repository NAMESPACE/NAME --registry-username USER \
+  --deploy-host HOST --deploy-user USER --deploy-port 22 \
+  --deploy-known-hosts "HOST ssh-ed25519 KEY" \
+  --ci-runner-labels self-hosted,linux
+```
+
+- `--project` starts with a lowercase letter and then uses lowercase letters,
+  digits, `-` or `_`.
+- `--deploy-disabled` turns remote deployment off instead of the `--deploy-*` flags.
+- When a local `.env` exists and no secrets are declared, `configure` asks
+  `Declare fields from the local .env? (yes/no)`. Answer on stdin
+  (`echo no | bluegreen configure --dir .`) or declare them with
+  `--env-file FILE --env-service SERVICE`.
+- Once a project is configured, `bluegreen configure --dir .` with no flags
+  only re-synchronizes the generated workflows with the installed CLI.
+
 ## Which skill
 
 - Something looks wrong, or before opening a PR: `blue-green-doctor`.

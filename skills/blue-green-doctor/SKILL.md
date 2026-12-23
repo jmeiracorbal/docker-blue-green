@@ -44,7 +44,18 @@ deploy failures), `blue-green-secrets` or `blue-green-server`.
 
 ## Rules
 
-- A `workflow-pins` mismatch is not fixed by editing SHAs by hand. See
-  `blue-green-release`: the server, the CLI and the pins must be one revision.
+- `workflow-pins` has three different repairs; do not mix them up:
+  - Pins differ from each other, or from the installed CLI: run
+    `bluegreen configure --dir .` to re-pin. The server must run that same
+    revision first (see `blue-green-release`).
+  - A pin is mutable (`@main`, `engine_ref: main`): `configure` refuses it. Set
+    every engine reference (`uses: …@REF`, `engine_ref`, `ENGINE_REF`) to the
+    full commit printed by `bluegreen version`, then run `bluegreen configure`.
+  - The workflows are missing: `configure` does not recreate them. Restore
+    `.github/workflows` from Git history. If the project never had them, run
+    `bluegreen init` in an empty temporary directory with the same Compose
+    file, copy its `.github/workflows` over, then run `bluegreen configure`.
+- Fix `contract` errors about an unfinished `deploy/bluegreen.yml` with
+  `bluegreen configure` and its flags (see `blue-green`, "Without a terminal").
 - Do not silence a check by weakening the contract (for example adding a dummy
   healthcheck). Make the service genuinely report readiness.
