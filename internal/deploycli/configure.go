@@ -195,7 +195,7 @@ func Configure(args []string, input io.Reader, output io.Writer, revision string
 func Config(args []string, out io.Writer) error {
     if len(args)==0{return errors.New("usage: bluegreen config check|export [--dir PATH]")}
     action:=args[0]
-    if action!="check"&&action!="export"{return errors.New("usage: bluegreen config check|export [--dir PATH]")}
+    if action!="check"&&action!="export"&&action!="build-matrix"{return errors.New("usage: bluegreen config check|export [--dir PATH]")}
     flags:=flag.NewFlagSet("config "+action,flag.ContinueOnError)
     flags.SetOutput(io.Discard)
     dir:=flags.String("dir",".","project directory")
@@ -210,6 +210,14 @@ func Config(args []string, out io.Writer) error {
     if _,err:=cfg.Export();err!=nil{return err}
     if action=="export" {
         b,err:=cfg.Export()
+        if err!=nil{return err}
+        _,err=fmt.Fprintln(out,string(b))
+        return err
+    }
+    // Internal: consumed only by the reusable publication workflow, so it is
+    // intentionally absent from the user-facing usage text.
+    if action=="build-matrix" {
+        b,err:=config.BuildMatrix(*dir)
         if err!=nil{return err}
         _,err=fmt.Fprintln(out,string(b))
         return err
