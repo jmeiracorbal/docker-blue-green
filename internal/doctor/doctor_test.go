@@ -70,7 +70,7 @@ func write(t *testing.T, files fixture) string {
 		"deploy/bluegreen.yml":          manifest,
 		"deploy/compose.yml":            compose,
 		"Dockerfile":                    "FROM scratch\n",
-		".dockerignore":                 ".env\n.env.*\n!.env.example\n",
+		".dockerignore":                 "**/.env\n**/.env.*\n!**/.env.example\n",
 		".github/workflows/release.yml": workflow,
 	}
 	for name, content := range files {
@@ -133,7 +133,7 @@ func TestDiagnosesKnownProblems(t *testing.T) {
 		{"sensitive literal", fixture{"deploy/compose.yml": strings.Replace(compose, "SITE_NAME: demo", "SITE_NAME: demo\n            API_TOKEN: abc", 1)},
 			"secret-literal", Warning, "--env-file"},
 		{"dockerignore without env", fixture{".dockerignore": "node_modules\n"},
-			"dockerignore", Warning, ".env"},
+			"dockerignore", Warning, "**/.env"},
 		{"mutable engine reference", fixture{".github/workflows/release.yml": strings.ReplaceAll(workflow, pin, "main")},
 			"workflow-pins", Error, "bluegreen version"},
 		{"no workflows", fixture{".github/workflows/release.yml": ""},
