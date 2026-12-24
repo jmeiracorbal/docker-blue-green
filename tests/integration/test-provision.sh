@@ -62,6 +62,13 @@ cleanup() {
                 fi
             done
         done
+        # A host port already taken makes the Edge fail to start; show who holds it.
+        echo "Listening TCP sockets:" >&2
+        sudo ss -H -ltnp >&2 || true
+        if command -v docker >/dev/null; then
+            echo "Docker containers:" >&2
+            sudo docker ps -a --format '{{.Names}}\t{{.Status}}\t{{.Ports}}' >&2 || true
+        fi
     fi
     for project in first second; do
         for unit in "bluegreen-secrets-$project.timer" "bluegreen-secrets-$project.service" "bluegreen-openbao-$project.service"; do
