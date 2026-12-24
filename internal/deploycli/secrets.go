@@ -80,7 +80,8 @@ func addSecretReference(args []string,out io.Writer) error {
     field:=flags.String("field","","KV field")
     if err:=flags.Parse(args);err!=nil{return err}
     if flags.NArg()!=0{return errors.New("usage: bluegreen secrets add --service SERVICE --name NAME [--path PATH --field FIELD] [--dir PATH]")}
-    cfg,err:=config.Load(*dir);if err!=nil{return err}
+    edit,err:=config.ReadProjectEdit(*dir);if err!=nil{return err}
+    cfg:=edit.Document
     if err:=matchProject(cfg,*project);err!=nil{return err}
     if cfg.OpenBao==nil{return errors.New("connect to the server before adding references")}
     if (*path=="")!=(*field==""){return errors.New("provide both --path and --field or omit both to choose interactively")}
@@ -95,9 +96,14 @@ func addSecretReference(args []string,out io.Writer) error {
         _,err=fmt.Fprintf(out,"OpenBao reference already configured: %s/%s\n",ref.Service,ref.Name)
         return err
     }
-    if err:=next.ValidateApplicationServices(*dir);err!=nil{return err}
-    if _,err:=os.Stat(config.Path(*dir));err!=nil{return err}
-    if err:=config.Save(*dir,next);err!=nil{return err}
+    if err:=edit.Compose.Validate(next);err!=nil{return err}
+    edit.Document=next
+    updates,err:=edit.Updates()
+    if err!=nil{return err}
+    prepared,err:=config.PrepareFileUpdates(*dir,updates)
+    if err!=nil{return err}
+    defer prepared.Close()
+    if err:=prepared.Commit();err!=nil{return err}
     _,err=fmt.Fprintf(out,"OpenBao secret reference configured: %s/%s\n",ref.Service,ref.Name)
     return err
 }

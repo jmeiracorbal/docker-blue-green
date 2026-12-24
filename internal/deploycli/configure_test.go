@@ -10,6 +10,7 @@ import (
     "testing"
 
     "github.com/jmeiracorbal/docker-blue-green/internal/config"
+    "github.com/jmeiracorbal/docker-blue-green/internal/testfixture"
     "github.com/jmeiracorbal/docker-blue-green/internal/scaffold"
     "gopkg.in/yaml.v3"
 )
@@ -38,8 +39,8 @@ func prepareProject(t *testing.T,root string,service string) {
 
 
 func saveConfigured(root string,cfg config.Document) error {
-    if err:=config.Save(root,cfg);err!=nil{return err}
-    if len(cfg.Routes)>0{return config.SaveIngress(root,cfg.Routes)}
+    if err:=testfixture.WriteDocument(root,cfg);err!=nil{return err}
+    if len(cfg.Routes)>0{return testfixture.SetIngress(root,cfg.Routes)}
     return nil
 }
 
@@ -255,18 +256,26 @@ func TestConfigureRejectsRemovedBackendURL(t *testing.T){
 }
 
 func TestConfigCheckRejectsTheSameInvalidBuildAsPublication(t *testing.T) {
-	root:=t.TempDir()
-	prepareProject(t,root,"api")
-	if err:=saveConfigured(root,config.Document{Version:1,Project:"demo",Routes:[]config.Route{
-		{Host:"api.example.com",Service:"api",Port:8000}},Registry:&config.Registry{Host:"ghcr.io",Repository:"team/demo",Username:"publisher"}});err!=nil{t.Fatal(err)}
-	path:=filepath.Join(root,"deploy","compose.yml")
-	raw,err:=os.ReadFile(path)
-	if err!=nil{t.Fatal(err)}
-	if err:=os.WriteFile(path,bytes.Replace(raw,[]byte("build: .."),[]byte("build: ../missing"),1),0644);err!=nil{t.Fatal(err)}
-	checkErr:=Config([]string{"check","--dir",root},io.Discard)
-	matrixErr:=Config([]string{"build-matrix","--dir",root},io.Discard)
-	if checkErr==nil||matrixErr==nil||checkErr.Error()!=matrixErr.Error()||!strings.Contains(checkErr.Error(),"missing"){
-		t.Fatalf("check=%v, publication=%v",checkErr,matrixErr)
+	for _,tc:=range []struct{name,replacement,expected string}{
+		{"missing-context","build: ../missing","missing"},
+		{"missing-definition","build: null","no build definition"},
+		{"unsupported-arguments","build: {context: .., args: {SITE_URL: x}}","build.args"},
+	}{
+		t.Run(tc.name,func(t *testing.T){
+			root:=t.TempDir()
+			prepareProject(t,root,"api")
+			if err:=saveConfigured(root,config.Document{Version:1,Project:"demo",Routes:[]config.Route{
+				{Host:"api.example.com",Service:"api",Port:8000}},Registry:&config.Registry{Host:"ghcr.io",Repository:"team/demo",Username:"publisher"}});err!=nil{t.Fatal(err)}
+			path:=filepath.Join(root,"deploy","compose.yml")
+			raw,err:=os.ReadFile(path)
+			if err!=nil{t.Fatal(err)}
+			if err:=os.WriteFile(path,bytes.Replace(raw,[]byte("build: .."),[]byte(tc.replacement),1),0644);err!=nil{t.Fatal(err)}
+			checkErr:=Config([]string{"check","--dir",root},io.Discard)
+			matrixErr:=Config([]string{"build-matrix","--dir",root},io.Discard)
+			if checkErr==nil||matrixErr==nil||checkErr.Error()!=matrixErr.Error()||!strings.Contains(checkErr.Error(),tc.expected){
+				t.Fatalf("check=%v, publication=%v",checkErr,matrixErr)
+			}
+		})
 	}
 }
 

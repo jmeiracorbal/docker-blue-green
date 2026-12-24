@@ -42,12 +42,9 @@ func Configure(args []string, input io.Reader, output io.Writer, revision string
     if err:=flags.Parse(args);err!=nil{return err}
     if flags.NArg()!=0{return errors.New("usage: bluegreen configure [--dir PATH] [--project NAME] [--host HOST --service SERVICE --port PORT] [--registry-host HOST --registry-repository PATH --registry-username USER] [--deploy-host HOST --deploy-user USER --deploy-port PORT --deploy-known-hosts KEY] [--ci-runner-labels LABEL1,LABEL2] [--connect] [--env-file FILE --env-service SERVICE]")}
 
-    originalConfig,err:=os.ReadFile(config.Path(*dir))
+    edit,err:=config.ReadProjectEdit(*dir)
     if err!=nil{return err}
-    cfg,err:=config.Load(*dir)
-    if err!=nil{return err}
-    compose,err:=config.ReadComposeEdit(*dir)
-    if err!=nil{return err}
+    cfg,compose:=edit.Document,edit.Compose
     reader:=bufio.NewReader(input)
     ask:=func(question string)(string,error){
         if _,err:=fmt.Fprint(output,question);err!=nil{return "",err}
@@ -188,9 +185,9 @@ func Configure(args []string, input io.Reader, output io.Writer, revision string
     // Prepare the complete local change before consuming the invitation.
     workflowUpdates,err:=scaffold.PrepareWorkflowUpdate(*dir,cfg.CI,revision)
     if err!=nil{return err}
-    documentUpdate,err:=cfg.PrepareUpdate(originalConfig)
+    edit.Document=cfg
+    updates,err:=edit.Updates()
     if err!=nil{return err}
-    updates:=append(compose.Updates(),documentUpdate)
     updates=append(updates,workflowUpdates...)
     prepared,err:=config.PrepareFileUpdates(*dir,updates)
     if err!=nil{return err}

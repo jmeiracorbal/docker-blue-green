@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"gopkg.in/yaml.v3"
 )
 
 const applicationComposePath = "deploy/compose.yml"
@@ -53,6 +55,36 @@ func (e *ComposeEdit) Updates() []FileUpdate {
 	updates := []FileUpdate{{Path: applicationComposePath, Original: e.originalApplication, Data: e.application}}
 	if e.originalInfrastructure != nil {
 		updates = append(updates, FileUpdate{Path: infrastructureComposePath, Original: e.originalInfrastructure, Data: e.infrastructure})
+	} else {
+		updates = append(updates, FileUpdate{Path: infrastructureComposePath, ExpectAbsent: true})
 	}
 	return updates
+}
+
+// ProjectEdit derives the document and its routes from the same bytes used
+// as the expected originals in the file transaction. No contract is re-read
+// between parsing and preparing its replacement.
+type ProjectEdit struct {
+	Document Document
+	Compose *ComposeEdit
+	originalDocument []byte
+}
+
+func ReadProjectEdit(root string) (*ProjectEdit, error) {
+	data, err := readDocument(root)
+	if err != nil { return nil, err }
+	compose, err := ReadComposeEdit(root)
+	if err != nil { return nil, err }
+	document, err := parseProject(data, compose.originalApplication)
+	if err != nil { return nil, err }
+	return &ProjectEdit{Document: document, Compose: compose, originalDocument: data}, nil
+}
+
+func (e *ProjectEdit) Updates() ([]FileUpdate, error) {
+	if err := e.Document.Validate(false); err != nil { return nil, err }
+	data, err := yaml.Marshal(e.Document)
+	if err != nil { return nil, err }
+	return append(e.Compose.Updates(), FileUpdate{
+		Path: "deploy/bluegreen.yml", Original: e.originalDocument, Data: data,
+	}), nil
 }

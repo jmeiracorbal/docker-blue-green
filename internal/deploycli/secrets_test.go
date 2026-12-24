@@ -10,6 +10,7 @@ import (
     "testing"
 
     "github.com/jmeiracorbal/docker-blue-green/internal/config"
+    "github.com/jmeiracorbal/docker-blue-green/internal/testfixture"
     "github.com/jmeiracorbal/docker-blue-green/internal/openbao"
 )
 
@@ -21,9 +22,9 @@ func TestSecretCheckUsesManagedProxyEndpoint(t *testing.T) {
             Service:"api",Name:"database_password",Path:"database",Field:"password",
         }}},
     }
-    if err:=config.Save(root,cfg);err!=nil{t.Fatal(err)}
+    if err:=testfixture.WriteDocument(root,cfg);err!=nil{t.Fatal(err)}
     prepareProject(t,root,"api")
-    if err:=config.SaveIngress(root,cfg.Routes);err!=nil{t.Fatal(err)}
+    if err:=testfixture.SetIngress(root,cfg.Routes);err!=nil{t.Fatal(err)}
     var output bytes.Buffer
     err:=checkSecrets([]string{"check","--dir",root},&output)
     if err==nil || !strings.Contains(err.Error(),"has not been enrolled"){
@@ -42,11 +43,11 @@ func TestSecretCheckRejectsSocketFlag(t *testing.T) {
 func TestSecretAddCreatesAndExtendsManifest(t *testing.T) {
     root:=t.TempDir()
     prepareProject(t,root,"api")
-    if err:=config.Save(root,config.Document{Version:1,Project:"myapp",
+    if err:=testfixture.WriteDocument(root,config.Document{Version:1,Project:"myapp",
         Routes:[]config.Route{{Host:"api.example.com",Service:"api",Port:80}},
         OpenBao:&config.OpenBao{Binding:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",Mount:"kv"},
     });err!=nil{t.Fatal(err)}
-    if err:=config.SaveIngress(root,[]config.Route{{Host:"api.example.com",Service:"api",Port:80}});err!=nil{t.Fatal(err)}
+    if err:=testfixture.SetIngress(root,[]config.Route{{Host:"api.example.com",Service:"api",Port:80}});err!=nil{t.Fatal(err)}
     args:=[]string{"add","--dir",root,"--project","myapp","--service","api",
         "--name","database_password","--path","database","--field","password"}
     var out bytes.Buffer
@@ -79,7 +80,7 @@ func TestRemovedSecretsSetupAndMountFlagsAreRejected(t *testing.T) {
 func TestDiscoveryRequiresAuthorizedKVScope(t *testing.T) {
     root:=t.TempDir()
     prepareProject(t,root,"api")
-    if err:=config.Save(root,config.Document{Version:1,Project:"myapp"});err!=nil{t.Fatal(err)}
+    if err:=testfixture.WriteDocument(root,config.Document{Version:1,Project:"myapp"});err!=nil{t.Fatal(err)}
     var out bytes.Buffer
     err:=checkSecrets([]string{"list","--dir",root},&out)
     if err==nil || !strings.Contains(err.Error(),"connect to the server"){t.Fatalf("missing project contract was accepted: %v",err)}
@@ -111,8 +112,8 @@ func TestSecretPlanIsNonMutatingAndNeedsNoOpenBaoConnection(t *testing.T){
             Service:"api",Name:"database_password",Path:"database",Field:"password",
         }}},
     }
-    if err:=config.Save(root,cfg);err!=nil{t.Fatal(err)}
-    if err:=config.SaveIngress(root,[]config.Route{{Host:"api.example.com",Service:"api",Port:80}});err!=nil{t.Fatal(err)}
+    if err:=testfixture.WriteDocument(root,cfg);err!=nil{t.Fatal(err)}
+    if err:=testfixture.SetIngress(root,[]config.Route{{Host:"api.example.com",Service:"api",Port:80}});err!=nil{t.Fatal(err)}
     var out bytes.Buffer
     if err:=checkSecrets([]string{"plan","--dir",root},&out);err!=nil{t.Fatal(err)}
     got:=out.String()
@@ -132,8 +133,8 @@ func TestSecretPlanRequiresRepositoryCredentialsWhenDeploymentEnabled(t *testing
         Enabled:true,Host:"example.com",User:"deploy",Port:22,
         KnownHosts:"example.com ssh-ed25519 "+key,
     }}
-    if err:=config.Save(root,cfg);err!=nil{t.Fatal(err)}
-    if err:=config.SaveIngress(root,[]config.Route{{Host:"api.example.com",Service:"api",Port:80}});err!=nil{t.Fatal(err)}
+    if err:=testfixture.WriteDocument(root,cfg);err!=nil{t.Fatal(err)}
+    if err:=testfixture.SetIngress(root,[]config.Route{{Host:"api.example.com",Service:"api",Port:80}});err!=nil{t.Fatal(err)}
     var out bytes.Buffer
     if err:=checkSecrets([]string{"plan","--dir",root},&out);err!=nil{t.Fatal(err)}
     for _,name:=range []string{"SERVER_SSH_PRIVATE_KEY","OCI_REGISTRY_PULL_USERNAME","OCI_REGISTRY_PULL_TOKEN"}{

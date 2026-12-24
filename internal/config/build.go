@@ -26,14 +26,21 @@ type BuildTarget struct {
 type BuildInspection struct {
 	Service string
 	Target BuildTarget
-	Args int
+	Issues []BuildIssue
+}
+
+// BuildIssue is a validation failure with the same diagnostic identifier
+// and repair guidance in doctor, check and publication.
+type BuildIssue struct {
+	Check string
 	Err error
 	Fix string
 }
 
 // InspectBuilds interprets application Compose for validation, diagnostics
-// and publication. Paths are relative to deploy/.
-func InspectBuilds(root string, data []byte) ([]BuildInspection, error) {
+// and publication. Paths are relative to deploy/. In incomplete mode, only
+// missing build declarations are allowed; all declared builds are validated.
+func InspectBuilds(root string, data []byte, complete bool) ([]BuildInspection, error) {
 	var model struct {
 		Services map[string]struct {
 			Build yaml.Node `yaml:"build"`
@@ -57,22 +64,40 @@ func InspectBuilds(root string, data []byte) ([]BuildInspection, error) {
 	var inspections []BuildInspection
 	for _, name := range names {
 		node := model.Services[name].Build
+		item := BuildInspection{Service: name}
 		if node.IsZero() || node.Tag == "!!null" {
+			if complete {
+				item.Issues = append(item.Issues, BuildIssue{
+					Check: "build-context",
+					Err: fmt.Errorf("service %q has no build definition", name),
+					Fix: "declare a repository-local build for every application service; shared services belong in infrastructure",
+				})
+				inspections = append(inspections, item)
+			}
 			continue
 		}
-		item := BuildInspection{Service: name}
 		spec, err := buildSpec(node)
-		item.Args = buildArgsCount(spec.Args)
+		if argsErr := validateBuildArgs(spec.Args); argsErr != nil {
+			item.Issues = append(item.Issues, BuildIssue{
+				Check: "build-args",
+				Err: fmt.Errorf("service %q: %w", name, argsErr),
+				Fix: "read configuration from the container environment at runtime; keep non-secret literals in Compose environment and secrets in OpenBao",
+			})
+		}
 		if err == nil {
 			item.Target, err = resolveBuild(projectRoot, name, spec)
 		}
 		if err != nil {
-			item.Err = fmt.Errorf("service %q: %w", name, err)
-			item.Fix = "use a literal repository-local build context relative to deploy/ and a Dockerfile relative to that context"
+			issue := BuildIssue{
+				Check: "build-context",
+				Err: fmt.Errorf("service %q: %w", name, err),
+				Fix: "use a literal repository-local build context relative to deploy/ and a Dockerfile relative to that context",
+			}
 			var missing *missingBuildContext
 			if errors.As(err, &missing) {
-				item.Fix = missing.Fix
+				issue.Fix = missing.Fix
 			}
+			item.Issues = append(item.Issues, issue)
 		}
 		inspections = append(inspections, item)
 	}
@@ -82,8 +107,8 @@ func InspectBuilds(root string, data []byte) ([]BuildInspection, error) {
 func inspectionErrors(inspections []BuildInspection) error {
 	var failures []error
 	for _, item := range inspections {
-		if item.Err != nil {
-			failures = append(failures, item.Err)
+		for _, issue := range item.Issues {
+			failures = append(failures, issue.Err)
 		}
 	}
 	return errors.Join(failures...)
@@ -92,20 +117,20 @@ func inspectionErrors(inspections []BuildInspection) error {
 // ValidateBuildContexts checks every declared build before init writes its
 // generated files. An unfinished scaffold may have no build definitions yet.
 func ValidateBuildContexts(root string, data []byte) error {
-	inspections, err := InspectBuilds(root, data)
+	inspections, err := InspectBuilds(root, data, false)
 	if err != nil {
 		return err
 	}
 	return inspectionErrors(inspections)
 }
 
-// BuildTargets requires at least one valid build for a publishable project.
+// BuildTargets requires one valid build per application service for publication.
 func BuildTargets(root string) ([]BuildTarget, error) {
 	data, err := os.ReadFile(filepath.Join(root, "deploy", "compose.yml"))
 	if err != nil {
 		return nil, fmt.Errorf("read application Compose: %w", err)
 	}
-	inspections, err := InspectBuilds(root, data)
+	inspections, err := InspectBuilds(root, data, true)
 	if err != nil {
 		return nil, err
 	}
@@ -113,7 +138,7 @@ func BuildTargets(root string) ([]BuildTarget, error) {
 		return nil, err
 	}
 	if len(inspections) == 0 {
-		return nil, errors.New("no application services with a build definition were found in deploy/compose.yml")
+		return nil, errors.New("deploy/compose.yml must declare application services with build definitions")
 	}
 	targets := make([]BuildTarget, 0, len(inspections))
 	for _, item := range inspections {
@@ -182,15 +207,16 @@ func localBuildPath(path string) error {
 	return nil
 }
 
-func buildArgsCount(args any) int {
+func validateBuildArgs(args any) error {
 	switch value := args.(type) {
+	case nil:
+		return nil
 	case map[string]any:
-		return len(value)
+		if len(value) == 0 { return nil }
 	case []any:
-		return len(value)
-	default:
-		return 0
+		if len(value) == 0 { return nil }
 	}
+	return errors.New("build.args are not supported by immutable image publication")
 }
 
 // RebaseBuild uses the same build grammar when moving a source Compose file.

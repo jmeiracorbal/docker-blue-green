@@ -11,8 +11,9 @@ that differs between environments therefore has to arrive at runtime.
 
 ## Steps
 
-1. Run `bluegreen init` in the repository (use `--app` and `--infrastructure`
-   to classify Compose services). It writes `deploy/` and the workflows.
+1. Correct unsupported build paths and remove non-empty build arguments in the
+   source Compose, then run `bluegreen init` (use `--app` and `--infrastructure`
+   to classify services). It writes `deploy/` and the workflows.
 2. Make each application service satisfy the contract (see below).
 3. Run `bluegreen configure` for registry, runner labels, deployment host,
    routes and secret fields. Without a terminal pass them as flags (see
@@ -43,10 +44,10 @@ that differs between environments therefore has to arrive at runtime.
 
 ## Build contexts
 
-Only literal, repository-local relative paths are supported. `init` rejects remote, absolute and interpolated build paths before writing the scaffold. `doctor`, `config check` and image publication use the same path resolver.
+Only literal, repository-local relative paths are supported. Before running `init`, remove non-empty build arguments and replace remote, absolute or interpolated build paths with repository-local paths. `init` rejects unsupported declared builds before writing the scaffold. `doctor`, `config check` and image publication use the same resolver and require a build definition for every application service.
 
-Contexts and Dockerfile paths in `deploy/compose.yml` are relative to
-`deploy/`. A project whose Dockerfile sits at `docker/Dockerfile` and builds
+Build contexts in `deploy/compose.yml` are relative to `deploy/`; Dockerfile
+paths are relative to their build context. A project whose Dockerfile sits at `docker/Dockerfile` and builds
 from the repository root uses `context: ..` and `dockerfile: docker/Dockerfile`.
 The repository root is a valid context; paths that escape the repository, or
 symlinks that do, are rejected. `bluegreen doctor` reports a context that

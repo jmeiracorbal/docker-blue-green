@@ -254,3 +254,12 @@ func TestDoctorReportsAllInvalidBuildContexts(t *testing.T) {
 		t.Fatalf("expected both invalid contexts: %+v",findings)
 	}
 }
+
+func TestDoctorReportsMissingBuildForIndividualService(t *testing.T) {
+	value:=strings.Replace(compose,"x-bluegreen:", "    worker:\n        image: ${WORKER_IMAGE}\n        healthcheck:\n            test: [CMD, 'true']\nx-bluegreen:",1)
+	findings:=Diagnose(write(t,fixture{"deploy/compose.yml":value}),pin)
+	for _, finding:=range findings {
+		if finding.Check=="build-context"&&finding.Level==Error&&finding.Subject=="worker"&&strings.Contains(finding.Message,"no build definition"){return}
+	}
+	t.Fatalf("missing build was not reported: %+v",findings)
+}

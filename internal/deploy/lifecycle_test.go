@@ -9,6 +9,7 @@ import (
     "testing"
 
     "github.com/jmeiracorbal/docker-blue-green/internal/config"
+    "github.com/jmeiracorbal/docker-blue-green/internal/testfixture"
     "github.com/jmeiracorbal/docker-blue-green/internal/openbao"
 )
 
@@ -24,7 +25,7 @@ func lifecycleFixture(t *testing.T, root string) {
             Service:"api",Entrypoint:"/app/verify",Args:[]string{"--readiness"},TimeoutSeconds:90,
         }},
     }
-    if err:=config.Save(root,cfg);err!=nil{t.Fatal(err)}
+    if err:=testfixture.WriteDocument(root,cfg);err!=nil{t.Fatal(err)}
 }
 
 func callIndex(calls []string, fragment string) int {
@@ -99,7 +100,7 @@ func TestLifecycleChangeRequiresNewRelease(t *testing.T) {
     if err:=c.Deploy(context.Background(),release("v1"));err!=nil{t.Fatal(err)}
     cfg,err:=config.Load(root);if err!=nil{t.Fatal(err)}
     cfg.Lifecycle.BeforeStart[0].Args=append(cfg.Lifecycle.BeforeStart[0].Args,"--changed")
-    if err:=config.Save(root,cfg);err!=nil{t.Fatal(err)}
+    if err:=testfixture.WriteDocument(root,cfg);err!=nil{t.Fatal(err)}
     count:=len(runner.calls)
     if err:=c.Deploy(context.Background(),release("v1"));err==nil || !strings.Contains(err.Error(),"lifecycle changed"){
         t.Fatalf("accepted altered migration with same release: %v",err)
@@ -116,7 +117,7 @@ func TestAutomaticSecretRotationSkipsLifecycleOperations(t *testing.T) {
     cfg,err:=config.Load(root);if err!=nil{t.Fatal(err)}
     ref:=openbao.Reference{Service:"api",Name:"token",Path:"auth",Field:"token"}
     cfg.OpenBao=&config.OpenBao{Binding:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",Mount:"kv",Secrets:[]openbao.Reference{ref}}
-    if err:=config.Save(root,cfg);err!=nil{t.Fatal(err)}
+    if err:=testfixture.WriteDocument(root,cfg);err!=nil{t.Fatal(err)}
     state,err:=readState(filepath.Join(root,".bluegreen"));if err!=nil{t.Fatal(err)}
     runner.calls=nil
     c.Automatic=true
@@ -150,7 +151,7 @@ func TestLifecycleHooksAreFrameworkNeutral(t *testing.T) {
             if err!=nil{t.Fatal(err)}
             cfg.Lifecycle=&config.Lifecycle{BeforeStart:[]config.LifecycleStep{tc.before},
                 BeforeSwitch:[]config.LifecycleStep{tc.after}}
-            if err:=config.Save(root,cfg);err!=nil{t.Fatal(err)}
+            if err:=testfixture.WriteDocument(root,cfg);err!=nil{t.Fatal(err)}
             runner:=&fakeRunner{}
             c:=Controller{Root:root,Runner:runner}
             if err:=c.Deploy(context.Background(),release("v1"));err!=nil{t.Fatal(err)}

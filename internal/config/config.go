@@ -128,30 +128,40 @@ func Parse(data []byte) (Document, error) {
     return cfg, nil
 }
 
-func Load(root string) (Document, error) {
+// readDocument captures the exact contract bytes used to derive a project.
+func readDocument(root string) ([]byte,error) {
     // Fail closed when previous split configuration exists. Ignoring an old
     // secrets.json could silently launch containers without expected secrets.
     for _,legacy:=range []string{"routes.json","secrets.json"} {
         file:=filepath.Join(root,"deploy",legacy)
         if _,err:=os.Lstat(file);err==nil{
-            return Document{},fmt.Errorf("obsolete deployment configuration %s; move its settings into deploy/bluegreen.yml",file)
+            return nil,fmt.Errorf("obsolete deployment configuration %s; move its settings into deploy/bluegreen.yml",file)
         }else if !errors.Is(err,os.ErrNotExist){
-            return Document{},err
+            return nil,err
         }
     }
-    data, err := os.ReadFile(Path(root))
-    if err != nil {
-        return Document{}, fmt.Errorf("read deploy/bluegreen.yml: %w", err)
-    }
+    data,err:=os.ReadFile(Path(root))
+    if err!=nil{return nil,fmt.Errorf("read deploy/bluegreen.yml: %w",err)}
+    return data,nil
+}
+
+func parseProject(data,application []byte) (Document,error) {
     cfg,err:=Parse(data)
     if err!=nil{return Document{},err}
-    routes,err:=LoadIngress(root)
+    routes,err:=parseIngress(application)
     if err!=nil{return Document{},err}
     cfg.Routes=routes
     if err:=cfg.Validate(false);err!=nil{return Document{},err}
     return cfg,nil
 }
 
+func Load(root string) (Document,error) {
+    data,err:=readDocument(root)
+    if err!=nil{return Document{},err}
+    application,err:=os.ReadFile(filepath.Join(root,applicationComposePath))
+    if err!=nil{return Document{},fmt.Errorf("read application Compose ingress: %w",err)}
+    return parseProject(data,application)
+}
 
 type composeIngress struct {
     XBluegreen *struct{
@@ -159,27 +169,11 @@ type composeIngress struct {
     } `yaml:"x-bluegreen"`
 }
 
-// LoadIngress reads the one authoritative public route declaration from
-// deploy/compose.yml. Route values are never duplicated in bluegreen.yml.
-func LoadIngress(root string)([]Route,error){
-    source:=filepath.Join(root,"deploy","compose.yml")
-    b,err:=os.ReadFile(source)
-    if err!=nil{return nil,fmt.Errorf("read application Compose ingress: %w",err)}
+func parseIngress(b []byte)([]Route,error){
     var model composeIngress
-    if err=yaml.Unmarshal(b,&model);err!=nil{return nil,fmt.Errorf("read x-bluegreen.ingress: %w",err)}
+    if err:=yaml.Unmarshal(b,&model);err!=nil{return nil,fmt.Errorf("read x-bluegreen.ingress: %w",err)}
     if model.XBluegreen==nil{return nil,nil}
     return model.XBluegreen.Ingress,nil
-}
-
-// SaveIngress updates only the project-level Compose ingress extension.
-// It preserves other mapping nodes, including services and networks.
-func SaveIngress(root string,routes []Route) error {
-    path:=filepath.Join(root,"deploy","compose.yml")
-    b,err:=os.ReadFile(path)
-    if err!=nil{return err}
-    updated,err:=withIngress(b,routes)
-    if err!=nil{return err}
-    return atomicYAML(path,updated)
 }
 
 func withIngress(b []byte,routes []Route)([]byte,error){
@@ -215,21 +209,6 @@ func withIngress(b []byte,routes []Route)([]byte,error){
     }
     return marshalCompose(b,&document)
 }
-func atomicYAML(path string,content []byte)error{
-    info,err:=os.Lstat(path)
-    if err==nil && !info.Mode().IsRegular(){return errors.New("refusing to replace nonregular YAML file")}
-    if err!=nil && !errors.Is(err,os.ErrNotExist){return err}
-    if err=os.MkdirAll(filepath.Dir(path),0750);err!=nil{return err}
-    f,err:=os.CreateTemp(filepath.Dir(path),".bluegreen-yaml-")
-    if err!=nil{return err}
-    defer os.Remove(f.Name())
-    if err=f.Chmod(0644);err!=nil{f.Close();return err}
-    if _,err=f.Write(content);err!=nil{f.Close();return err}
-    if err=f.Sync();err!=nil{f.Close();return err}
-    if err=f.Close();err!=nil{return err}
-    return os.Rename(f.Name(),path)
-}
-
 // Validate allows unfinished init scaffolds only when complete=false.
 // Before deployment or workflow export, every project must have an identity
 // and at least one validated route. Never fall back to removed JSON manifests.
@@ -355,22 +334,6 @@ func (cfg Document) Validate(complete bool) error {
         }
     }
     return nil
-}
-
-func (cfg Document) marshal() ([]byte,error) {
-    if err:=cfg.Validate(false);err!=nil{return nil,err}
-    return yaml.Marshal(cfg)
-}
-
-func Save(root string, cfg Document) error {
-    content,err:=cfg.marshal()
-    if err!=nil{return err}
-    return atomicYAML(Path(root),content)
-}
-
-func (cfg Document) PrepareUpdate(original []byte) (FileUpdate,error) {
-    content,err:=cfg.marshal()
-    return FileUpdate{Path:"deploy/bluegreen.yml",Original:original,Data:content},err
 }
 
 // Export is the validated public workflow contract. No OpenBao references

@@ -8,10 +8,13 @@ import (
 	"path/filepath"
 )
 
-// FileUpdate is a proposed replacement of an existing project file.
+// FileUpdate describes the expected state of a project file and its proposed
+// replacement. ExpectAbsent records an optional file that must remain absent;
+// it never creates that file.
 type FileUpdate struct {
 	Path string
 	Original, Data []byte
+	ExpectAbsent bool
 }
 
 type stagedUpdate struct {
@@ -27,6 +30,14 @@ type FileUpdates struct {
 func checkUpdate(root string, change FileUpdate) (os.FileMode, error) {
 	target := filepath.Join(root, change.Path)
 	info, err := os.Lstat(target)
+	if change.ExpectAbsent {
+		if change.Original != nil || change.Data != nil {
+			return 0, fmt.Errorf("absent project file %s cannot be replaced", change.Path)
+		}
+		if errors.Is(err, os.ErrNotExist) { return 0, nil }
+		if err != nil { return 0, err }
+		return 0, fmt.Errorf("project file %s appeared while configuring", change.Path)
+	}
 	if err != nil { return 0, err }
 	if !info.Mode().IsRegular() {
 		return 0, fmt.Errorf("project file %s must be regular", change.Path)
@@ -71,7 +82,7 @@ func PrepareFileUpdates(root string, changes []FileUpdate) (*FileUpdates, error)
 		seen[path] = true
 		mode, err := checkUpdate(root, change)
 		if err != nil { return nil, err }
-		if bytes.Equal(change.Original, change.Data) { continue }
+		if change.ExpectAbsent || bytes.Equal(change.Original, change.Data) { continue }
 		target := filepath.Join(root, path)
 		next, err := stageFile(target, change.Data, mode)
 		if err != nil { return nil, err }

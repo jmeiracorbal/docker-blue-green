@@ -8,6 +8,7 @@ import (
     "testing"
 
     "github.com/jmeiracorbal/docker-blue-green/internal/openbao"
+    "gopkg.in/yaml.v3"
 )
 
 func TestProjectConfigRoundTrip(t *testing.T) {
@@ -24,10 +25,10 @@ func TestProjectConfigRoundTrip(t *testing.T) {
             Service:"api",Name:"db_password",Path:"database",Field:"password",
         }}},
     }
-    if err:=Save(root,cfg);err!=nil{t.Fatal(err)}
+    if err:=writeDocumentFixture(root,cfg);err!=nil{t.Fatal(err)}
     if err:=os.MkdirAll(filepath.Join(root,"deploy"),0755);err!=nil{t.Fatal(err)}
     if err:=os.WriteFile(filepath.Join(root,"deploy","compose.yml"),[]byte("services:\n  api:\n    image: nginx:1.27-alpine\n"),0644);err!=nil{t.Fatal(err)}
-    if err:=SaveIngress(root,cfg.Routes);err!=nil{t.Fatal(err)}
+    if err:=writeIngressFixture(root,cfg.Routes);err!=nil{t.Fatal(err)}
     parsed,err:=Load(root)
     if err!=nil{t.Fatal(err)}
     if err:=parsed.Validate(true);err!=nil{t.Fatal(err)}
@@ -74,13 +75,13 @@ func TestInitialRequiresConfiguration(t *testing.T) {
     if _,err:=cfg.Export();err==nil{t.Fatal("exported unconfigured manifest")}
 }
 
-func TestSaveDoesNotOverwriteSymlink(t *testing.T) {
+func TestPreparedUpdateDoesNotOverwriteSymlink(t *testing.T) {
     root:=t.TempDir()
     if err:=os.MkdirAll(filepath.Join(root,"deploy"),0700);err!=nil{t.Fatal(err)}
     victim:=filepath.Join(root,"victim")
     if err:=os.WriteFile(victim,[]byte("leave-me"),0600);err!=nil{t.Fatal(err)}
     if err:=os.Symlink(victim,Path(root));err!=nil{t.Fatal(err)}
-    if err:=Save(root,Document{Version:1});err==nil{t.Fatal("overwrote symlink")}
+    if prepared,err:=PrepareFileUpdates(root,[]FileUpdate{{Path:"deploy/bluegreen.yml",Original:[]byte("leave-me"),Data:[]byte("changed")}});err==nil{prepared.Close();t.Fatal("accepted symlink")}
     b,err:=os.ReadFile(victim)
     if err!=nil || string(b)!="leave-me" {t.Fatalf("victim changed: %q, %v",b,err)}
 }
@@ -99,7 +100,7 @@ func TestRejectsRoutesOutsideApplicationCompose(t *testing.T) {
 
 func TestRejectLegacySplitConfiguration(t *testing.T) {
     root:=t.TempDir()
-    if err:=Save(root,Document{Version:1,Project:"demo"});err!=nil{t.Fatal(err)}
+    if err:=writeDocumentFixture(root,Document{Version:1,Project:"demo"});err!=nil{t.Fatal(err)}
     legacy:=filepath.Join(root,"deploy","secrets.json")
     if err:=os.WriteFile(legacy,[]byte("{}"),0600);err!=nil{t.Fatal(err)}
     if _,err:=Load(root);err==nil || !strings.Contains(err.Error(),"obsolete"){
@@ -118,15 +119,15 @@ func TestPublicExportRequiresRegistry(t *testing.T) {
 
 func TestComposeIngressIsTheOnlyRouteAuthority(t *testing.T){
  root:=t.TempDir()
- if err:=Save(root,Document{Version:1,Project:"demo"});err!=nil{t.Fatal(err)}
+ if err:=writeDocumentFixture(root,Document{Version:1,Project:"demo"});err!=nil{t.Fatal(err)}
  compose:=filepath.Join(root,"deploy","compose.yml")
  if err:=os.WriteFile(compose,[]byte("services:\n  api:\n    image: nginx:1.27-alpine\n"),0644);err!=nil{t.Fatal(err)}
  routes:=[]Route{{Host:"example.com",Service:"api",Port:8000}}
- if err:=SaveIngress(root,routes);err!=nil{t.Fatal(err)}
+ if err:=writeIngressFixture(root,routes);err!=nil{t.Fatal(err)}
  doc,err:=Load(root)
  if err!=nil||len(doc.Routes)!=1||doc.Routes[0].Host!="example.com"{t.Fatalf("ingress load: %+v %v",doc,err)}
- if err:=SaveIngress(root,routes);err!=nil{t.Fatal(err)}
- if err:=SaveIngress(root,append(routes,Route{Host:"EXAMPLE.COM",Service:"api",Port:80}));err!=nil{t.Fatal(err)}
+ if err:=writeIngressFixture(root,routes);err!=nil{t.Fatal(err)}
+ if err:=writeIngressFixture(root,append(routes,Route{Host:"EXAMPLE.COM",Service:"api",Port:80}));err!=nil{t.Fatal(err)}
  if _,err:=Load(root);err==nil{t.Fatal("duplicate Compose ingress accepted")}
  if err:=os.WriteFile(Path(root),[]byte("version: 1\nproject: demo\nroutes:\n  - host: forbidden.example.com\n    service: api\n    port: 80\n"),0644);err!=nil{t.Fatal(err)}
  if _,err:=Load(root);err==nil{t.Fatal("legacy dual route ownership accepted")}
@@ -134,10 +135,10 @@ func TestComposeIngressIsTheOnlyRouteAuthority(t *testing.T){
 
 func TestSharedIngressRequiresInfrastructureService(t *testing.T){
  root:=t.TempDir()
- if err:=Save(root,Document{Version:1,Project:"demo"});err!=nil{t.Fatal(err)}
+ if err:=writeDocumentFixture(root,Document{Version:1,Project:"demo"});err!=nil{t.Fatal(err)}
  compose:=filepath.Join(root,"deploy","compose.yml")
  if err:=os.WriteFile(compose,[]byte("services:\n  api:\n    image: nginx:alpine\n    networks:\n      edge:\n        aliases: [\"${PROJECT_NAME}-${DEPLOYMENT_SLOT}-api\"]\nnetworks:\n  edge:\n    external: true\n    name: \"${DEPLOY_NETWORK}\"\n"),0644);err!=nil{t.Fatal(err)}
- if err:=SaveIngress(root,[]Route{{Host:"api.example.com",Service:"api",Port:80},
+ if err:=writeIngressFixture(root,[]Route{{Host:"api.example.com",Service:"api",Port:80},
      {Host:"storage.example.com",Service:"rustfs",Port:9000,Shared:true}});err!=nil{t.Fatal(err)}
  cfg,err:=Load(root);if err!=nil{t.Fatal(err)}
  if err:=cfg.ValidateApplicationServices(root);err==nil{t.Fatal("shared route accepted missing infrastructure")}
@@ -186,5 +187,49 @@ func TestOpenBaoRequiresBindingAndProvisionedMount(t *testing.T) {
         "version: 1\nproject: demo\nopenbao:\n  binding: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n  mount: other\n  secrets: []\n",
     } {
         if _,err:=Parse([]byte(raw));err==nil{t.Fatal("accepted invalid OpenBao contract")}
+    }
+}
+
+func writeDocumentFixture(root string,cfg Document) error {
+    if err:=cfg.Validate(false);err!=nil{return err}
+    data,err:=yaml.Marshal(cfg)
+    if err!=nil{return err}
+    if err:=os.MkdirAll(filepath.Dir(Path(root)),0755);err!=nil{return err}
+    return os.WriteFile(Path(root),data,0644)
+}
+
+func writeIngressFixture(root string,routes []Route) error {
+    edit,err:=ReadComposeEdit(root)
+    if err!=nil{return err}
+    if err:=edit.SetIngress(routes);err!=nil{return err}
+    prepared,err:=PrepareFileUpdates(root,edit.Updates())
+    if err!=nil{return err}
+    defer prepared.Close()
+    return prepared.Commit()
+}
+
+func TestProjectEditRejectsChangesToItsOriginalSnapshot(t *testing.T) {
+    for _,changed:=range []string{"deploy/bluegreen.yml","deploy/compose.yml","deploy/infrastructure/compose.yml"}{
+        t.Run(changed,func(t *testing.T){
+            root:=t.TempDir()
+            if err:=writeDocumentFixture(root,Document{Version:1,Project:"demo"});err!=nil{t.Fatal(err)}
+            application:=filepath.Join(root,"deploy","compose.yml")
+            original:=[]byte("services:\n  api:\n    image: nginx:alpine\nx-bluegreen:\n  ingress:\n    - host: original.example.com\n      service: api\n      port: 80\n")
+            if err:=os.WriteFile(application,original,0644);err!=nil{t.Fatal(err)}
+            edit,err:=ReadProjectEdit(root)
+            if err!=nil{t.Fatal(err)}
+            if len(edit.Document.Routes)!=1||edit.Document.Routes[0].Host!="original.example.com"{t.Fatal("routes not parsed from snapshot")}
+            edit.Document.Routes[0].Host="new.example.com"
+            if err:=edit.Compose.SetIngress(edit.Document.Routes);err!=nil{t.Fatal(err)}
+            path:=filepath.Join(root,changed)
+            if err:=os.MkdirAll(filepath.Dir(path),0755);err!=nil{t.Fatal(err)}
+            concurrent:=[]byte("# concurrent edit\n")
+            if err:=os.WriteFile(path,concurrent,0644);err!=nil{t.Fatal(err)}
+            updates,err:=edit.Updates()
+            if err!=nil{t.Fatal(err)}
+            if prepared,err:=PrepareFileUpdates(root,updates);err==nil{prepared.Close();t.Fatal("accepted changed snapshot")}
+            actual,err:=os.ReadFile(path)
+            if err!=nil||string(actual)!=string(concurrent){t.Fatalf("concurrent edit overwritten: %q, %v",actual,err)}
+        })
     }
 }

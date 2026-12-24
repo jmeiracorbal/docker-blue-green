@@ -220,24 +220,21 @@ func (p *project) checkBuilds() []Finding {
 				Fix: "declare the variables with bluegreen configure --env-file and keep literals in Compose environment"})
 		}
 	}
-	inspections, err := config.InspectBuilds(p.root, p.appRaw)
+	inspections, err := config.InspectBuilds(p.root, p.appRaw, true)
 	if err != nil {
 		return append(findings, Finding{Check: "build-context", Level: Error, Message: err.Error()})
 	}
 	if len(inspections) == 0 {
 		return append(findings, Finding{Check: "build-context", Level: Error,
-			Message: "no application services with a build definition were found in deploy/compose.yml",
+			Message: "deploy/compose.yml must declare application services with build definitions",
 			Fix: "declare a local build definition for the application"})
 	}
 	for _, item := range inspections {
-		if item.Args > 0 {
-			findings = append(findings, Finding{Check: "build-args", Level: Error, Subject: item.Service,
-				Message: "build.args are not passed when images are published, so the image would be built without them",
-				Fix: "read configuration from the container environment at runtime; keep only non-secret literals in Compose environment and secrets in OpenBao"})
+		for _, issue := range item.Issues {
+			findings = append(findings, Finding{Check: issue.Check, Level: Error, Subject: item.Service,
+				Message: issue.Err.Error(), Fix: issue.Fix})
 		}
-		if item.Err != nil {
-			findings = append(findings, Finding{Check: "build-context", Level: Error, Subject: item.Service,
-				Message: item.Err.Error(), Fix: item.Fix})
+		if len(item.Issues) != 0 {
 			continue
 		}
 		t := item.Target
