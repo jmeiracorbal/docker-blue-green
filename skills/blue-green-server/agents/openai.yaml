@@ -1,4 +1,0 @@
-interface:
-  display_name: "Blue-Green Server"
-  short_description: "Operate the Blue-Green deployment server"
-  default_prompt: "Use $blue-green-server to upgrade, unseal or inspect the server."

@@ -1,4 +1,0 @@
-interface:
-  display_name: "Blue-Green Release"
-  short_description: "Publish and troubleshoot Blue-Green releases"
-  default_prompt: "Use $blue-green-release to publish a release or debug a failed one."

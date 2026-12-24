@@ -1,4 +1,0 @@
-interface:
-  display_name: "Blue-Green Doctor"
-  short_description: "Diagnose a Blue-Green project contract"
-  default_prompt: "Use $blue-green-doctor to run bluegreen doctor and fix what it reports."
