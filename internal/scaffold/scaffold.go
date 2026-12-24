@@ -144,8 +144,8 @@ func Generate(o Options) ([]File, error) {
 	if err := prepareVolumes(app, infra, appServices, infraServices); err != nil {
 		return nil, err
 	}
-	rebasePaths(app, o.SourcePath, filepath.Join(o.Root, "deploy"))
-	rebasePaths(infra, o.SourcePath, filepath.Join(o.Root, "deploy", "infrastructure"))
+	if err := rebasePaths(app, o.SourcePath, filepath.Join(o.Root, "deploy")); err != nil { return nil, err }
+	if err := rebasePaths(infra, o.SourcePath, filepath.Join(o.Root, "deploy", "infrastructure")); err != nil { return nil, err }
     if _,exists:=appServices["caddy"];exists{return nil,errors.New("Caddy belongs to the shared host Edge, not the application")}
     if _,exists:=infraServices["caddy"];exists{return nil,errors.New("Caddy belongs to the shared host Edge, not project infrastructure")}
 	// Remove fields that cannot be independent between Compose projects.
@@ -585,13 +585,13 @@ func checkSharedVolumes(source map[string]any, services map[string]any, class ma
 	return nil
 }
 
-func rebasePaths(doc map[string]any, source, destination string) {
+func rebasePaths(doc map[string]any, source, destination string) error {
 	if source == "" {
-		return
+		return nil
 	}
 	prefix, err := filepath.Rel(destination, filepath.Dir(source))
 	if err != nil {
-		return
+		return err
 	}
 	rewrite := func(p string) string {
 		if p == "." || strings.HasPrefix(p, "./") || strings.HasPrefix(p, "../") {
@@ -599,28 +599,17 @@ func rebasePaths(doc map[string]any, source, destination string) {
 		}
 		return p
 	}
-	// A build context is a path even without a leading "./", unlike a bind
-	// mount source where a bare name is a named volume. Remote contexts and
-	// values that depend on variables cannot be rebased.
-	rewriteContext := func(p string) string {
-		if filepath.IsAbs(p) || strings.Contains(p, "${") || strings.Contains(p, "://") || strings.HasPrefix(p, "git@") || strings.HasPrefix(p, "github.com/") {
-			return p
-		}
-		return filepath.ToSlash(filepath.Clean(filepath.Join(prefix, p)))
-	}
 	rewriteEnv := func(p string) string {
 		if filepath.IsAbs(p)||strings.Contains(p,"${"){return p}
 		return filepath.ToSlash(filepath.Clean(filepath.Join(prefix,p)))
 	}
 	services, _ := asMap(doc["services"])
-	for _, raw := range services {
+	for name, raw := range services {
 		s, _ := asMap(raw)
-		if build, ok := asMap(s["build"]); ok {
-			if v, yes := build["context"].(string); yes {
-				build["context"] = rewriteContext(v)
-			}
-		} else if v, ok := s["build"].(string); ok {
-			s["build"] = rewriteContext(v)
+		if build, ok := s["build"]; ok && build != nil {
+			updated, err := config.RebaseBuild(build, filepath.Dir(source), destination)
+			if err != nil { return fmt.Errorf("service %q: %w", name, err) }
+			s["build"] = updated
 		}
 		if v, ok := s["env_file"].(string); ok {
 			s["env_file"] = rewriteEnv(v)
@@ -663,6 +652,7 @@ func rebasePaths(doc map[string]any, source, destination string) {
 			}
 		}
 	}
+	return nil
 }
 
 // Write never overwrites an existing file with different contents.

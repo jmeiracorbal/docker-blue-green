@@ -93,7 +93,7 @@ func run(args []string, input io.Reader, output io.Writer) error {
 	}
 	var doc []byte
 	if found {
-		command := exec.Command("docker", "compose", "--project-directory", root, "-f", sourcePath, "config", "--format", "json", "--no-interpolate", "--no-env-resolution", "--no-path-resolution", "--no-normalize")
+		command := exec.Command("docker", "compose", "--project-directory", filepath.Dir(sourcePath), "-f", sourcePath, "config", "--format", "json", "--no-interpolate", "--no-env-resolution", "--no-path-resolution", "--no-normalize")
 		command.Dir = root
 		doc, err = command.CombinedOutput()
 		if err != nil {
@@ -110,6 +110,13 @@ func run(args []string, input io.Reader, output io.Writer) error {
 	})
 	if err != nil {
 		return err
+	}
+	if found {
+		for _, file := range generated {
+			if file.Path == "deploy/compose.yml" {
+				if err := config.ValidateBuildContexts(root, file.Data); err != nil { return err }
+			}
+		}
 	}
 	if err := scaffold.Write(root, generated); err != nil {
 		return err

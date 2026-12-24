@@ -10,6 +10,7 @@ import (
     "testing"
 
     "github.com/jmeiracorbal/docker-blue-green/internal/config"
+    "github.com/jmeiracorbal/docker-blue-green/internal/testfixture"
     "github.com/jmeiracorbal/docker-blue-green/internal/scaffold"
     "gopkg.in/yaml.v3"
 )
@@ -31,14 +32,15 @@ func prepareProject(t *testing.T,root string,service string) {
         if err:=os.MkdirAll(filepath.Dir(target),0755);err!=nil{t.Fatal(err)}
         if err:=os.WriteFile(target,file.Data,0644);err!=nil{t.Fatal(err)}
     }
-    compose:="name: \"${PROJECT_NAME}-${DEPLOYMENT_SLOT}\"\nservices:\n  "+service+":\n    image: \"${"+strings.ToUpper(service)+"_IMAGE}\"\n    healthcheck:\n      test: [\"CMD\", \"true\"]\n    networks:\n      edge:\n        aliases: [\"${PROJECT_NAME}-${DEPLOYMENT_SLOT}-"+service+"\"]\nnetworks:\n  edge:\n    external: true\n    name: \"${DEPLOY_NETWORK}\"\n"
+    if err:=os.WriteFile(filepath.Join(root,"Dockerfile"),[]byte("FROM scratch\n"),0644);err!=nil{t.Fatal(err)}
+    compose:="name: \"${PROJECT_NAME}-${DEPLOYMENT_SLOT}\"\nservices:\n  "+service+":\n    build: ..\n    image: \"${"+strings.ToUpper(service)+"_IMAGE}\"\n    healthcheck:\n      test: [\"CMD\", \"true\"]\n    networks:\n      edge:\n        aliases: [\"${PROJECT_NAME}-${DEPLOYMENT_SLOT}-"+service+"\"]\nnetworks:\n  edge:\n    external: true\n    name: \"${DEPLOY_NETWORK}\"\n"
     if err:=os.WriteFile(filepath.Join(root,"deploy","compose.yml"),[]byte(compose),0644);err!=nil{t.Fatal(err)}
 }
 
 
 func saveConfigured(root string,cfg config.Document) error {
-    if err:=config.Save(root,cfg);err!=nil{return err}
-    if len(cfg.Routes)>0{return config.SaveIngress(root,cfg.Routes)}
+    if err:=testfixture.WriteDocument(root,cfg);err!=nil{return err}
+    if len(cfg.Routes)>0{return testfixture.SetIngress(root,cfg.Routes)}
     return nil
 }
 
@@ -251,4 +253,80 @@ func TestConfigureRejectsRemovedOpenBaoMountFlag(t *testing.T) {
 
 func TestConfigureRejectsRemovedBackendURL(t *testing.T){
     if err:=configureTest([]string{"--openbao-url","https://bao.example.invalid"},strings.NewReader(""),&bytes.Buffer{});err==nil{t.Fatal("accepted obsolete backend address flag")}
+}
+
+func TestConfigCheckRejectsTheSameInvalidBuildAsPublication(t *testing.T) {
+	for _,tc:=range []struct{name,replacement,expected string}{
+		{"missing-context","build: ../missing","missing"},
+		{"missing-definition","build: null","no build definition"},
+		{"unsupported-arguments","build: {context: .., args: {SITE_URL: x}}","build.args"},
+	}{
+		t.Run(tc.name,func(t *testing.T){
+			root:=t.TempDir()
+			prepareProject(t,root,"api")
+			if err:=saveConfigured(root,config.Document{Version:1,Project:"demo",Routes:[]config.Route{
+				{Host:"api.example.com",Service:"api",Port:8000}},Registry:&config.Registry{Host:"ghcr.io",Repository:"team/demo",Username:"publisher"}});err!=nil{t.Fatal(err)}
+			path:=filepath.Join(root,"deploy","compose.yml")
+			raw,err:=os.ReadFile(path)
+			if err!=nil{t.Fatal(err)}
+			if err:=os.WriteFile(path,bytes.Replace(raw,[]byte("build: .."),[]byte(tc.replacement),1),0644);err!=nil{t.Fatal(err)}
+			checkErr:=Config([]string{"check","--dir",root},io.Discard)
+			matrixErr:=Config([]string{"build-matrix","--dir",root},io.Discard)
+			if checkErr==nil||matrixErr==nil||checkErr.Error()!=matrixErr.Error()||!strings.Contains(checkErr.Error(),tc.expected){
+				t.Fatalf("check=%v, publication=%v",checkErr,matrixErr)
+			}
+		})
+	}
+}
+
+func TestConfigureFailureLeavesEveryProjectFileUntouched(t *testing.T) {
+	for _, failure := range []string{"registry","runner","workflow","connection"} {
+		t.Run(failure,func(t *testing.T){
+			root:=t.TempDir()
+			prepareProject(t,root,"api")
+			if err:=saveConfigured(root,config.Document{Version:1});err!=nil{t.Fatal(err)}
+			compose:=filepath.Join(root,"deploy","compose.yml")
+			raw,err:=os.ReadFile(compose);if err!=nil{t.Fatal(err)}
+			raw=[]byte(strings.Split(string(raw),"    networks:\n")[0])
+			if err:=os.WriteFile(compose,raw,0644);err!=nil{t.Fatal(err)}
+			args:=[]string{"--dir",root,"--project","demo","--host","api.example.com","--service","api","--port","8000"}
+			if failure=="registry" {
+				args=append(args,"--registry-host","ghcr.io")
+			} else {
+				args=append(args,"--registry-host","ghcr.io","--registry-repository","team/demo","--registry-username","ci")
+			}
+			if failure=="runner"{args=append(args,"--ci-runner-labels","invalid label")}
+			if failure=="workflow" {
+				if err:=os.WriteFile(filepath.Join(root,".github/workflows/release.yml"),[]byte("jobs: {}\n"),0644);err!=nil{t.Fatal(err)}
+			}
+			if failure=="connection"{args=append(args,"--connect")}
+			paths:=[]string{"deploy/compose.yml","deploy/bluegreen.yml",".github/workflows/release.yml",".github/workflows/blue-green.yml"}
+			before:=map[string][]byte{}
+			for _,p:=range paths{data,err:=os.ReadFile(filepath.Join(root,p));if err!=nil{t.Fatal(err)};before[p]=data}
+			if err:=configureTest(args,strings.NewReader("invalid\n"),io.Discard);err==nil{t.Fatal("accepted invalid configuration")}
+			for _,p:=range paths{data,err:=os.ReadFile(filepath.Join(root,p));if err!=nil||!bytes.Equal(before[p],data){t.Fatalf("failed configure changed %s: %v",p,err)}}
+		})
+	}
+}
+
+func TestConfigureCombinesIngressAndEnvironmentEdits(t *testing.T) {
+	root:=t.TempDir()
+	prepareProject(t,root,"api")
+	if err:=saveConfigured(root,config.Document{Version:1,OpenBao:&config.OpenBao{Binding:strings.Repeat("a",64),Mount:"kv"}});err!=nil{t.Fatal(err)}
+	path:=filepath.Join(root,"deploy","compose.yml")
+	raw,err:=os.ReadFile(path);if err!=nil{t.Fatal(err)}
+	raw=[]byte(strings.Split(string(raw),"    networks:\n")[0]+"    env_file: ../.env\n")
+	if err:=os.WriteFile(path,raw,0644);err!=nil{t.Fatal(err)}
+	dotenv:=filepath.Join(root,".env")
+	if err:=os.WriteFile(dotenv,[]byte("API_TOKEN=fixture-value\n"),0600);err!=nil{t.Fatal(err)}
+	args:=[]string{"--dir",root,"--project","demo","--host","api.example.com","--service","api","--port","8000",
+		"--registry-host","ghcr.io","--registry-repository","team/demo","--registry-username","ci","--env-file",dotenv,"--env-service","api"}
+	if err:=configureTest(args,strings.NewReader(""),io.Discard);err!=nil{t.Fatal(err)}
+	got,err:=os.ReadFile(path);if err!=nil{t.Fatal(err)}
+	if !strings.Contains(string(got),"API_TOKEN:")||!strings.Contains(string(got),"${PROJECT_NAME}-${DEPLOYMENT_SLOT}-api")||strings.Contains(string(got),"fixture-value")||strings.Contains(string(got),"env_file"){
+		t.Fatalf("incomplete or unsafe combined edit:\n%s",got)
+	}
+	if err:=Config([]string{"check","--dir",root},io.Discard);err!=nil{t.Fatal(err)}
+	if err:=configureTest(args,strings.NewReader(""),io.Discard);err!=nil{t.Fatal(err)}
+	again,err:=os.ReadFile(path);if err!=nil||!bytes.Equal(got,again){t.Fatalf("combined edit is not idempotent: %v\n%s\n%s",err,got,again)}
 }

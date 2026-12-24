@@ -141,7 +141,7 @@ func TestReconcileWorkflowRunnersPreservesJobsAndIsIdempotent(t *testing.T) {
 	if len(updates) != 2 {
 		t.Fatalf("expected 2 generated workflow updates, got %d", len(updates))
 	}
-	if err := ApplyWorkflowUpdate(root, updates); err != nil {
+	if err := applyTestWorkflowUpdates(root, updates); err != nil {
 		t.Fatal(err)
 	}
 	release, err := os.ReadFile(releasePath)
@@ -171,10 +171,10 @@ func TestReconcileWorkflowRunnersPreservesJobsAndIsIdempotent(t *testing.T) {
 			t.Fatalf("second reconciliation rewrites %s", file.Path)
 		}
 	}
-	if err := ApplyWorkflowUpdate(root, again); err != nil {
+	if err := applyTestWorkflowUpdates(root, again); err != nil {
 		t.Fatal(err)
 	}
-	snapshots, err := filepath.Glob(filepath.Join(root, ".github/workflows/.bluegreen-workflow-*"))
+	snapshots, err := filepath.Glob(filepath.Join(root, ".github/workflows/.bluegreen-update-*"))
 	if err != nil || len(snapshots) != 0 {
 		t.Fatalf("temporary files leaked after apply: %v, %v", snapshots, err)
 	}
@@ -212,7 +212,7 @@ func TestReconcileWorkflowRunnersRejectsNonManagedOrModifiedFiles(t *testing.T) 
 	if err := os.WriteFile(releasePath, append(release, []byte("\n# modified concurrently\n")...), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := ApplyWorkflowUpdate(root, updates); err == nil {
+	if err := applyTestWorkflowUpdates(root, updates); err == nil {
 		t.Fatal("overwrote workflow modified after preflight")
 	}
 	// A symlink at a generated path must never be accepted as a target.
@@ -240,7 +240,7 @@ func TestReconcileEngineWithoutCustomRunners(t *testing.T) {
 			t.Fatalf("workflow revision not reconciled: %s", update.Path)
 		}
 	}
-	if err := ApplyWorkflowUpdate(root, updates); err != nil {
+	if err := applyTestWorkflowUpdates(root, updates); err != nil {
 		t.Fatal(err)
 	}
 	again, err := PrepareWorkflowUpdate(root, nil, testEngineRef)
@@ -265,4 +265,11 @@ func TestGenerateRequiresEngineRevision(t *testing.T) {
 			t.Fatalf("accepted non-immutable revision %q", ref)
 		}
 	}
+}
+
+func applyTestWorkflowUpdates(root string, updates []config.FileUpdate) error {
+	prepared, err := config.PrepareFileUpdates(root, updates)
+	if err != nil { return err }
+	defer prepared.Close()
+	return prepared.Commit()
 }

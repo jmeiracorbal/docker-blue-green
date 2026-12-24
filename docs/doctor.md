@@ -16,8 +16,8 @@ only that cause is reported.
 | Check | Reports |
 | --- | --- |
 | `contract` | unreadable `deploy/*`, missing healthcheck, published ports, `container_name`, `network_mode`, image not supplied by `${SERVICE_IMAGE}`, wrong project `name:` |
-| `build-context` | a build context that does not resolve (contexts are relative to `deploy/`) |
-| `build-args` | `build.args`, which are not passed when images are published |
+| `build-context` | missing build definitions, unsupported or invalid local build contexts or Dockerfiles; every application service must produce an immutable image |
+| `build-args` | non-empty or invalid `build.args`, rejected by the same validation used for publication |
 | `dockerignore` | a build context that does not exclude `.env*` |
 | `interpolation` | `${VAR}` that nothing provides at release time |
 | `secret-literal` | a secret with a literal value in Compose |

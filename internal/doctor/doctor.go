@@ -37,7 +37,6 @@ type Finding struct {
 }
 
 type service struct {
-	Build       yaml.Node `yaml:"build"`
 	Environment yaml.Node `yaml:"environment"`
 	EnvFile     yaml.Node `yaml:"env_file"`
 }
@@ -212,90 +211,40 @@ func (p *project) checkContract() []Finding {
 	return findings
 }
 
-type buildSpec struct {
-	Context    string `yaml:"context"`
-	Dockerfile string `yaml:"dockerfile"`
-	Args       any    `yaml:"args"`
-}
-
-func parseBuild(node yaml.Node) (spec buildSpec, ok bool) {
-	switch node.Kind {
-	case yaml.ScalarNode:
-		if node.Tag == "!!null" {
-			return spec, false
-		}
-		spec.Context = node.Value
-		return spec, true
-	case yaml.MappingNode:
-		if err := node.Decode(&spec); err != nil {
-			return spec, false
-		}
-		if spec.Context == "" {
-			spec.Context = "."
-		}
-		return spec, true
-	}
-	return spec, false
-}
-
 func (p *project) checkBuilds() []Finding {
 	var findings []Finding
-	missing := false
-	for _, name := range sortedServices(p.app.Services) {
-		spec, ok := parseBuild(p.app.Services[name].Build)
-		if !ok {
-			continue
-		}
-		if args := argsCount(spec.Args); args > 0 {
-			findings = append(findings, Finding{Check: "build-args", Level: Error, Subject: name,
-				Message: "build.args are not passed when images are published, so the image would be built without them",
-				Fix:     "read configuration from the container environment at runtime; keep only non-secret literals in Compose environment and secrets in OpenBao"})
-		}
-		if filepath.IsAbs(spec.Context) {
-			continue // reported by the build-target resolution below
-		}
-		if _, err := os.Stat(filepath.Join(p.root, "deploy", filepath.FromSlash(spec.Context))); err != nil {
-			missing = true
-			fix := "build contexts are resolved relative to deploy/"
-			if _, err := os.Stat(filepath.Join(p.root, filepath.FromSlash(spec.Context))); err == nil {
-				fix = fmt.Sprintf("the context is relative to deploy/; write %q to reach %s from the project root", filepath.ToSlash(filepath.Join("..", spec.Context)), spec.Context)
-			}
-			findings = append(findings, Finding{Check: "build-context", Level: Error, Subject: name,
-				Message: fmt.Sprintf("context %q resolves to deploy/%s, which does not exist", spec.Context, filepath.ToSlash(filepath.Clean(spec.Context))), Fix: fix})
-		}
-	}
 	for _, name := range sortedServices(p.app.Services) {
 		if envFileNode(p.app.Services[name].EnvFile) {
 			findings = append(findings, Finding{Check: "env-file", Level: Warning, Subject: name,
 				Message: "env_file points to a file that exists only on a workstation, not in CI or on the server",
-				Fix:     "declare the variables with bluegreen configure --env-file and keep literals in Compose environment"})
+				Fix: "declare the variables with bluegreen configure --env-file and keep literals in Compose environment"})
 		}
 	}
-	targets, err := config.BuildTargets(p.root)
+	inspections, err := config.InspectBuilds(p.root, p.appRaw, true)
 	if err != nil {
-		if !missing {
-			findings = append(findings, Finding{Check: "build-context", Level: Error, Message: err.Error()})
-		}
-		return findings
+		return append(findings, Finding{Check: "build-context", Level: Error, Message: err.Error()})
 	}
-	for _, t := range targets {
+	if len(inspections) == 0 {
+		return append(findings, Finding{Check: "build-context", Level: Error,
+			Message: "deploy/compose.yml must declare application services with build definitions",
+			Fix: "declare a local build definition for the application"})
+	}
+	for _, item := range inspections {
+		for _, issue := range item.Issues {
+			findings = append(findings, Finding{Check: issue.Check, Level: Error, Subject: item.Service,
+				Message: issue.Err.Error(), Fix: issue.Fix})
+		}
+		if len(item.Issues) != 0 {
+			continue
+		}
+		t := item.Target
 		if !ignoresEnvFiles(filepath.Join(p.root, filepath.FromSlash(t.Context), ".dockerignore")) {
 			findings = append(findings, Finding{Check: "dockerignore", Level: Warning, Subject: t.Service,
 				Message: fmt.Sprintf("%s/.dockerignore does not exclude .env files, so a local checkout can bake them into the image", t.Context),
-				Fix:     "add .env and .env.* (keeping !.env.example) to the .dockerignore of the build context"})
+				Fix: "add .env and .env.* (keeping !.env.example) to the .dockerignore of the build context"})
 		}
 	}
 	return findings
-}
-
-func argsCount(v any) int {
-	switch a := v.(type) {
-	case map[string]any:
-		return len(a)
-	case []any:
-		return len(a)
-	}
-	return 0
 }
 
 func envFileNode(n yaml.Node) bool { return !n.IsZero() && n.Tag != "!!null" }

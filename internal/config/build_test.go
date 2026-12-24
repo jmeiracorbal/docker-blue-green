@@ -47,8 +47,6 @@ func TestBuildTargetsResolveRelativeToDeploymentFile(t *testing.T) {
       context: ../backend
       target: runtime
   web: {build: ../app/web}
-  cache:
-    image: redis:7
 `, "backend/Dockerfile", "app/web/Dockerfile")
 	targets, err := BuildTargets(root)
 	if err != nil {
@@ -106,5 +104,56 @@ func TestBuildMatrixIsCompactJSON(t *testing.T) {
 	want := `{"include":[{"service":"web","context":".","dockerfile":"Dockerfile","target":""}]}`
 	if string(data) != want {
 		t.Fatalf("got %s", data)
+	}
+}
+
+func TestInspectBuildsReportsEveryInvalidContext(t *testing.T) {
+	root := buildProject(t, "services:\n  a:\n    build: ../missing-a\n  b:\n    build: ../missing-b\n  c:\n    build: ..\n", "Dockerfile")
+	data, err := os.ReadFile(filepath.Join(root, "deploy", "compose.yml"))
+	if err != nil { t.Fatal(err) }
+	items, err := InspectBuilds(root, data, true)
+	if err != nil || len(items) != 3 || len(items[0].Issues) == 0 || len(items[1].Issues) == 0 || len(items[2].Issues) != 0 {
+		t.Fatalf("unexpected inspections: %+v, %v", items, err)
+	}
+	if _, err := BuildTargets(root); err == nil || !strings.Contains(err.Error(), "missing-a") || !strings.Contains(err.Error(), "missing-b") {
+		t.Fatalf("publication did not report both errors: %v", err)
+	}
+}
+
+func TestBuildTargetsRejectRemoteAndInterpolatedPaths(t *testing.T) {
+	for _, value := range []string{"https://example.org/app.git", "git@host:org/app.git", "github.com/org/app", "${APP_DIR}", "$APP_DIR"} {
+		root := buildProject(t, "services:\n  app:\n    build: "+value+"\n")
+		if _, err := BuildTargets(root); err == nil || !strings.Contains(err.Error(), "literal relative local path") {
+			t.Errorf("accepted unsupported path %q: %v", value, err)
+		}
+	}
+}
+
+func TestBuildTargetsRequireEveryApplicationService(t *testing.T) {
+	root := buildProject(t, "services:\n  web:\n    build: ..\n  worker:\n    image: worker:latest\n", "Dockerfile")
+	if _, err := BuildTargets(root); err == nil || !strings.Contains(err.Error(), "worker") || !strings.Contains(err.Error(), "no build definition") {
+		t.Fatalf("publication accepted an incomplete image set: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(root, "deploy", "compose.yml"))
+	if err != nil { t.Fatal(err) }
+	// An unfinished scaffold can be adopted before it is publishable.
+	if err := ValidateBuildContexts(root, data); err != nil { t.Fatal(err) }
+}
+
+func TestBuildTargetsRejectBuildArguments(t *testing.T) {
+	for _, args := range []string{"{SITE_URL: x}", "[SITE_URL]", "invalid"} {
+		root := buildProject(t, "services:\n  web:\n    build:\n      context: ..\n      args: "+args+"\n", "Dockerfile")
+		if _, err := BuildTargets(root); err == nil || !strings.Contains(err.Error(), "build.args") {
+			t.Errorf("publication accepted unsupported build args %q: %v", args, err)
+		}
+		data, err := os.ReadFile(filepath.Join(root, "deploy", "compose.yml"))
+		if err != nil { t.Fatal(err) }
+		if err := ValidateBuildContexts(root, data); err == nil || !strings.Contains(err.Error(), "build.args") {
+			t.Errorf("init accepted unsupported build args %q: %v", args, err)
+		}
+	}
+	for _, args := range []string{"{}", "[]"} {
+		root := buildProject(t, "services:\n  web:\n    build:\n      context: ..\n      args: "+args+"\n", "Dockerfile")
+		if _, err := BuildTargets(root); err != nil { t.Fatal(err) }
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/jmeiracorbal/docker-blue-green/internal/config"
+    "github.com/jmeiracorbal/docker-blue-green/internal/testfixture"
 	"github.com/jmeiracorbal/docker-blue-green/internal/openbao"
 )
 
@@ -149,7 +150,7 @@ func prepareImportFixture(t *testing.T) string {
 	root := t.TempDir()
 	prepareProject(t, root, "api")
 	cfg := config.Document{Version: 1, Project: "myapi"}
-	if err := config.Save(root, cfg); err != nil { t.Fatal(err) }
+	if err := testfixture.WriteDocument(root, cfg); err != nil { t.Fatal(err) }
 	return root
 }
 
@@ -157,7 +158,7 @@ func declareImportFixture(t *testing.T,root,binding string,names ...string){
 	t.Helper()
 	cfg,err:=config.Load(root);if err!=nil{t.Fatal(err)}
 	cfg.OpenBao=&config.OpenBao{Binding:binding,Mount:"kv",Secrets:dotenvReferences("api",names)}
-	if err:=config.Save(root,cfg);err!=nil{t.Fatal(err)}
+	if err:=testfixture.WriteDocument(root,cfg);err!=nil{t.Fatal(err)}
 }
 
 func TestImportRejectsUndeclaredValuesBeforeConnecting(t *testing.T){

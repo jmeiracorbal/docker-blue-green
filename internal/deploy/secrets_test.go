@@ -9,6 +9,7 @@ import (
     "testing"
 
     "github.com/jmeiracorbal/docker-blue-green/internal/config"
+    "github.com/jmeiracorbal/docker-blue-green/internal/testfixture"
     "github.com/jmeiracorbal/docker-blue-green/internal/openbao"
 )
 
@@ -19,7 +20,7 @@ func openbaoFixture(t *testing.T, root string) {
     cfg.OpenBao=&config.OpenBao{Binding:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",Mount:"kv",Secrets:[]openbao.Reference{{
         Service:"api",Name:"database_password",Path:"db",Field:"password",
     }}}
-    if err:=config.Save(root,cfg);err!=nil{t.Fatal(err)}
+    if err:=testfixture.WriteDocument(root,cfg);err!=nil{t.Fatal(err)}
 }
 
 func secretResolver(version int) SecretResolver {

@@ -282,12 +282,10 @@ func TestRebasePathsRewritesBareBuildContexts(t *testing.T) {
 		"short":   map[string]any{"build": "backend"},
 		"dotted":  map[string]any{"build": map[string]any{"context": "./web"}},
 		"root":    map[string]any{"build": map[string]any{"context": "."}},
-		"remote":  map[string]any{"build": map[string]any{"context": "https://example.org/app.git"}},
-		"git":     map[string]any{"build": map[string]any{"context": "git@host:org/app.git"}},
-		"var":     map[string]any{"build": map[string]any{"context": "${APP_DIR}"}},
+		"default": map[string]any{"build": map[string]any{"dockerfile": "docker/Dockerfile"}},
 		"volumes": map[string]any{"volumes": []any{"data:/var/lib/data", "./conf:/etc/conf"}},
 	}}
-	rebasePaths(doc, "/project/compose.yml", "/project/deploy")
+	if err := rebasePaths(doc, "/project/compose.yml", "/project/deploy"); err != nil { t.Fatal(err) }
 	services := doc["services"].(map[string]any)
 	context := func(name string) any {
 		if build, ok := services[name].(map[string]any)["build"].(map[string]any); ok {
@@ -297,7 +295,7 @@ func TestRebasePathsRewritesBareBuildContexts(t *testing.T) {
 	}
 	for name, want := range map[string]string{
 		"bare": "../backend", "short": "../backend", "dotted": "../web", "root": "..",
-		"remote": "https://example.org/app.git", "git": "git@host:org/app.git", "var": "${APP_DIR}",
+		"default": "..",
 	} {
 		if got := context(name); got != want {
 			t.Errorf("%s: context = %v, want %s", name, got, want)
@@ -306,5 +304,14 @@ func TestRebasePathsRewritesBareBuildContexts(t *testing.T) {
 	volumes := services["volumes"].(map[string]any)["volumes"].([]any)
 	if volumes[0] != "data:/var/lib/data" || volumes[1] != "../conf:/etc/conf" {
 		t.Errorf("a named volume must stay a name and a bind source must be rebased: %v", volumes)
+	}
+}
+
+func TestRebaseRejectsUnsupportedBuildContexts(t *testing.T) {
+	for _, path := range []string{"https://example.org/app.git", "git@host:org/app.git", "github.com/org/app", "${APP_DIR}", "$APP_DIR", "/tmp/app"} {
+		doc := map[string]any{"services": map[string]any{"app": map[string]any{"build": path}}}
+		if err := rebasePaths(doc, "/project/compose.yml", "/project/deploy"); err == nil {
+			t.Errorf("accepted unsupported build context %q", path)
+		}
 	}
 }

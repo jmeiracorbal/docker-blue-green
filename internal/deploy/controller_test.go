@@ -9,6 +9,7 @@ import (
 	"testing"
 
     "github.com/jmeiracorbal/docker-blue-green/internal/config"
+    "github.com/jmeiracorbal/docker-blue-green/internal/testfixture"
     "github.com/jmeiracorbal/docker-blue-green/internal/edge"
 )
 
@@ -78,7 +79,7 @@ func testRoot(t *testing.T) string {
         }
 	}
     cfg := config.Document{Version:1,Project:"demo",Routes:[]config.Route{{Host:"api.example.com",Service:"api",Port:8000}}}
-    if err := config.Save(root,cfg); err != nil {t.Fatal(err)}
+    if err := testfixture.WriteDocument(root,cfg); err != nil {t.Fatal(err)}
 	return root
 }
 func release(version string) Release {
@@ -256,12 +257,12 @@ func TestTwoProjectsShareOneEdgeAndPreserveIndependentRoutes(t *testing.T){
         root:=filepath.Join(parent,project)
         if err:=os.MkdirAll(filepath.Join(root,"deploy"),0755);err!=nil{t.Fatal(err)}
         cfg:=config.Document{Version:1,Project:project}
-        if err:=config.Save(root,cfg);err!=nil{t.Fatal(err)}
+        if err:=testfixture.WriteDocument(root,cfg);err!=nil{t.Fatal(err)}
         doc:="name: \"${PROJECT_NAME}-${DEPLOYMENT_SLOT}\"\nservices:\n  api:\n    image: ${API_IMAGE}\n    healthcheck:\n      test: [\"CMD\", \"true\"]\n    networks:\n      edge:\n        aliases: [\"${PROJECT_NAME}-${DEPLOYMENT_SLOT}-api\"]\nnetworks:\n  edge:\n    external: true\n    name: ${DEPLOY_NETWORK}\n"
         path:=filepath.Join(root,"deploy","compose.yml")
         if err:=os.WriteFile(path,[]byte(doc),0644);err!=nil{t.Fatal(err)}
         routes:=[]config.Route{{Host:host,Service:"api",Port:8080}}
-        if err:=config.SaveIngress(root,routes);err!=nil{t.Fatal(err)}
+        if err:=testfixture.SetIngress(root,routes);err!=nil{t.Fatal(err)}
         r:=Release{Project:project,Version:"v1",Images:map[string]string{"api":"ghcr.io/example/api@sha256:"+strings.Repeat("a",64)},Routes:[]Route{{Host:host,Service:"api",Port:8080}}}
         return Controller{Root:root,Runner:&fakeRunner{}},r
     }

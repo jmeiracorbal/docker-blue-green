@@ -128,30 +128,40 @@ func Parse(data []byte) (Document, error) {
     return cfg, nil
 }
 
-func Load(root string) (Document, error) {
+// readDocument captures the exact contract bytes used to derive a project.
+func readDocument(root string) ([]byte,error) {
     // Fail closed when previous split configuration exists. Ignoring an old
     // secrets.json could silently launch containers without expected secrets.
     for _,legacy:=range []string{"routes.json","secrets.json"} {
         file:=filepath.Join(root,"deploy",legacy)
         if _,err:=os.Lstat(file);err==nil{
-            return Document{},fmt.Errorf("obsolete deployment configuration %s; move its settings into deploy/bluegreen.yml",file)
+            return nil,fmt.Errorf("obsolete deployment configuration %s; move its settings into deploy/bluegreen.yml",file)
         }else if !errors.Is(err,os.ErrNotExist){
-            return Document{},err
+            return nil,err
         }
     }
-    data, err := os.ReadFile(Path(root))
-    if err != nil {
-        return Document{}, fmt.Errorf("read deploy/bluegreen.yml: %w", err)
-    }
+    data,err:=os.ReadFile(Path(root))
+    if err!=nil{return nil,fmt.Errorf("read deploy/bluegreen.yml: %w",err)}
+    return data,nil
+}
+
+func parseProject(data,application []byte) (Document,error) {
     cfg,err:=Parse(data)
     if err!=nil{return Document{},err}
-    routes,err:=LoadIngress(root)
+    routes,err:=parseIngress(application)
     if err!=nil{return Document{},err}
     cfg.Routes=routes
     if err:=cfg.Validate(false);err!=nil{return Document{},err}
     return cfg,nil
 }
 
+func Load(root string) (Document,error) {
+    data,err:=readDocument(root)
+    if err!=nil{return Document{},err}
+    application,err:=os.ReadFile(filepath.Join(root,applicationComposePath))
+    if err!=nil{return Document{},fmt.Errorf("read application Compose ingress: %w",err)}
+    return parseProject(data,application)
+}
 
 type composeIngress struct {
     XBluegreen *struct{
@@ -159,28 +169,18 @@ type composeIngress struct {
     } `yaml:"x-bluegreen"`
 }
 
-// LoadIngress reads the one authoritative public route declaration from
-// deploy/compose.yml. Route values are never duplicated in bluegreen.yml.
-func LoadIngress(root string)([]Route,error){
-    source:=filepath.Join(root,"deploy","compose.yml")
-    b,err:=os.ReadFile(source)
-    if err!=nil{return nil,fmt.Errorf("read application Compose ingress: %w",err)}
+func parseIngress(b []byte)([]Route,error){
     var model composeIngress
-    if err=yaml.Unmarshal(b,&model);err!=nil{return nil,fmt.Errorf("read x-bluegreen.ingress: %w",err)}
+    if err:=yaml.Unmarshal(b,&model);err!=nil{return nil,fmt.Errorf("read x-bluegreen.ingress: %w",err)}
     if model.XBluegreen==nil{return nil,nil}
     return model.XBluegreen.Ingress,nil
 }
 
-// SaveIngress updates only the project-level Compose ingress extension.
-// It preserves other mapping nodes, including services and networks.
-func SaveIngress(root string,routes []Route) error {
-    path:=filepath.Join(root,"deploy","compose.yml")
-    b,err:=os.ReadFile(path)
-    if err!=nil{return err}
+func withIngress(b []byte,routes []Route)([]byte,error){
     var document yaml.Node
-    if err=yaml.Unmarshal(b,&document);err!=nil{return err}
+    if err:=yaml.Unmarshal(b,&document);err!=nil{return nil,err}
     if len(document.Content)!=1 || document.Content[0].Kind!=yaml.MappingNode {
-        return errors.New("Compose must be a YAML mapping")
+        return nil,errors.New("Compose must be a YAML mapping")
     }
     mapping:=document.Content[0]
     var ext *yaml.Node
@@ -191,14 +191,14 @@ func SaveIngress(root string,routes []Route) error {
         ext=&yaml.Node{Kind:yaml.MappingNode,Tag:"!!map"}
         mapping.Content=append(mapping.Content,&yaml.Node{Kind:yaml.ScalarNode,Tag:"!!str",Value:"x-bluegreen"},ext)
     }
-    if ext.Kind!=yaml.MappingNode{return errors.New("x-bluegreen must be a mapping")}
+    if ext.Kind!=yaml.MappingNode{return nil,errors.New("x-bluegreen must be a mapping")}
     if routes==nil {routes=[]Route{}}
     routeBytes,err:=yaml.Marshal(routes)
-    if err!=nil{return err}
+    if err!=nil{return nil,err}
     var seq yaml.Node
-    if err=yaml.Unmarshal(routeBytes,&seq);err!=nil{return err}
+    if err=yaml.Unmarshal(routeBytes,&seq);err!=nil{return nil,err}
     if len(seq.Content)!=1 || seq.Content[0].Kind!=yaml.SequenceNode {
-        return errors.New("invalid Compose ingress sequence")
+        return nil,errors.New("invalid Compose ingress sequence")
     }
     found:=false
     for i:=0;i+1<len(ext.Content);i+=2 {
@@ -207,25 +207,8 @@ func SaveIngress(root string,routes []Route) error {
     if !found{
         ext.Content=append(ext.Content,&yaml.Node{Kind:yaml.ScalarNode,Tag:"!!str",Value:"ingress"},seq.Content[0])
     }
-    updated,err:=yaml.Marshal(&document)
-    if err!=nil{return err}
-    return atomicYAML(path,updated)
+    return marshalCompose(b,&document)
 }
-func atomicYAML(path string,content []byte)error{
-    info,err:=os.Lstat(path)
-    if err==nil && !info.Mode().IsRegular(){return errors.New("refusing to replace nonregular YAML file")}
-    if err!=nil && !errors.Is(err,os.ErrNotExist){return err}
-    if err=os.MkdirAll(filepath.Dir(path),0750);err!=nil{return err}
-    f,err:=os.CreateTemp(filepath.Dir(path),".bluegreen-yaml-")
-    if err!=nil{return err}
-    defer os.Remove(f.Name())
-    if err=f.Chmod(0644);err!=nil{f.Close();return err}
-    if _,err=f.Write(content);err!=nil{f.Close();return err}
-    if err=f.Sync();err!=nil{f.Close();return err}
-    if err=f.Close();err!=nil{return err}
-    return os.Rename(f.Name(),path)
-}
-
 // Validate allows unfinished init scaffolds only when complete=false.
 // Before deployment or workflow export, every project must have an identity
 // and at least one validated route. Never fall back to removed JSON manifests.
@@ -353,13 +336,6 @@ func (cfg Document) Validate(complete bool) error {
     return nil
 }
 
-func Save(root string, cfg Document) error {
-    if err := cfg.Validate(false); err != nil { return err }
-    content, err := yaml.Marshal(cfg)
-    if err != nil { return err }
-    return atomicYAML(Path(root),content)
-}
-
 // Export is the validated public workflow contract. No OpenBao references
 // or authentication credentials are allowed in this JSON.
 func (cfg Document) Export() ([]byte, error) {
@@ -389,6 +365,12 @@ func (cfg Document) Secrets() (openbao.Manifest, bool) {
 func (cfg Document) ValidateApplicationServices(root string) error {
     data,err:=os.ReadFile(filepath.Join(root,"deploy","compose.yml"))
     if err!=nil{return fmt.Errorf("read application Compose: %w",err)}
+    infrastructure,err:=readInfrastructure(root)
+    if err!=nil{return err}
+    return cfg.validateApplicationServices(data,infrastructure)
+}
+
+func (cfg Document) validateApplicationServices(data,infrastructure []byte) error {
     var model struct {
         Services map[string]any `yaml:"services"`
     }
@@ -398,9 +380,8 @@ func (cfg Document) ValidateApplicationServices(root string) error {
     if len(model.Services)==0{return errors.New("application Compose has no services")}
     for _,route:=range cfg.Routes{
         if route.Shared {
-            infraPath:=filepath.Join(root,"deploy","infrastructure","compose.yml")
-            b,err:=os.ReadFile(infraPath)
-            if err!=nil{return fmt.Errorf("read infrastructure for shared ingress: %w",err)}
+            b:=infrastructure
+            if b==nil{return errors.New("read infrastructure for shared ingress: infrastructure Compose is missing")}
             var infra struct {Services map[string]any `yaml:"services"`}
             if err:=yaml.Unmarshal(b,&infra);err!=nil{return err}
             if _,ok:=infra.Services[route.Service];!ok {
@@ -422,7 +403,7 @@ func (cfg Document) ValidateApplicationServices(root string) error {
         }
     }
     if cfg.OpenBao!=nil{
-        infra,err:=InfrastructureServiceNames(root)
+        infra,err:=infrastructureServiceNames(infrastructure)
         if err!=nil{return err}
         for _,ref:=range cfg.OpenBao.Secrets{
             _,app:=model.Services[ref.Service]
@@ -449,11 +430,21 @@ func (cfg Document) ValidateLifecycleServices(images map[string]string) error {
 
 // InfrastructureServiceNames returns the declared shared services, never
 // application release images. A project may have no shared Compose file.
-func InfrastructureServiceNames(root string)(map[string]bool,error){
-    result:=map[string]bool{}
+func readInfrastructure(root string)([]byte,error){
     data,err:=os.ReadFile(filepath.Join(root,"deploy","infrastructure","compose.yml"))
-    if errors.Is(err,os.ErrNotExist){return result,nil}
+    if errors.Is(err,os.ErrNotExist){return nil,nil}
+    return data,err
+}
+
+func InfrastructureServiceNames(root string)(map[string]bool,error){
+    data,err:=readInfrastructure(root)
     if err!=nil{return nil,err}
+    return infrastructureServiceNames(data)
+}
+
+func infrastructureServiceNames(data []byte)(map[string]bool,error){
+    result:=map[string]bool{}
+    if data==nil{return result,nil}
     var model struct{Services map[string]any `yaml:"services"`}
     if err:=yaml.Unmarshal(data,&model);err!=nil{return nil,fmt.Errorf("parse project infrastructure Compose: %w",err)}
     for name:=range model.Services{result[name]=true}
@@ -463,13 +454,15 @@ func InfrastructureServiceNames(root string)(map[string]bool,error){
 // ValidateInfrastructureServices disallows a second Caddy instance within
 // application infrastructure. Only the host-wide Edge owns the proxy.
 func (cfg Document) ValidateInfrastructureServices(root string) error {
-    path:=filepath.Join(root,"deploy","infrastructure","compose.yml")
-    data,err:=os.ReadFile(path)
-    if errors.Is(err,os.ErrNotExist){return nil}
+    data,err:=readInfrastructure(root)
     if err!=nil{return err}
-    var model struct { Services map[string]any `yaml:"services"` }
-    if err:=yaml.Unmarshal(data,&model);err!=nil{return fmt.Errorf("parse project infrastructure Compose: %w",err)}
-    if _,found:=model.Services["caddy"];found{return errors.New("per-project Caddy is forbidden; use shared Edge")}
+    return validateInfrastructureServices(data)
+}
+
+func validateInfrastructureServices(data []byte) error {
+    names,err:=infrastructureServiceNames(data)
+    if err!=nil{return err}
+    if names["caddy"]{return errors.New("per-project Caddy is forbidden; use shared Edge")}
     return nil
 }
 

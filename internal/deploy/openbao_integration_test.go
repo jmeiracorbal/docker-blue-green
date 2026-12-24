@@ -18,6 +18,7 @@ import (
 
     "github.com/jmeiracorbal/docker-blue-green/internal/openbao"
     "github.com/jmeiracorbal/docker-blue-green/internal/config"
+    "github.com/jmeiracorbal/docker-blue-green/internal/testfixture"
 )
 
 // TestRealOpenBaoBlueGreen integrates a real OpenBao server, authenticated
@@ -190,7 +191,7 @@ listener "unix" {
     initial,err:=config.Load(projectRoot)
     if err!=nil{t.Fatal(err)}
     initial.OpenBao=&config.OpenBao{Binding:enrolledBinding,Mount:openbao.KVMount}
-    if err:=config.Save(projectRoot,initial);err!=nil{t.Fatal(err)}
+    if err:=testfixture.WriteDocument(projectRoot,initial);err!=nil{t.Fatal(err)}
     cli:=filepath.Join(temporary,"bluegreen")
     mustRun(nil,"go","build","-o",cli,"../../cmd/bluegreen")
     invokeCLI:=func(stdin string,args ...string)string{
@@ -220,7 +221,7 @@ listener "unix" {
     cfg.OpenBao.Secrets=append(cfg.OpenBao.Secrets,
         openbao.Reference{Service:"app",Name:"database_env",Path:"database",Field:"password",Environment:"DATABASE_PASSWORD"},
         openbao.Reference{Service:"db",Name:"database_env",Path:"infrastructure",Field:"password",Environment:"POSTGRES_PASSWORD"})
-    if err:=config.Save(projectRoot,cfg);err!=nil{t.Fatal(err)}
+    if err:=testfixture.WriteDocument(projectRoot,cfg);err!=nil{t.Fatal(err)}
     infraPath:=filepath.Join(projectRoot,"deploy","infrastructure","compose.yml")
     if err:=os.MkdirAll(filepath.Dir(infraPath),0755);err!=nil{t.Fatal(err)}
     infraCompose:=`name: "${PROJECT_NAME}-infrastructure"
