@@ -238,10 +238,16 @@ func (p *project) checkBuilds() []Finding {
 			continue
 		}
 		t := item.Target
-		if !ignoresEnvFiles(filepath.Join(p.root, filepath.FromSlash(t.Context), ".dockerignore")) {
+		ignored := readEnvIgnore(filepath.Join(p.root, filepath.FromSlash(t.Context), ".dockerignore"))
+		switch {
+		case !ignored.root:
 			findings = append(findings, Finding{Check: "dockerignore", Level: Warning, Subject: t.Service,
 				Message: fmt.Sprintf("%s/.dockerignore does not exclude .env files, so a local checkout can bake them into the image", t.Context),
-				Fix: "add .env and .env.* (keeping !.env.example) to the .dockerignore of the build context"})
+				Fix: envIgnoreFix})
+		case !ignored.nested:
+			findings = append(findings, Finding{Check: "dockerignore", Level: Warning, Subject: t.Service,
+				Message: fmt.Sprintf("%s/.dockerignore excludes .env files only at the root of the context; nested ones such as sub/.env.local are still copied into the image", t.Context),
+				Fix: envIgnoreFix})
 		}
 	}
 	return findings
@@ -249,18 +255,36 @@ func (p *project) checkBuilds() []Finding {
 
 func envFileNode(n yaml.Node) bool { return !n.IsZero() && n.Tag != "!!null" }
 
-func ignoresEnvFiles(path string) bool {
+// envIgnoreFix is the .dockerignore repair. Patterns without a leading "**/"
+// match only at the root of the build context, so a nested file such as
+// sub/.env.local would still be copied.
+const envIgnoreFix = "add **/.env and **/.env.* (keeping !**/.env.example) to the .dockerignore of the build context"
+
+// envIgnore reports how a .dockerignore covers environment files: at the root
+// of the context, and at any depth.
+type envIgnore struct{ root, nested bool }
+
+func readEnvIgnore(path string) envIgnore {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return false
+		return envIgnore{}
 	}
+	var result envIgnore
+	var base, variants bool
 	for _, line := range strings.Split(string(data), "\n") {
 		switch strings.TrimSpace(line) {
-		case ".env", ".env*", ".env.*", "**/.env", "**/.env*", "*.env":
-			return true
+		case ".env", ".env*", ".env.*", "*.env":
+			result.root = true
+		case "**/.env":
+			result.root, base = true, true
+		case "**/.env.*":
+			result.root, variants = true, true
+		case "**/.env*":
+			result.root, base, variants = true, true, true
 		}
 	}
-	return false
+	result.nested = base && variants
+	return result
 }
 
 var interpolation = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)([^}]*)\}`)

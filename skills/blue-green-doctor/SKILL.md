@@ -29,7 +29,7 @@ nothing and needs no network, server or secrets.
 | `contract` | `deploy/*` cannot be read or violates slot isolation: missing healthcheck, published `ports`, `container_name`, `network_mode`, image not `${SERVICE_IMAGE}`, wrong `name:` |
 | `build-context` | a build context does not resolve; contexts are relative to `deploy/`, so the repository root is `..` |
 | `build-args` | `build.args` are not passed when images are published; read configuration at runtime instead |
-| `dockerignore` | the build context does not exclude `.env*`, so a local checkout can bake credentials into the image |
+| `dockerignore` | the build context does not exclude `.env*` at any depth (`**/.env`, `**/.env.*`), so a local checkout can bake credentials into the image |
 | `interpolation` | a `${VAR}` that no one provides at release time becomes an empty string |
 | `secret-literal` | a secret has a literal value in Compose (error when it is also declared in OpenBao) |
 | `tracked-env` | an environment file is tracked by Git |

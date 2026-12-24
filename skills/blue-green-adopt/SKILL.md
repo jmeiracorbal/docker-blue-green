@@ -71,9 +71,11 @@ Next.js `NEXT_PUBLIC_*`) must read them at runtime instead:
 
 ## Keep credentials out of images
 
-Exclude `.env` and `.env.*` (keeping `!.env.example`) in the `.dockerignore` of
-every build context. Otherwise a developer's local `.env` is copied into the
-image, and the value silently wins over what the platform injects.
+Exclude `**/.env` and `**/.env.*` (keeping `!**/.env.example`) in the
+`.dockerignore` of every build context. Otherwise a developer's local `.env` is
+copied into the image, and the value silently wins over what the platform
+injects. Without the leading `**/` the pattern matches only the root of the
+context, so a nested `sub/.env.local` is still copied.
 
 ## Common mistakes
 
