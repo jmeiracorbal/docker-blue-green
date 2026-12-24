@@ -1,4 +1,0 @@
-interface:
-  display_name: "Blue-Green Adopt"
-  short_description: "Adapt an application to Blue-Green"
-  default_prompt: "Use $blue-green-adopt to make this application deployable with Blue-Green."

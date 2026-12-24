@@ -1,4 +1,0 @@
-interface:
-  display_name: "Blue-Green"
-  short_description: "Deploy Docker Compose projects with Blue-Green"
-  default_prompt: "Use $blue-green to work with this project's Blue-Green deployment."
