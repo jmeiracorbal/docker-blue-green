@@ -127,7 +127,7 @@ func (h *host) enrollment(publicCA string, codes map[string]string) {
 	internalCA := []byte(h.cat("/etc/bluegreen/openbao/first/ca.pem"))
 	publicPEM := []byte(h.cat(publicCA))
 	b := &bao{h: h, internal: h.client(internalCA), public: h.client(publicPEM),
-		publicOrigin: "https://bao.localhost:" + h.httpsPort, codes: codes}
+		publicOrigin: "https://bao.localhost:" + h.httpPort, codes: codes}
 
 	writer := b.login("first", true)
 	reader := b.login("first", false)
