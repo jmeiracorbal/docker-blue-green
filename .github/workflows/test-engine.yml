@@ -65,7 +65,36 @@ jobs:
       - name: Exercise OCI, SSH, Caddy, lifecycle and rollback
         run: bash ./tests/integration/test-ssh-e2e.sh
 
+  # The provisioning test installs a whole server. It is skipped on a pull
+  # request only when every changed file is clearly unrelated to it. Any other
+  # or unknown path runs it, and a push to main always does.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      provisioning: ${{ steps.scope.outputs.run }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: scope
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          run=true
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            files=$(git diff --name-only "origin/$BASE_REF...HEAD" || true)
+            if [[ -n "$files" ]]; then
+              unrelated='^(docs/|skills/|internal/doctor/)|\.md$|^(LICENSE|\.gitignore)$|^\.github/workflows/(distribute|publish-images|deploy-remote|test-cli|test-openbao|validate|validate-consumer)\.yml$'
+              relevant=$(grep -v -E "$unrelated" <<<"$files" || true)
+              if [[ -z "$relevant" ]]; then run=false; fi
+            fi
+          fi
+          echo "Provisioning test: $run"
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
   server-provisioning:
+    needs: changes
+    if: needs.changes.outputs.provisioning == 'true'
     strategy:
       fail-fast: false
       matrix:
