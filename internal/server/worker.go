@@ -26,11 +26,13 @@ func RunWorker(ctx context.Context,args []string,input io.Reader)error{
         if err!=nil{return err}
         return authorize(home,key)
     case "edge":
-        if len(args)!=2{return errors.New("invalid Edge worker arguments")}
+        if len(args)!=4{return errors.New("invalid Edge worker arguments")}
         runner:=deploy.ExecRunner{}
         if err:=checkDocker(ctx,runner);err!=nil{return err}
         settings:=map[string]string{}
         if args[1]!=""{settings["CADDY_ACME_EMAIL"]=args[1]}
+        if args[2]!=""{settings["HTTP_PORT"]=args[2]}
+        if args[3]!=""{settings["HTTPS_PORT"]=args[3]}
         return prepareHostEdge(ctx,home,settings,runner)
     case "project":
         if len(args)!=2{return errors.New("invalid project worker arguments")}

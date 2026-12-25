@@ -176,8 +176,8 @@ func provisioningSettings(values,requested map[string]string)(map[string]string,
 			"DEPLOY_NETWORK": "bluegreen",
 			"CADDY_IMAGE": "caddy:2.10.2-alpine",
 			"CADDY_ACME_EMAIL": "",
-			"HTTP_PORT": "80",
-			"HTTPS_PORT": "443",
+			"HTTP_PORT": DefaultHTTPPort,
+			"HTTPS_PORT": DefaultHTTPSPort,
 		}
 		for key, value := range requested {
 			if _, ok := values[key]; !ok {

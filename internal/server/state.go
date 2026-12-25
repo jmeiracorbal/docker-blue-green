@@ -6,9 +6,12 @@ import (
     "errors"
     "fmt"
     "io"
+    "net"
     "os"
     "path/filepath"
     "syscall"
+
+    "github.com/jmeiracorbal/docker-blue-green/internal/edge"
 )
 
 const serverStatePath="/etc/bluegreen/server.json"
@@ -19,14 +22,30 @@ type serverSpec struct {
     User string `json:"deployment_user"`
     PublicKey string `json:"ci_public_key"`
     ACMEEmail string `json:"acme_email"`
+    HTTPPort string `json:"edge_http_port,omitempty"`
+    HTTPSPort string `json:"edge_https_port,omitempty"`
     Hostname string `json:"openbao_hostname,omitempty"`
     External string `json:"external_openbao,omitempty"`
     RecoveryFile string `json:"recovery_file,omitempty"`
     AdminTokenFile string `json:"admin_token_file,omitempty"`
 }
 
+// edgePorts returns the host ports of the Edge, with the defaults a server
+// uses unless an isolated environment asks otherwise.
+func (s serverSpec) edgePorts()(string,string){
+    http,https:=s.HTTPPort,s.HTTPSPort
+    if http==""{http=edge.DefaultHTTPPort}
+    if https==""{https=edge.DefaultHTTPSPort}
+    return http,https
+}
+
 func (s serverSpec) origin()string{
-    if s.Hostname!=""{return "https://"+s.Hostname}
+    if s.Hostname!=""{
+        // The public origin carries the port only when the Edge does not
+        // publish the standard HTTPS port.
+        if _,https:=s.edgePorts();https!=edge.DefaultHTTPSPort{return "https://"+net.JoinHostPort(s.Hostname,https)}
+        return "https://"+s.Hostname
+    }
     return s.External
 }
 

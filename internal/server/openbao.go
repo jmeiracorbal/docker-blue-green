@@ -46,6 +46,7 @@ func validateServerSpec(s serverSpec)error{
     if key,err:=readPublicKey(strings.NewReader(s.PublicKey));err!=nil||key!=s.PublicKey{return errors.New("invalid CI public key")}
     if s.ACMEEmail==""{return errors.New("Edge requires CADDY_ACME_EMAIL")}
     if !regexp.MustCompile(`^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+$`).MatchString(s.ACMEEmail){return errors.New("invalid ACME email")}
+    if err:=edge.ValidateHostPorts(s.HTTPPort,s.HTTPSPort);err!=nil{return err}
     if (s.External=="")== (s.Hostname=="")|| (s.RecoveryFile=="")== (s.AdminTokenFile==""){return errors.New("choose one OpenBao backend and one administrator credential file")}
     if s.External!=""{
         if _,err:=openbao.SelectHost(s.External);err!=nil{return err}
@@ -69,6 +70,8 @@ func desiredServerSpec(args []string,input io.Reader,out io.Writer,state serverS
     account:=flags.String("user",desired.User,"deployment user")
     key:=flags.String("public-key-file","","CI Ed25519 public key file")
     email:=flags.String("acme-email",desired.ACMEEmail,"shared TLS contact")
+    httpPort:=flags.String("http-port",desired.HTTPPort,"Edge host HTTP port (default 80; change only for isolated environments)")
+    httpsPort:=flags.String("https-port",desired.HTTPSPort,"Edge host HTTPS port (default 443; change only for isolated environments)")
     external:=flags.String("external-openbao",desired.External,"existing HTTPS OpenBao origin")
     domain:=flags.String("openbao-domain",desired.Hostname,"public DNS hostname OpenBao will use after provisioning")
     recovery:=flags.String("recovery-file",desired.RecoveryFile,"administrator recovery bundle")
@@ -117,11 +120,19 @@ func desiredServerSpec(args []string,input io.Reader,out io.Writer,state serverS
         desired.PublicKey=value
     }else if supplied["public-key-file"]{return desired,errors.New("CI public key file cannot be empty")}
     desired.User,desired.ACMEEmail=*account,*email
+    desired.HTTPPort,desired.HTTPSPort=*httpPort,*httpsPort
     desired.External,desired.Hostname=strings.TrimRight(*external,"/"),*domain
     desired.RecoveryFile,desired.AdminTokenFile=*recovery,*token
     if err:=validateServerSpec(desired);err!=nil{return desired,err}
     if current!=nil&&(current.User!=desired.User||current.External!=desired.External){
         return desired,errors.New("deployment account or OpenBao backend already configured differently; explicit migration required")
+    }
+    if current!=nil{
+        currentHTTP,currentHTTPS:=current.edgePorts()
+        wantHTTP,wantHTTPS:=desired.edgePorts()
+        if currentHTTP!=wantHTTP||currentHTTPS!=wantHTTPS{
+            return desired,errors.New("Edge host ports already configured differently; explicit migration required")
+        }
     }
     return desired,nil
 }
@@ -158,7 +169,7 @@ func reconcileServer(ctx context.Context,s serverSpec,out io.Writer)error{
     if err:=systemCommand(ctx,nil,"sshd","-t");err!=nil{return err}
     if err:=systemCommand(ctx,nil,"systemctl","is-active","--quiet","ssh.service","ssh.socket");err!=nil{return err}
     if err:=setup(ctx,s.User,s.PublicKey,out);err!=nil{return err}
-    if err:=asDeploymentUser(ctx,s.User,nil,out,"edge",s.ACMEEmail);err!=nil{return err}
+    if err:=asDeploymentUser(ctx,s.User,nil,out,"edge",s.ACMEEmail,s.HTTPPort,s.HTTPSPort);err!=nil{return err}
     network:=""
     if s.Hostname!=""{
         u,err:=user.Lookup(s.User)

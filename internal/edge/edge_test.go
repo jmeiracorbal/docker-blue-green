@@ -192,3 +192,20 @@ func TestProjectCannotUseAnotherProjectsNetwork(t *testing.T) {
  project.ProjectEnvFile=first
  if err=project.Ensure(ctx);err!=nil{t.Fatal(err)}
 }
+
+func TestValidateHostPorts(t *testing.T) {
+	for _, tc := range []struct {
+		http, https string
+		ok          bool
+	}{
+		{"", "", true}, {"18080", "18443", true}, {"80", "", true}, {"", "443", true},
+		{"127.0.0.1:18080", "18443", true},
+		{"443", "", false}, {"", "80", false}, {"8443", "8443", false},
+		{"0", "", false}, {"70000", "", false}, {"web", "", false}, {"", "x:443", false},
+	} {
+		err := ValidateHostPorts(tc.http, tc.https)
+		if (err == nil) != tc.ok {
+			t.Errorf("ValidateHostPorts(%q, %q) = %v, want ok=%v", tc.http, tc.https, err, tc.ok)
+		}
+	}
+}
