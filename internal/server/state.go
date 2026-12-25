@@ -6,6 +6,7 @@ import (
     "errors"
     "fmt"
     "io"
+    "net"
     "os"
     "path/filepath"
     "syscall"
@@ -39,7 +40,12 @@ func (s serverSpec) edgePorts()(string,string){
 }
 
 func (s serverSpec) origin()string{
-    if s.Hostname!=""{return "https://"+s.Hostname}
+    if s.Hostname!=""{
+        // The public origin carries the port only when the Edge does not
+        // publish the standard HTTPS port.
+        if _,https:=s.edgePorts();https!=edge.DefaultHTTPSPort{return "https://"+net.JoinHostPort(s.Hostname,https)}
+        return "https://"+s.Hostname
+    }
     return s.External
 }
 

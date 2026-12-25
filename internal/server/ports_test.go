@@ -88,3 +88,22 @@ func TestEdgeWorkerRequiresEveryArgument(t *testing.T) {
 		}
 	}
 }
+
+func TestOriginCarriesTheHTTPSPortOnlyWhenNotStandard(t *testing.T) {
+	spec := serverSpec{Hostname: "bao.example.invalid"}
+	if got := spec.origin(); got != "https://bao.example.invalid" {
+		t.Fatalf("default port must not appear in the origin, got %s", got)
+	}
+	spec.HTTPSPort = "443"
+	if got := spec.origin(); got != "https://bao.example.invalid" {
+		t.Fatalf("explicit 443 must not appear in the origin, got %s", got)
+	}
+	spec.HTTPSPort = "18443"
+	if got := spec.origin(); got != "https://bao.example.invalid:18443" {
+		t.Fatalf("custom port must be part of the origin, got %s", got)
+	}
+	external := serverSpec{External: "https://bao.example.com", HTTPSPort: "18443"}
+	if got := external.origin(); got != "https://bao.example.com" {
+		t.Fatalf("an external origin is used as given, got %s", got)
+	}
+}
