@@ -82,9 +82,14 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == release ]]; then version="$RELEASE_TAG"; fi
           bash tests/integration/test-client.sh "$RUNNER_TEMP/bluegreen-release" "$version"
 
+  # A release publishes binaries only after a whole server installs from them.
+  server-provisioning:
+    if: github.event_name == 'release'
+    uses: ./.github/workflows/test-provisioning.yml
+
   publish:
     if: github.event_name == 'release'
-    needs: [build, native-client]
+    needs: [build, native-client, server-provisioning]
     runs-on: ubuntu-latest
     permissions:
       contents: write
