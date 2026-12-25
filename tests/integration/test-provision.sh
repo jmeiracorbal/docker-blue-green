@@ -170,12 +170,18 @@ cp "$root/tests/fixtures/openbao-demo/deploy/compose.yml" "$consumer/deploy/comp
 sed -i '/^  app:$/a\    build: ..' "$consumer/deploy/compose.yml"
 printf 'FROM scratch\n' > "$consumer/Dockerfile"
 printf '%s\n' APP_TOKEN= > "$tmp/declaration.env"
+# A hosted runner may already use 80 or 443, and this test needs the Edge only
+# to be published and reachable, so it runs on high ports. A real server keeps
+# the defaults; the unit tests cover them.
+http_port=18080
+https_port=18443
 install_release() {
     local assets=$1 selected=$2
     shift 2
     sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT bash "$script" --execute-installer "$assets" \
         --server --version "$selected" --user "$account" \
-        --public-key-file "$tmp/ci-key.pub" --recovery-file "$recovery" --openbao-domain bao.localhost "$@" </dev/null
+        --public-key-file "$tmp/ci-key.pub" --recovery-file "$recovery" --openbao-domain bao.localhost \
+        --http-port "$http_port" --https-port "$https_port" "$@" </dev/null
 }
 expect_error() {
     local message=$1 output
@@ -257,17 +263,20 @@ test "$(sudo sha256sum "$bao_root/tls/ca.pem")" = "$bao_ca"
 sudo systemctl is-active --quiet bluegreen-openbao-second.service
 # The endpoint uses Caddy's locally trusted CA for the .localhost test domain.
 edge_id=$(sudo docker compose --env-file "$base/edge/.env" -f "$base/edge/compose.yml" ps -q caddy)
+# The Edge must publish exactly the requested host ports, mapped to 80 and 443.
+sudo docker port "$edge_id" 80/tcp | grep -q ":$http_port\$"
+sudo docker port "$edge_id" 443/tcp | grep -q ":$https_port\$"
 public_ca="$tmp/edge-ca.pem"
 for attempt in {1..30}; do
     if sudo docker cp "$edge_id:/data/caddy/pki/authorities/local/root.crt" "$tmp/edge-ca.root.pem" >/dev/null 2>&1 &&
         sudo install -m 0644 -o "$(id -u)" -g "$(id -g)" "$tmp/edge-ca.root.pem" "$public_ca" &&
-        curl --silent --cacert "$public_ca" --output /dev/null https://bao.localhost/v1/sys/health; then
+        curl --silent --cacert "$public_ca" --output /dev/null https://bao.localhost:$https_port/v1/sys/health; then
         break
     fi
     sleep 1
 done
 test -s "$public_ca"
-test "$(curl --silent --cacert "$public_ca" --output /dev/null --write-out '%{http_code}' https://bao.localhost/v1/sys/health)" = 404
+test "$(curl --silent --cacert "$public_ca" --output /dev/null --write-out '%{http_code}' https://bao.localhost:$https_port/v1/sys/health)" = 404
 # Test real one-use delivery and exact path validation, then import with no BAO credentials.
 first_test_code=$(sudo "$binary" server invite first | sed -n 's/^Connection code: //p')
 printf '%s\n%s\n' "$first_test_code" "$second_code" | sudo python3 "$root/tests/integration/test-openbao-enrollment.py" "$public_ca"
@@ -288,6 +297,8 @@ test ! -e "$consumer/.env"
 # Project registration has already verified authenticated readiness. Both seeded
 # objects must be readable through the real project's private socket.
 sudo runuser -u "$account" -- curl --silent --show-error --fail --unix-socket /run/bluegreen/first/openbao.sock http://openbao-proxy/v1/kv/data/projects/first/env/backend >/dev/null
+# The host ports cannot change implicitly after the Edge exists.
+expect_error "explicit migration" sudo "$binary" server configure --https-port 28443
 # Reconcile the entire host without changing identities, secret data or contracts.
 enrollment_before=$(sudo sha256sum /etc/bluegreen/openbao-host/projects/{first,second}.json /etc/bluegreen/openbao/first/{role_id,secret_id,binding})
 sudo "$binary" server configure --openbao-domain renamed.localhost --acme-email changed@example.invalid

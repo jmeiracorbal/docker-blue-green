@@ -173,16 +173,38 @@ func validateSettings(values map[string]string) error {
         return errors.New("invalid Edge network, image or ACME email")
     }
     for _,key:=range []string{"HTTP_PORT","HTTPS_PORT"} {
-        raw:=values[key]
-        if strings.Contains(raw,":"){
-            host,number,err:=net.SplitHostPort(raw)
-            if err!=nil || net.ParseIP(host)==nil{return fmt.Errorf("invalid Edge %s bind address",key)}
-            raw=number
-        }
-        port,err:=strconv.Atoi(raw)
-        if err!=nil || port<1 || port>65535 {return fmt.Errorf("invalid Edge %s",key)}
+        if err:=validatePort(key,values[key]);err!=nil{return err}
     }
     if values["HTTP_PORT"]==values["HTTPS_PORT"] {return errors.New("Edge HTTP and HTTPS host ports must differ")}
+    return nil
+}
+
+func validatePort(key,raw string) error {
+    if strings.Contains(raw,":"){
+        host,number,err:=net.SplitHostPort(raw)
+        if err!=nil || net.ParseIP(host)==nil{return fmt.Errorf("invalid Edge %s bind address",key)}
+        raw=number
+    }
+    port,err:=strconv.Atoi(raw)
+    if err!=nil || port<1 || port>65535 {return fmt.Errorf("invalid Edge %s",key)}
+    return nil
+}
+
+// Default host ports of a new Edge. They are what browsers and ACME
+// validation expect; change them only for isolated environments.
+const (
+    DefaultHTTPPort="80"
+    DefaultHTTPSPort="443"
+)
+
+// ValidateHostPorts checks a requested HTTP and HTTPS host port pair. An
+// empty value stands for the default.
+func ValidateHostPorts(httpPort,httpsPort string) error {
+    if httpPort==""{httpPort=DefaultHTTPPort}
+    if httpsPort==""{httpsPort=DefaultHTTPSPort}
+    if err:=validatePort("HTTP_PORT",httpPort);err!=nil{return err}
+    if err:=validatePort("HTTPS_PORT",httpsPort);err!=nil{return err}
+    if httpPort==httpsPort{return errors.New("Edge HTTP and HTTPS host ports must differ")}
     return nil
 }
 func encodeEnv(values map[string]string) []byte {

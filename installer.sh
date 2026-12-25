@@ -16,6 +16,7 @@ usage() {
 Usage: bash installer.sh --client [--canary | --version TAG]
        sudo bash installer.sh --server [--canary | --version TAG]
          [--user NAME] [--public-key-file FILE] [--acme-email EMAIL]
+         [--http-port PORT] [--https-port PORT]
          [--openbao-domain HOST | --external-openbao HTTPS_ORIGIN]
          [--recovery-file FILE | --admin-token-file FILE]
 
@@ -30,6 +31,9 @@ external enrollment requires a protected administrator token file.
 Use one dedicated deployment account per host. Only its SSH public key
 is required; never supply the private key. Docker access is root-equivalent.
 The server requires an ACME email on first configuration. Invite projects separately.
+The Edge publishes ports 80 and 443. Keep them on a real server: browsers and
+certificate validation expect them. --http-port and --https-port exist for
+isolated environments such as test machines, and cannot change after setup.
 Without a release flag, select the latest published stable release.
 --canary selects the most recently published prerelease (alpha, beta or RC).
 --version TAG selects an exact published release. These flags are exclusive.
@@ -282,7 +286,7 @@ ask() {
 }
 
 main() (
-    local mode= version= canary=0 account= key= email= external_openbao= openbao_domain= openbao_mode= recovery_file= admin_token_file= distro codename os arch work asset identity prefix fingerprint target
+    local mode= version= canary=0 account= key= email= http_port= https_port= external_openbao= openbao_domain= openbao_mode= recovery_file= admin_token_file= distro codename os arch work asset identity prefix fingerprint target
     while (($#)); do
         case "$1" in
             -h|--help) usage; return ;;
@@ -290,13 +294,15 @@ main() (
                 [[ -z "$mode" ]] || die "Choose exactly one installation mode"
                 mode=${1#--}; shift ;;
             --canary) canary=1; shift ;;
-            --version|--user|--public-key-file|--acme-email|--external-openbao|--openbao-domain|--recovery-file|--admin-token-file)
+            --version|--user|--public-key-file|--acme-email|--http-port|--https-port|--external-openbao|--openbao-domain|--recovery-file|--admin-token-file)
                 [[ $# -ge 2 && -n "$2" && "$2" != --* ]] || die "Missing value for $1"
                 case "$1" in
                     --version) version=$2 ;;
                     --user) account=$2 ;;
                     --public-key-file) key=$2 ;;
                     --acme-email) email=$2 ;;
+                    --http-port) http_port=$2 ;;
+                    --https-port) https_port=$2 ;;
                     --external-openbao) external_openbao=$2 ;;
                     --openbao-domain) openbao_domain=$2 ;;
                     --recovery-file) recovery_file=$2 ;;
@@ -311,7 +317,7 @@ main() (
     [[ -n "$mode" ]] || die "Specify --client or --server"
     if [[ "$mode" == client ]]; then
         [[ "$EUID" -ne 0 ]] || die "Run client installation as your normal user, without sudo"
-        [[ -z "$account$key$email$external_openbao$openbao_domain$recovery_file$admin_token_file" ]] || die "Server configuration flags require --server"
+        [[ -z "$account$key$email$http_port$https_port$external_openbao$openbao_domain$recovery_file$admin_token_file" ]] || die "Server configuration flags require --server"
         client_platform
         [[ "${HOME:-}" == /* && -d "$HOME" && "$(file_owner "$HOME")" == "$EUID" ]] || die "A user-owned home directory is required"
         target="$HOME/.local/bin/bluegreen"
@@ -416,6 +422,8 @@ main() (
     install_managed_file "$work/$asset" "$target" 0755
     local -a args=(server configure --user "$account" --public-key-file "$key")
     [[ -z "$email" ]] || args+=(--acme-email "$email")
+    [[ -z "$http_port" ]] || args+=(--http-port "$http_port")
+    [[ -z "$https_port" ]] || args+=(--https-port "$https_port")
     [[ -z "$openbao_domain" ]] || args+=(--openbao-domain "$openbao_domain")
     [[ -z "$external_openbao" ]] || args+=(--external-openbao "$external_openbao")
     [[ -z "$recovery_file" ]] || args+=(--recovery-file "$recovery_file")

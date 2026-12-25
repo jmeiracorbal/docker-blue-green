@@ -84,6 +84,8 @@ curl -fsSL https://raw.githubusercontent.com/jmeiracorbal/docker-blue-green/v0.1
   --openbao-domain bao1.example.net --recovery-file /root/bluegreen-recovery/recovery.json
 ```
 
+The Edge publishes ports 80 and 443, which browsers and certificate validation expect, so keep them on a real server. `--http-port` and `--https-port` set other host ports for isolated environments such as disposable test machines. They apply when the server is first configured; changing them afterwards requires an explicit migration.
+
 The stable and canary channels select the target version; they do not automatically replace a different installed engine. Published releases must contain the installer-compatible binary assets and `SHA256SUMS`.
 
 For a new host, the installer provisions Docker Engine, Compose and OpenSSH, then delegates host configuration to the Go CLI. Existing operational installations are preserved. Incomplete or conflicting installations and upgrades require explicit administration. The installer rejects a different installed binary before changing host packages or project settings. Native acceptance tests cover Ubuntu 24.04 AMD64 and ARM64.
