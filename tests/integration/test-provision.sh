@@ -279,7 +279,7 @@ test -s "$public_ca"
 test "$(curl --silent --cacert "$public_ca" --output /dev/null --write-out '%{http_code}' https://bao.localhost:$https_port/v1/sys/health)" = 404
 # Test real one-use delivery and exact path validation, then import with no BAO credentials.
 first_test_code=$(sudo "$binary" server invite first | sed -n 's/^Connection code: //p')
-printf '%s\n%s\n' "$first_test_code" "$second_code" | sudo python3 "$root/tests/integration/test-openbao-enrollment.py" "$public_ca"
+printf '%s\n%s\n' "$first_test_code" "$second_code" | sudo python3 "$root/tests/integration/test-openbao-enrollment.py" "$public_ca" "$https_port"
 printf '%s\n' "$first_code" | SSL_CERT_FILE="$public_ca" "$binary" configure --dir "$consumer" --project first \
     --host app.localhost --service app --port 80 \
     --registry-host ghcr.io --registry-repository ci/first --registry-username ci \

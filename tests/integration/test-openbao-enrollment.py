@@ -13,7 +13,7 @@ context = ssl.create_default_context(cafile=str(base / "first" / "ca.pem"))
 origin = "https://127.0.0.1:8200"
 public_context = ssl.create_default_context(cafile=sys.argv[1])
 codes = dict(zip(("first", "second"), sys.stdin.read().splitlines()))
-public_origin = "https://bao.localhost"
+public_origin = "https://bao.localhost:" + sys.argv[2]
 
 
 def request(path, body=None, token=None, public=False):
