@@ -4,3 +4,6 @@
 deploy/infrastructure/caddy/routes/*.caddy
 .bluegreen/
 .bluegreen-dist/
+
+__pycache__/
+*.py[cod]

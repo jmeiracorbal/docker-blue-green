@@ -53,10 +53,12 @@ func Run(args []string, out io.Writer) error {
 			if *archive != "" { return deploy.RemoteEnvironmentFailure() }
 			return err
 		}
-		c.BundleArchive, c.ExpectedBundle = *archive, *digest
-		if err := c.Deploy(context.Background(), r); err != nil {
-			return err
+		if *archive != "" {
+			err = c.DeployArchive(context.Background(), r, *archive, *digest)
+		} else {
+			err = c.Deploy(context.Background(), r)
 		}
+		if err != nil { return err }
 		fmt.Fprintf(out, "Release %s is active for %s\n", r.Version, r.Project)
 		return nil
 	case "rollback", "recover":

@@ -16,7 +16,7 @@ import (
 // PackBundle packages only deploy/ and returns the existing content-addressed
 // identity (paths, ordinary permission bits, and bytes), independently of
 // the tar/gzip representation. No owner or group identity is transported.
-func PackBundle(root, output string) (string, error) {
+func PackBundle(root, output string) (identity string, result error) {
 	root, err := filepath.Abs(root)
 	if err != nil {
 		return "", err
@@ -37,7 +37,11 @@ func PackBundle(root, output string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer os.Remove(file.Name())
+	defer func() {
+		if err := os.Remove(file.Name()); err != nil && !errors.Is(err, os.ErrNotExist) {
+			result = errors.Join(result, err)
+		}
+	}()
 	gz := gzip.NewWriter(file)
 	tw := tar.NewWriter(gz)
 	err = filepath.WalkDir(filepath.Join(root, "deploy"), func(p string, d os.DirEntry, walkErr error) error {

@@ -37,6 +37,13 @@ func (f *Failure) Error() string {
 	return string(data)
 }
 
+// Is preserves the public cancellation contract without retaining an unsafe
+// process error or exposing its output through Unwrap.
+func (f *Failure) Is(target error) bool {
+	return (target == context.DeadlineExceeded && f.Kind == "timeout") ||
+		(target == context.Canceled && f.Kind == "canceled")
+}
+
 func safeFailure(ctx context.Context, phase, operation, kind, explanation string, err error) *Failure {
 	f := &Failure{Phase:phase, Operation:operation, Kind:kind, Explanation:explanation}
 	var process *exec.ExitError
@@ -44,13 +51,13 @@ func safeFailure(ctx context.Context, phase, operation, kind, explanation string
 		code := process.ExitCode()
 		f.ExitCode = &code
 	}
-	if ctx != nil {
-		switch ctx.Err() {
-		case context.DeadlineExceeded:
-			f.Kind, f.Explanation = "timeout", "operation exceeded its deadline"
-		case context.Canceled:
-			f.Kind, f.Explanation = "canceled", "operation was canceled"
-		}
+	var contextErr error
+	if ctx != nil { contextErr = ctx.Err() }
+	switch {
+	case errors.Is(contextErr, context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded):
+		f.Kind, f.Explanation = "timeout", "operation exceeded its deadline"
+	case errors.Is(contextErr, context.Canceled) || errors.Is(err, context.Canceled):
+		f.Kind, f.Explanation = "canceled", "operation was canceled"
 	}
 	return f
 }
@@ -76,7 +83,7 @@ func (c Controller) composeFailure(ctx context.Context, root, compose string, r 
 		}
 	}
 	f := safeFailure(ctx, phase, operation, "indeterminate", "Docker Compose operation failed; cause could not be established", err)
-	if inspect && operation == "up" && ctx.Err() == nil {
+	if inspect && operation == "up" && f.Kind != "timeout" && f.Kind != "canceled" && ctx.Err() == nil {
 		inspectionCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		f.Services = c.inspectFailedServices(inspectionCtx, root, compose, r, slot)

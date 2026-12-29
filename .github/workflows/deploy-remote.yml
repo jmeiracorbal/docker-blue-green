@@ -185,7 +185,7 @@ jobs:
               ssh -i "$RUNNER_TEMP/bluegreen-ssh/key" -o UserKnownHostsFile="$RUNNER_TEMP/bluegreen-ssh/known_hosts" -o StrictHostKeyChecking=yes -p "$SSH_PORT" \
                 "$SSH_USER@$SSH_HOST" \
                 "cd '$remote_dir' && install -d -m 700 .registry && DOCKER_CONFIG=\$PWD/.registry docker login '$registry_host' --username '$OCI_REGISTRY_PULL_USERNAME' --password-stdin" >/dev/null 2>&1 || {
-                  printf '%s\n' '{"phase":"preflight","operation":"registry_login","kind":"indeterminate","explanation":"OCI registry login failed"}' >&2
+                  echo "OCI registry authentication failed" >&2
                   exit 1
                 }
           fi
@@ -207,7 +207,7 @@ jobs:
           if [[ -f "$RUNNER_TEMP/bluegreen-ssh/transfer-started" ]]; then
             ssh -i "$RUNNER_TEMP/bluegreen-ssh/key" -o UserKnownHostsFile="$RUNNER_TEMP/bluegreen-ssh/known_hosts" -o StrictHostKeyChecking=yes -p "$SSH_PORT" \
               "$SSH_USER@$SSH_HOST" \
-              "cd '.local/share/docker-blue-green/$DEPLOY_PROJECT' && rm -f .incoming/deploy.tgz .incoming/release.json && rm -rf .registry" || cleanup_status=$?
+              "cd '.local/share/docker-blue-green/$DEPLOY_PROJECT' && rm -rf .registry && rm -f .incoming/deploy.tgz .incoming/release.json && if test -d .incoming; then rmdir .incoming; fi" || cleanup_status=$?
           fi
           if [[ -d "$RUNNER_TEMP/bluegreen-ssh" ]]; then
             rm -f "$RUNNER_TEMP/bluegreen-ssh/key" "$RUNNER_TEMP/bluegreen-ssh/known_hosts" "$RUNNER_TEMP/bluegreen-ssh/transfer-started"

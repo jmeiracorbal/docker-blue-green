@@ -99,8 +99,6 @@ type Controller struct {
 	SecretOverlay string
 	Automatic bool
 	ExpectedActiveHash string
-	BundleArchive string
-	ExpectedBundle string
 }
 
 var projectPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,62}$`)
@@ -365,11 +363,25 @@ func validateReleaseContract(sourceRoot string, r Release) (config.Document, err
     return cfg, nil
 }
 
-func (c Controller) Deploy(ctx context.Context, r Release) (result error) {
-	c = c.defaults()
-	if (c.BundleArchive == "") != (c.ExpectedBundle == "") || (c.BundleArchive != "" && (c.Automatic || !bundleIDPattern.MatchString(c.ExpectedBundle))) {
+// Deploy takes its source from the local deployment contract, or the committed
+// bundle when invoked by automatic secret reconciliation.
+func (c Controller) Deploy(ctx context.Context, r Release) error {
+	return c.deploy(ctx, r, nil)
+}
+
+type archiveInput struct { path, digest string }
+
+// DeployArchive explicitly selects an authenticated archive; an invalid or
+// unavailable archive can never select the local deployment directory.
+func (c Controller) DeployArchive(ctx context.Context, r Release, archive, digest string) error {
+	if archive == "" || !bundleIDPattern.MatchString(digest) || c.Automatic {
 		return errors.New("archive deployment requires an explicit valid bundle digest")
 	}
+	return c.deploy(ctx, r, &archiveInput{archive, digest})
+}
+
+func (c Controller) deploy(ctx context.Context, r Release, incoming *archiveInput) (result error) {
+	c = c.defaults()
 	if err := Validate(r); err != nil {
 		return err
 	}
@@ -385,33 +397,56 @@ func (c Controller) Deploy(ctx context.Context, r Release) (result error) {
 	}
 	if c.Automatic && (s.AutoReconcilePaused || s.ActiveHash != c.ExpectedActiveHash) { return nil }
 
-	var prepared string
-	var cfg config.Document
-	var snapshot *secretSnapshot
-	if c.BundleArchive != "" {
-		prerequisites, err := c.remotePrerequisites(ctx, root, r)
-		if err != nil {
-			return err
-		}
-		prepared, err = prepareArchiveBundle(root, c.BundleArchive, c.ExpectedBundle)
+	var prepared, sourceRoot, bundleID string
+	var prerequisites remotePrerequisites
+	switch {
+	case incoming != nil:
+		prerequisites, err = c.remotePrerequisites(ctx, root, r)
+		if err != nil { return err }
+		prepared, err = prepareArchiveBundle(root, incoming.path, incoming.digest)
 		if err != nil {
 			kind := "archive_integrity"
 			if errors.Is(err, syscall.ENOSPC) { kind = "storage" }
 			if errors.Is(err, os.ErrPermission) { kind = "permissions" }
 			return safeFailure(ctx, "preflight", "receive_bundle", kind, "deployment archive could not be safely received and verified", err)
 		}
+		bundleID = incoming.digest
+		sourceRoot = prepared
+	case c.Automatic:
+		bundleID = s.ActiveBundle
+		sourceRoot, err = bundleDirectory(root, bundleID)
+		if err != nil { return err }
+	default:
+		prepared, bundleID, err = prepareDeploymentBundle(root, root, "")
+		if err != nil { return fmt.Errorf("prepare immutable release bundle: %w", err) }
+		sourceRoot = prepared
+	}
+	if prepared != "" {
 		defer func() {
 			if err := removePreparedBundle(prepared); err != nil {
 				result = errors.Join(result, safeFailure(ctx, "preflight", "cleanup_bundle", "storage", "temporary bundle could not be removed", err))
 			}
 		}()
-		cfg, snapshot, err = c.preflightRemote(ctx, root, prepared, r, otherSlot(s.ActiveSlot), prerequisites)
-		if err != nil {
-			return err
+	}
+	cfg, err := validateReleaseContract(sourceRoot, r)
+	if err != nil {
+		if incoming != nil {
+			return safeFailure(ctx, "preflight", "release_contract", "configuration", "received project contract differs from the release manifest or is invalid", err)
 		}
+		return err
+	}
+	if incoming != nil {
+		if err := c.preflightRemote(ctx, root, sourceRoot, r, otherSlot(s.ActiveSlot), prerequisites); err != nil { return err }
+	}
+	snapshot, err := c.loadSecrets(ctx, sourceRoot, r)
+	if err != nil {
+		if incoming != nil {
+			return safeFailure(ctx, "preflight", "secret_references", "secrets", "declared OpenBao references could not be resolved", err)
+		}
+		return fmt.Errorf("resolve OpenBao secrets: %w", err)
 	}
 	// Explicit recovery remains independent of the incoming release.
-	// A remote deployment first completes its non-mutating preflight.
+	// Every deployment validates its immutable source before recovery.
 	if err := c.recoverTransition(ctx, root, dir, r.Project, &s, prepared); err != nil { return err }
 	if s.ActiveVersion != "" {
 		if _, err := retainedSlotRoot(root, s.active(r.Project)); err != nil { return err }
@@ -419,38 +454,22 @@ func (c Controller) Deploy(ctx context.Context, r Release) (result error) {
 	if s.PreviousVersion != "" {
 		if _, err := retainedSlotRoot(root, s.previous(r.Project)); err != nil { return err }
 	}
-    // A pre-journal error may leave staged artifacts. Use persisted state,
-    // never the in-memory state, to decide whether pruning is safe.
-    defer func() {
-        if result == nil { return }
-        persisted, err := readState(dir)
-        if err != nil { result = errors.Join(result, err); return }
-        if persisted.Pending == nil && persisted.Phase == "" {
-            result = errors.Join(result, pruneRetainedState(root, persisted, ""))
-        }
-    }()
-	sourceRoot := root
-	bundleID := ""
-	if c.Automatic {
-		sourceRoot, err = bundleDirectory(root,s.ActiveBundle)
-		if err != nil { return err }
-		bundleID = s.ActiveBundle
-	} else {
-		if prepared != "" {
-			sourceRoot, _, err = publishDeploymentBundle(root, prepared, c.ExpectedBundle)
-			bundleID = c.ExpectedBundle
-		} else {
-			sourceRoot, bundleID, err = stageDeploymentBundle(root)
+	// Prune only using persisted stable state, never an in-memory transition.
+	defer func() {
+		if result == nil { return }
+		persisted, err := readState(dir)
+		if err != nil { result = errors.Join(result, err); return }
+		if persisted.Pending == nil && persisted.Phase == "" {
+			result = errors.Join(result, pruneRetainedState(root, persisted, ""))
 		}
-		if err != nil { return fmt.Errorf("retain immutable release bundle: %w",err) }
+	}()
+	if prepared != "" {
+		sourceRoot, _, err = publishDeploymentBundle(root, prepared, bundleID)
+		if err != nil { return fmt.Errorf("retain immutable release bundle: %w", err) }
 	}
 	app := filepath.Join(sourceRoot,"deploy","compose.yml")
 	infra := filepath.Join(sourceRoot,"deploy","infrastructure","compose.yml")
 	if _,err=os.Stat(infra);errors.Is(err,os.ErrNotExist){infra=""}else if err!=nil{return err}
-	if prepared == "" {
-		cfg, err = validateReleaseContract(sourceRoot, r)
-		if err != nil { return err }
-	}
 	lifecycleHash,err:=lifecycleFingerprint(cfg.Lifecycle)
 	if err!=nil{return err}
 	if s.ActiveVersion==r.Version {
@@ -463,10 +482,6 @@ func (c Controller) Deploy(ctx context.Context, r Release) (result error) {
 		if s.ActiveBundle!=bundleID {
 			return errors.New("active release Compose changed; publish a new version before deployment")
 		}
-	}
-	if prepared == "" {
-		snapshot, err = c.loadSecrets(ctx, sourceRoot, r)
-		if err != nil { return fmt.Errorf("resolve OpenBao secrets: %w", err) }
 	}
 	revision := ""
 	if snapshot != nil { revision = snapshot.revision }

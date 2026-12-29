@@ -27,3 +27,13 @@ func TestComposeFailureIsStructuredAndDoesNotExposeProcessOutput(t *testing.T){
 	if strings.Contains(err.Error(),"SYNTHETIC_SECRET")||f.Phase!="infrastructure"||f.Kind!="startup"||f.Operation!="up"||f.ExitCode==nil||*f.ExitCode!=17{t.Fatalf("unsafe or incorrect diagnostic: %v",err)}
 	if !runner.inspected||len(f.Services)!=1||f.Services[0].Service!="database"||f.Services[0].ExitCode!=1{t.Fatalf("missing service evidence: %v",err)}
 }
+
+func TestFailurePreservesContextIdentityWithoutLeakingCause(t *testing.T) {
+	for _, cause := range []error{context.DeadlineExceeded, context.Canceled} {
+		err := safeFailure(context.Background(), "application", "run", "indeterminate", "failed",
+			errors.Join(cause, errors.New("SYNTHETIC_SECRET_MUST_NOT_LEAK")))
+		if !errors.Is(err, cause) || strings.Contains(err.Error(), "SYNTHETIC_SECRET") || errors.Unwrap(err) != nil {
+			t.Fatalf("unsafe or lost context identity: %v", err)
+		}
+	}
+}

@@ -44,18 +44,9 @@ func BundleDigest(sourceRoot string) (string, error) {
     return hashBundleTree(path)
 }
 
-func stageDeploymentBundle(root string) (string, string, error) {
-    temp, id, err := prepareDeploymentBundle(root, root, "")
-    if err != nil { return "", "", err }
-    defer removePreparedBundle(temp)
-    dest, _, err := publishDeploymentBundle(root, temp, id)
-    if err != nil { return "", "", err }
-    return dest, id, nil
-}
-
 // prepareDeploymentBundle copies and verifies a bundle before publishing it.
 // Migration uses the same storage path and hash algorithm as normal deploys.
-func prepareDeploymentBundle(root, sourceRoot, expected string) (string, string, error) {
+func prepareDeploymentBundle(root, sourceRoot, expected string) (prepared, identity string, result error) {
     source := filepath.Join(sourceRoot, "deploy")
     info, err := os.Lstat(source)
     if err != nil { return "", "", err }
@@ -65,7 +56,7 @@ func prepareDeploymentBundle(root, sourceRoot, expected string) (string, string,
     temp, err := newPreparedBundle(root)
     if err != nil { return "", "", err }
     complete := false
-    defer func() { if !complete { _ = removePreparedBundle(temp) } }()
+    defer func() { if !complete { result = errors.Join(result, removePreparedBundle(temp)) } }()
     if err := copyBundleTree(source, filepath.Join(temp, "deploy")); err != nil { return "", "", err }
     if err := syncDirectory(temp); err != nil { return "", "", err }
     id, err := BundleDigest(temp)
@@ -132,7 +123,6 @@ func copyBundleTree(src,dest string) error {
             dirs=append(dirs,struct{path string; mode os.FileMode}{path:target,mode:info.Mode().Perm()})
             return nil
         }
-        if !info.Mode().IsRegular(){return fmt.Errorf("unsupported deployment bundle entry: %s",path)}
         sourceFile,err:=os.Open(path)
         if err!=nil{return err}
         targetFile,err:=os.OpenFile(target,os.O_CREATE|os.O_EXCL|os.O_WRONLY,0600)
@@ -166,7 +156,6 @@ func hashBundleTree(src string)(string,error){
             writeBundleHeader(h,"dir",rel,info.Mode().Perm(),0)
             return nil
         }
-        if !info.Mode().IsRegular(){return fmt.Errorf("nonregular deployment bundle entry: %s",path)}
         writeBundleHeader(h,"file",rel,info.Mode().Perm(),info.Size())
         f,err:=os.Open(path)
         if err!=nil{return err}
@@ -213,6 +202,7 @@ func pruneDeploymentBundles(root string,s State,protected string)error{
 // removePreparedBundle only operates on an engine-owned temporary or newly
 // published, unreferenced tree. Source directory permissions may be read-only.
 func removePreparedBundle(path string) error {
+    if path == "" { return errors.New("empty prepared bundle path") }
     if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) { return nil } else if err != nil { return err }
     if err := filepath.WalkDir(path, func(p string, d os.DirEntry, err error) error {
         if err != nil { return err }

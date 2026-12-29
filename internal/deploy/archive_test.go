@@ -87,8 +87,15 @@ func TestArchiveDeployDoesNotUseMutableSource(t *testing.T) {
 	id, err := PackBundle(source,archive)
 	if err != nil { t.Fatal(err) }
 	if err := os.RemoveAll(filepath.Join(root,"deploy")); err != nil { t.Fatal(err) }
-	c := Controller{Root:root,EnvFile:filepath.Join(root,".env"),Runner:&remoteTestRunner{},BundleArchive:archive,ExpectedBundle:id}
-	if err := c.Deploy(context.Background(),release("v1")); err != nil { t.Fatal(err) }
+	c := Controller{Root:root,EnvFile:filepath.Join(root,".env"),Runner:&remoteTestRunner{}}
+	if err := c.DeployArchive(context.Background(),release("v1"),archive,id); err != nil { t.Fatal(err) }
 	state,err := readState(filepath.Join(root,".bluegreen"))
 	if err != nil || state.ActiveBundle != id { t.Fatalf("wrong retained bundle: %+v %v",state,err) }
+}
+
+func TestArchiveFailureNeverFallsBackToLocalContract(t *testing.T) {
+	root := testRoot(t)
+	c := Controller{Root:root,Runner:&fakeRunner{}}
+	if err := c.DeployArchive(context.Background(),release("v1"),"",strings.Repeat("a",64)); err == nil { t.Fatal("invalid archive selected local source") }
+	if _, err := os.Stat(filepath.Join(root,".bluegreen","state.json")); !os.IsNotExist(err) { t.Fatal("invalid archive changed state") }
 }

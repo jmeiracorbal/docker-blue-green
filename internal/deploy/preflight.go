@@ -11,7 +11,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/jmeiracorbal/docker-blue-green/internal/config"
+	"gopkg.in/yaml.v3"
 )
 
 type remotePrerequisites struct {
@@ -63,6 +63,7 @@ type resolvedResource struct {
 type resolvedMount struct {
 	Type     string `json:"type"`
 	Source   string `json:"source"`
+	Target   string `json:"target"`
 	ReadOnly bool   `json:"read_only"`
 	Bind struct {
 		CreateHostPath bool `json:"create_host_path"`
@@ -88,49 +89,53 @@ func sortedKeys[V any](m map[string]V) []string {
 	return keys
 }
 
-// preflightRemote checks the extracted, digest-verified source before recovery,
-// Edge reconciliation, secret snapshot writes or any Docker mutation. The
-// resulting secret snapshot is kept in memory and used by the deployment.
-func (c Controller) preflightRemote(ctx context.Context, root, source string, r Release, slot string, p remotePrerequisites) (config.Document, *secretSnapshot, error) {
-	cfg, err := validateReleaseContract(source, r)
-	if err != nil {
-		return cfg, nil, safeFailure(ctx, "preflight", "release_contract", "configuration", "received project contract differs from the release manifest or is invalid", err)
-	}
-	for _, spec := range []struct{path, slot string}{
-		{filepath.Join(source,"deploy","compose.yml"), slot},
-		{filepath.Join(source,"deploy","infrastructure","compose.yml"), "blue"},
-	} {
-		if _, err := os.Stat(spec.path); errors.Is(err, os.ErrNotExist) && spec.slot == "blue" && filepath.Base(filepath.Dir(spec.path)) == "infrastructure" { continue } else if err != nil {
-			return cfg, nil, safeFailure(ctx, "preflight", "compose_file", "configuration", "required Compose file is unavailable", err)
+// preflightRemote resolves the infrastructure first so application dependencies
+// can refer to resources explicitly created by that infrastructure.
+func (c Controller) preflightRemote(ctx context.Context, root, source string, r Release, slot string, p remotePrerequisites) error {
+	infra := filepath.Join(source, "deploy", "infrastructure", "compose.yml")
+	provided := map[string]map[string]bool{"network": {}, "volume": {}}
+	if _, err := os.Stat(infra); err == nil {
+		model, err := c.resolveComposeModel(ctx, root, infra, r, "blue")
+		if err != nil { return err }
+		if err := c.checkResolvedCompose(ctx, root, source, infra, r, "blue", p, model, nil); err != nil { return err }
+		for _, group := range []struct{kind string; resources map[string]resolvedResource}{
+			{"network", model.Networks}, {"volume", model.Volumes},
+		} {
+			for _, resource := range group.resources {
+				if !resource.External && resource.Name != "" { provided[group.kind][resource.Name] = true }
+			}
 		}
-		if err := c.checkComposeModel(ctx, root, source, spec.path, r, spec.slot, p); err != nil {
-			return cfg, nil, err
-		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return safeFailure(ctx, "preflight", "compose_file", "configuration", "required Compose file is unavailable", err)
 	}
-	snapshot, err := c.loadSecrets(ctx, source, r)
-	if err != nil {
-		return cfg, nil, safeFailure(ctx, "preflight", "secret_references", "secrets", "declared OpenBao references could not be resolved", err)
-	}
-	return cfg, snapshot, nil
+	app := filepath.Join(source, "deploy", "compose.yml")
+	model, err := c.resolveComposeModel(ctx, root, app, r, slot)
+	if err != nil { return err }
+	return c.checkResolvedCompose(ctx, root, source, app, r, slot, p, model, provided)
 }
 
-func (c Controller) checkComposeModel(ctx context.Context, root, source, compose string, r Release, slot string, p remotePrerequisites) error {
-	env := c.environment(r, slot)
-	raw, err := c.Runner.Output(ctx, root, env, "docker", c.composeArgs(compose, "config", "--format", "json")...)
-	if err != nil {
-		return safeFailure(ctx, "preflight", "compose_config", "configuration", "Compose could not resolve the remote configuration", err)
-	}
+func (c Controller) resolveComposeModel(ctx context.Context, root, compose string, r Release, slot string) (resolvedCompose, error) {
 	var model resolvedCompose
-	if err := json.Unmarshal([]byte(raw), &model); err != nil || model.Services == nil {
-		return safeFailure(ctx, "preflight", "compose_config", "configuration", "resolved Compose configuration is invalid", err)
+	raw, err := c.Runner.Output(ctx, root, c.environment(r, slot), "docker", c.composeArgs(compose, "config", "--format", "json")...)
+	if err != nil {
+		return model, safeFailure(ctx, "preflight", "compose_config", "configuration", "Compose could not resolve the remote configuration", err)
 	}
+	if err := json.Unmarshal([]byte(raw), &model); err != nil || model.Services == nil {
+		return model, safeFailure(ctx, "preflight", "compose_config", "configuration", "resolved Compose configuration is invalid", err)
+	}
+	return model, nil
+}
+
+func (c Controller) checkResolvedCompose(ctx context.Context, root, source, compose string, r Release, slot string, p remotePrerequisites, model resolvedCompose, provided map[string]map[string]bool) error {
+	env := c.environment(r, slot)
 	for _, group := range []struct{kind string; resources map[string]resolvedResource}{
 		{"network",model.Networks}, {"volume",model.Volumes},
 	} {
 		for _, name := range sortedKeys(group.resources) {
 			resource := group.resources[name]
 			if !resource.External { continue } // Compose owns creation.
-			if group.kind == "network" && resource.Name == p.ingressNetwork { continue } // Edge owns creation.
+			if resource.Name != "" && group.kind == "network" && resource.Name == p.ingressNetwork { continue } // Edge owns creation.
+			if provided[group.kind][resource.Name] { continue } // Infrastructure owns creation.
 			if resource.Name == "" {
 				return safeFailure(ctx, "preflight", group.kind+"_inspect", "configuration", "external resource has no resolved name", nil)
 			}
@@ -170,7 +175,9 @@ func (c Controller) checkComposeModel(ctx context.Context, root, source, compose
 				rel, relErr := filepath.Rel(source, mount.Source)
 				outside := relErr == nil && (rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)))
 				if errors.Is(err,os.ErrNotExist) && outside && mount.Bind.CreateHostPath && !mount.ReadOnly {
-					continue
+					explicit, declarationErr := explicitlyCreatesBind(compose, name, mount.Target)
+					if declarationErr != nil { return fail("configuration", "bind creation declaration could not be verified", declarationErr) }
+					if explicit { continue }
 				}
 				kind := "configuration"
 				if errors.Is(err,os.ErrPermission) { kind = "permissions" }
@@ -183,6 +190,26 @@ func (c Controller) checkComposeModel(ctx context.Context, root, source, compose
 		}
 	}
 	return nil
+}
+
+// Compose normalizes short syntax to create_host_path=true. Only an explicit
+// long-form declaration authorizes creating a missing host directory.
+func explicitlyCreatesBind(compose, service, target string) (bool, error) {
+	data, err := os.ReadFile(compose)
+	if err != nil { return false, err }
+	var doc struct { Services map[string]struct { Volumes []yaml.Node `yaml:"volumes"` } `yaml:"services"` }
+	if err := yaml.Unmarshal(data, &doc); err != nil { return false, err }
+	for _, node := range doc.Services[service].Volumes {
+		if node.Kind != yaml.MappingNode { continue }
+		var mount struct {
+			Type string `yaml:"type"`
+			Target string `yaml:"target"`
+			Bind struct { CreateHostPath bool `yaml:"create_host_path"` } `yaml:"bind"`
+		}
+		if err := node.Decode(&mount); err != nil { return false, err }
+		if mount.Type == "bind" && mount.Target == target && mount.Bind.CreateHostPath { return true, nil }
+	}
+	return false, nil
 }
 
 // Only reject when the numeric identity and ordinary mode bits establish the
