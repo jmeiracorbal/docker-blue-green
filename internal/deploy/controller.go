@@ -155,8 +155,6 @@ func Validate(r Release) error {
 		}
 		if !rt.Shared {
             if _,ok:=r.Images[rt.Service];!ok{return fmt.Errorf("route for %q has no image",rt.Service)}
-        }else if _,ok:=r.Images[rt.Service];ok {
-            return fmt.Errorf("shared ingress %q cannot target a versioned application image",rt.Host)
         }
 		if rt.Port < 1 || rt.Port > 65535 {
 			return fmt.Errorf("invalid route port %d", rt.Port)

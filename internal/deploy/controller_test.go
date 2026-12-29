@@ -245,6 +245,13 @@ func TestReleaseSharedIngressIsNotAnApplicationImage(t *testing.T){
  if err:=Validate(r);err==nil{t.Fatal("accepted unversioned route as an app")}
 }
 
+func TestSharedIngressMayTargetAnInfrastructureServiceBuiltFromTheRepository(t *testing.T){
+ r:=release("v1")
+ r.Images["gateway"]="ghcr.io/example/gateway@sha256:"+strings.Repeat("c",64)
+ r.Routes=append(r.Routes,Route{Host:"gateway.example.com",Service:"gateway",Port:4000,Shared:true})
+ if err:=Validate(r);err!=nil{t.Fatal(err)}
+}
+
 func TestTwoProjectsShareOneEdgeAndPreserveIndependentRoutes(t *testing.T){
     parent:=t.TempDir()
     t.Setenv("DEPLOY_NETWORK","shared-test-edge")
