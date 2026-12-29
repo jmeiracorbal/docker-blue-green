@@ -40,7 +40,7 @@ func TestLifecycleRunsBeforeStartAndBeforeCutover(t *testing.T) {
     controller:=Controller{Root:root,Runner:runner}
     if err:=controller.Deploy(context.Background(),release("v1"));err!=nil{t.Fatal(err)}
     migrate:=callIndex(runner.calls,"--entrypoint python api manage.py migrate --noinput")
-    up:=callIndex(runner.calls,"up -d --no-build")
+    up:=callIndex(runner.calls,"deploy/compose.yml up -d --no-build")
     health:=callIndex(runner.calls,"docker inspect --format")
     guard:=callIndex(runner.calls,"--entrypoint /app/verify api --readiness")
     switchTraffic:=callIndex(runner.calls,"caddy reload")
@@ -180,11 +180,126 @@ func (r *blockingLifecycleRunner) Run(ctx context.Context, _ string, _ []string,
 func TestLifecycleEnforcesPerStepTimeout(t *testing.T) {
     root:=testRoot(t)
     c:=Controller{Root:root,Runner:&blockingLifecycleRunner{}}
-    err:=c.runLifecycle(context.Background(),root,filepath.Join(root,"deploy","compose.yml"),
+    err:=c.runLifecycle(context.Background(),root,filepath.Join(root,"deploy","compose.yml"),"",nil,
         release("v1"),"green","before_switch",[]config.LifecycleStep{{
             Service:"api",Entrypoint:"/app/check",TimeoutSeconds:1,
         }})
     if !errors.Is(err,context.DeadlineExceeded) {
         t.Fatalf("lifecycle step did not honor timeout: %v",err)
     }
+}
+
+// infrastructureMigrationFixture adds a shared service built from the
+// repository and runs it once before the new slot starts.
+func infrastructureMigrationFixture(t *testing.T, root string) Release {
+    t.Helper()
+    compose:="name: \"${PROJECT_NAME}-infrastructure\"\nservices:\n  postgres:\n    image: postgres:17-alpine\n  migrate:\n    image: \"${MIGRATE_IMAGE}\"\n    build:\n      context: ../..\n      dockerfile: Dockerfile\n"
+    if err:=os.WriteFile(filepath.Join(root,"deploy","infrastructure","compose.yml"),[]byte(compose),0644);err!=nil{t.Fatal(err)}
+    if err:=os.WriteFile(filepath.Join(root,"Dockerfile"),[]byte("FROM scratch\n"),0644);err!=nil{t.Fatal(err)}
+    cfg,err:=config.Load(root)
+    if err!=nil{t.Fatal(err)}
+    cfg.Lifecycle=&config.Lifecycle{BeforeStart:[]config.LifecycleStep{{
+        Service:"migrate",Entrypoint:"alembic",Args:[]string{"upgrade","head"},TimeoutSeconds:120,
+    }}}
+    if err:=testfixture.WriteDocument(root,cfg);err!=nil{t.Fatal(err)}
+    r:=release("v1")
+    r.Images["migrate"]="ghcr.io/example/migrate@sha256:"+strings.Repeat("b",64)
+    return r
+}
+
+func TestInfrastructureImageRunsOnceBeforeTheNewSlotStarts(t *testing.T) {
+    root:=testRoot(t)
+    r:=infrastructureMigrationFixture(t,root)
+    runner:=&fakeRunner{}
+    if err:=(Controller{Root:root,Runner:runner}).Deploy(context.Background(),r);err!=nil{t.Fatal(err)}
+    pull:=callIndex(runner.calls,"infrastructure/compose.yml pull migrate")
+    infra:=callIndex(runner.calls,"infrastructure/compose.yml up -d --no-build --wait --wait-timeout 120 postgres")
+    run:=callIndex(runner.calls,"infrastructure/compose.yml run --rm --no-deps -T --pull never --entrypoint alembic migrate upgrade head")
+    up:=callIndex(runner.calls,"deploy/compose.yml up -d --no-build")
+    if infra<0||pull<0||run<0||up<0||!(pull<infra&&infra<run&&run<up) {
+        t.Fatalf("infrastructure image must be pulled, the infrastructure started, then the step run, all before the slot: %v",runner.calls)
+    }
+}
+
+func TestInfrastructureMigrationFailureAbortsBeforeTheSlotStarts(t *testing.T) {
+    root:=testRoot(t)
+    r:=infrastructureMigrationFixture(t,root)
+    runner:=&fakeRunner{failOn:"--entrypoint alembic migrate"}
+    err:=(Controller{Root:root,Runner:runner}).Deploy(context.Background(),r)
+    if err==nil||!strings.Contains(err.Error(),"before_start")||!strings.Contains(err.Error(),"migrate") {
+        t.Fatalf("expected before_start failure for the infrastructure service: %v",err)
+    }
+    if callIndex(runner.calls,"deploy/compose.yml up -d --no-build")>=0 {t.Fatalf("slot started after a failed migration: %v",runner.calls)}
+}
+
+func TestReleaseWithoutTheInfrastructureImageIsRejected(t *testing.T) {
+    root:=testRoot(t)
+    infrastructureMigrationFixture(t,root)
+    err:=(Controller{Root:root,Runner:&fakeRunner{}}).Deploy(context.Background(),release("v1"))
+    if err==nil||!strings.Contains(err.Error(),"migrate") {
+        t.Fatalf("release without the built infrastructure image must fail: %v",err)
+    }
+}
+
+func TestInfrastructureStartLeavesOutServicesThatLifecycleRunsOnce(t *testing.T) {
+    root:=testRoot(t)
+    r:=infrastructureMigrationFixture(t,root)
+    runner:=&fakeRunner{}
+    if err:=(Controller{Root:root,Runner:runner}).Deploy(context.Background(),r);err!=nil{t.Fatal(err)}
+    for _,call:=range runner.calls {
+        if strings.Contains(call,"infrastructure/compose.yml up") && strings.Contains(call,"migrate") {
+            t.Fatalf("a service run once by lifecycle must not be started with the infrastructure: %s",call)
+        }
+    }
+}
+
+func TestInfrastructureWithOnlyARunOnceServiceStartsNothing(t *testing.T) {
+    root:=testRoot(t)
+    r:=infrastructureMigrationFixture(t,root)
+    compose:="name: \"${PROJECT_NAME}-infrastructure\"\nservices:\n  migrate:\n    image: \"${MIGRATE_IMAGE}\"\n    build:\n      context: ../..\n"
+    if err:=os.WriteFile(filepath.Join(root,"deploy","infrastructure","compose.yml"),[]byte(compose),0644);err!=nil{t.Fatal(err)}
+    runner:=&fakeRunner{}
+    if err:=(Controller{Root:root,Runner:runner}).Deploy(context.Background(),r);err!=nil{t.Fatal(err)}
+    if callIndex(runner.calls,"infrastructure/compose.yml up")>=0 {t.Fatalf("nothing should start: %v",runner.calls)}
+    if callIndex(runner.calls,"infrastructure/compose.yml run --rm --no-deps")<0 {t.Fatalf("the step must still run: %v",runner.calls)}
+}
+
+func TestInfrastructureWithoutLifecycleStartsEveryService(t *testing.T) {
+    root:=testRoot(t)
+    runner:=&fakeRunner{}
+    if err:=(Controller{Root:root,Runner:runner}).Deploy(context.Background(),release("v1"));err!=nil{t.Fatal(err)}
+    if callIndex(runner.calls,"infrastructure/compose.yml up -d --no-build --wait --wait-timeout 120")<0 {
+        t.Fatalf("infrastructure must start without naming services or building: %v",runner.calls)
+    }
+}
+
+func TestInfrastructureStepRunsWithItsOwnOpenBaoEnvironmentAndIsNotVerifiedAsAnApplication(t *testing.T) {
+    root:=testRoot(t)
+    r:=infrastructureMigrationFixture(t,root)
+    cfg,err:=config.Load(root)
+    if err!=nil{t.Fatal(err)}
+    cfg.OpenBao=&config.OpenBao{Binding:strings.Repeat("a",64),Mount:"kv",Secrets:[]openbao.Reference{{
+        Service:"migrate",Name:"database_url",Path:"db",Field:"url",Environment:"DATABASE_URL",
+    }}}
+    if err:=testfixture.WriteDocument(root,cfg);err!=nil{t.Fatal(err)}
+    resolver:=func(_ context.Context,_ string,m openbao.Manifest)([]openbao.Resolved,error){
+        return []openbao.Resolved{{Reference:m.Secrets[0],Version:1,Data:[]byte("postgres://private")}},nil
+    }
+    runner:=&fakeRunner{}
+    c:=Controller{Root:root,Runner:runner,SecretResolver:resolver}
+    if err:=c.Deploy(context.Background(),r);err!=nil{t.Fatal(err)}
+    state,err:=readState(filepath.Join(root,".bluegreen"))
+    if err!=nil{t.Fatal(err)}
+    infra,err:=retainedEnvironment(filepath.Join(filepath.Dir(state.ActiveSecretOverlay),"infrastructure.json"))
+    if err!=nil||infra["migrate"].Environment["DATABASE_URL"]!="postgres://private" {
+        t.Fatalf("the secret must go to the infrastructure overlay: %v %v",infra,err)
+    }
+    app,err:=retainedEnvironment(state.ActiveSecretOverlay)
+    if err!=nil||len(app)!=0 {t.Fatalf("the application overlay must not carry it: %v %v",app,err)}
+    if callIndex(runner.calls,"ps -q migrate")>=0 {
+        t.Fatalf("a built infrastructure service is not an application slot service: %v",runner.calls)
+    }
+    // Recovery and rollback re-validate the retained secrets with the same rule.
+    if err:=c.Deploy(context.Background(),func()Release{x:=r;x.Version="v2";return x}());err!=nil{t.Fatal(err)}
+    if err:=c.Rollback(context.Background(),"demo");err!=nil{t.Fatal(err)}
 }

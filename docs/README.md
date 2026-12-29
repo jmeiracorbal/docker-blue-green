@@ -265,8 +265,9 @@ lifecycle:
 
 The commands are examples: each consuming application supplies its own
 executables inside its published OCI image. `service` must be declared in the
-application Compose file and be present in the release's digest-pinned image
-set. The CLI passes the configured executable and argument list directly
+application Compose file, or be an infrastructure service that declares a
+`build` (see [Infrastructure images](#infrastructure-images-built-from-the-repository)),
+and be present in the release's digest-pinned image set. The CLI passes the configured executable and argument list directly
 to Docker Compose, without invoking a shell on the deployment host.
 
 Execution order:
@@ -274,7 +275,8 @@ Execution order:
 1. Recover any interrupted transaction, validate the immutable contract, prepare the OpenBao snapshot, and durably register the new operation before inactive-slot mutation. Reconcile shared Edge and infrastructure.
 2. Pull the immutable application images. For new application releases,
    run `before_start` steps sequentially, each in an ephemeral container
-   belonging to the inactive slot's Compose project.
+   belonging to the inactive slot's Compose project, or to the infrastructure
+   Compose project when the step names a built infrastructure service.
 3. Start the inactive application slot and require its Docker healthchecks
    to succeed.
 4. Run `before_switch` steps sequentially. Switch Caddy only when **all**
@@ -298,6 +300,49 @@ Automatic OpenBao secret reconciliation skips lifecycle operations: a
 credential rotation must not accidentally rerun database migrations. A
 change to lifecycle instructions for the same already-active application
 release is rejected; publish a new version instead.
+
+## Infrastructure images built from the repository
+
+A shared service in your Compose file normally names an image that already
+exists, such as `image: postgres:17-alpine`. When the repository owns the image
+(a customised database, or the image that applies the schema), give the
+service a `build`. `bluegreen init` classifies it as infrastructure and
+generates the rest; the engine then builds, versions and deploys the image with
+every release, like an application image:
+
+```yaml
+services:
+  postgres:
+    image: postgres:17-alpine
+  schema:
+    build: ./database
+```
+
+- Build contexts follow the same rules as for applications: literal
+  repository-local paths and no `build.args`. `init` rewrites them relative to
+  `deploy/infrastructure/`.
+- A changed image is a new digest and is deployed with the next release; an
+  unchanged one is not recreated. The service name cannot also name an
+  application service.
+- Infrastructure is started from published images only; nothing is built on the
+  deployment host.
+- A service that applies something once and exits, such as a database schema,
+  is declared in `lifecycle.before_start` and nowhere else. The engine keeps it
+  out of the infrastructure start, pulls its digest and runs it once, after the
+  infrastructure is up and before the inactive slot starts:
+
+```yaml
+lifecycle:
+  before_start:
+    - service: schema
+      entrypoint: /app/migrate
+      args: [--non-interactive]
+      timeout_seconds: 300
+```
+
+A failing step aborts the deployment without touching routing, and the same
+idempotency and rollback limits described above apply. Credentials for the
+service come from the infrastructure OpenBao references.
 
 ## Related references
 

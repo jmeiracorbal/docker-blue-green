@@ -62,6 +62,8 @@ deploy/
 
 `infrastructure/compose.yml` solo aparece cuando existen servicios persistentes. El código fuente y el Compose original no se reescriben. El inicializador **no arranca contenedores** y rechaza sobrescribir archivos generados que hayan sido personalizados.
 
+Un servicio compartido con `build` en tu Compose lo clasifica `init` como infraestructura y genera el resto: el motor construye, versiona y despliega esa imagen con cada release, igual que una de aplicación. Las reglas de contexto son las mismas (rutas locales del repositorio y sin `build.args`) y `init` las reescribe relativas a `deploy/infrastructure/`. La infraestructura arranca solo con imágenes publicadas; en el servidor no se construye nada. Un servicio que aplica algo una vez y termina (por ejemplo, el esquema de una base de datos) se declara únicamente en `lifecycle.before_start`: el motor lo deja fuera del arranque de la infraestructura y lo ejecuta una vez por release, tras levantarla y antes de arrancar el slot inactivo. Si el paso falla, el despliegue se aborta sin cambiar el enrutado.
+
 ## 3. Configurar el contrato declarativo
 
 El desarrollador completa la configuración guiada:

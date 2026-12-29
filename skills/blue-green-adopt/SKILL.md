@@ -42,6 +42,14 @@ that differs between environments therefore has to arrive at runtime.
   joins that service to the Edge network with its slot-aware alias, keeping its
   other networks. Declare the route instead of editing networks by hand.
 
+## Images owned by infrastructure
+
+A shared service that the repository builds (a customised database, or the image
+that applies a schema) keeps its `build`; `init` classifies it as infrastructure
+and wires its image, and the release builds and versions it. Its context is
+relative to `deploy/infrastructure/`. A service that runs once and exits is
+declared only in `lifecycle.before_start`; do not add anything else for it.
+
 ## Build contexts
 
 Only literal, repository-local relative paths are supported. Before running `init`, remove non-empty build arguments and replace remote, absolute or interpolated build paths with repository-local paths. `init` rejects unsupported declared builds before writing the scaffold. `doctor`, `config check` and image publication use the same resolver and require a build definition for every application service.

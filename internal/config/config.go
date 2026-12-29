@@ -11,6 +11,7 @@ import (
     "os"
     "path/filepath"
     "regexp"
+    "sort"
     "strings"
 
     "github.com/jmeiracorbal/docker-blue-green/templates"
@@ -396,9 +397,11 @@ func (cfg Document) validateApplicationServices(data,infrastructure []byte) erro
         }
     }
     if cfg.Lifecycle!=nil {
+        built,err:=infrastructureBuildServices(infrastructure)
+        if err!=nil{return err}
         for _,step:=range append(append([]LifecycleStep(nil),cfg.Lifecycle.BeforeStart...),cfg.Lifecycle.BeforeSwitch...) {
-            if _,ok:=model.Services[step.Service];!ok {
-                return fmt.Errorf("lifecycle refers to unknown application Compose service %q",step.Service)
+            if _,ok:=model.Services[step.Service];!ok && !built[step.Service] {
+                return fmt.Errorf("lifecycle refers to unknown application Compose service %q, and no infrastructure service with that name declares a build",step.Service)
             }
         }
     }
@@ -456,7 +459,37 @@ func infrastructureServiceNames(data []byte)(map[string]bool,error){
 func (cfg Document) ValidateInfrastructureServices(root string) error {
     data,err:=readInfrastructure(root)
     if err!=nil{return err}
-    return validateInfrastructureServices(data)
+    if err:=validateInfrastructureServices(data);err!=nil{return err}
+    return validateInfrastructureBuilds(root,data)
+}
+
+// validateInfrastructureBuilds applies the release-image contract to shared
+// services that declare a build: the platform supplies their image, and the
+// service name cannot also name an application service.
+func validateInfrastructureBuilds(root string,data []byte) error {
+    built,err:=infrastructureBuildServices(data)
+    if err!=nil||len(built)==0{return err}
+    var infra struct{Services map[string]struct{Image any `yaml:"image"`} `yaml:"services"`}
+    if err:=yaml.Unmarshal(data,&infra);err!=nil{return fmt.Errorf("parse infrastructure Compose: %w",err)}
+    applications:=map[string]bool{}
+    if app,err:=os.ReadFile(filepath.Join(root,"deploy","compose.yml"));err==nil{
+        var model struct{Services map[string]any `yaml:"services"`}
+        if err:=yaml.Unmarshal(app,&model);err!=nil{return fmt.Errorf("parse application Compose: %w",err)}
+        for name:=range model.Services{applications[name]=true}
+    }else if !errors.Is(err,os.ErrNotExist){return err}
+    names:=make([]string,0,len(built))
+    for name:=range built{names=append(names,name)}
+    sort.Strings(names)
+    for _,name:=range names{
+        if applications[name]{
+            return fmt.Errorf("infrastructure service %q has the same name as an application service; rename one of them",name)
+        }
+        image,_:=infra.Services[name].Image.(string)
+        if !slotImageReference(name,image){
+            return fmt.Errorf("infrastructure service %q declares a build, so its image must be ${%s_IMAGE}, supplied by the immutable release digest",name,strings.ToUpper(strings.ReplaceAll(name,"-","_")))
+        }
+    }
+    return nil
 }
 
 func validateInfrastructureServices(data []byte) error {

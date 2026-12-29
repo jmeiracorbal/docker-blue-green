@@ -155,8 +155,6 @@ func Validate(r Release) error {
 		}
 		if !rt.Shared {
             if _,ok:=r.Images[rt.Service];!ok{return fmt.Errorf("route for %q has no image",rt.Service)}
-        }else if _,ok:=r.Images[rt.Service];ok {
-            return fmt.Errorf("shared ingress %q cannot target a versioned application image",rt.Host)
         }
 		if rt.Port < 1 || rt.Port > 65535 {
 			return fmt.Errorf("invalid route port %d", rt.Port)
@@ -472,6 +470,8 @@ func (c Controller) deploy(ctx context.Context, r Release, incoming *archiveInpu
 	if _,err=os.Stat(infra);errors.Is(err,os.ErrNotExist){infra=""}else if err!=nil{return err}
 	lifecycleHash,err:=lifecycleFingerprint(cfg.Lifecycle)
 	if err!=nil{return err}
+	built,err:=config.InfrastructureBuildServices(sourceRoot)
+	if err!=nil{return err}
 	if s.ActiveVersion==r.Version {
 		if !maps.Equal(s.ActiveImages,r.Images) {
 			return errors.New("release version already active with different OCI digests; publish a new version")
@@ -517,8 +517,19 @@ func (c Controller) deploy(ctx context.Context, r Release, incoming *archiveInpu
 	// are not reverted by recovery. No inactive application mutation
 	// precedes the durable transaction and previous-slot invalidation.
 	if infra!="" && !c.Automatic {
-		if err = c.run(ctx, root, infra, r, "blue", "up", "-d", "--wait", "--wait-timeout", strconv.Itoa(int(c.WaitTimeout.Seconds()))); err != nil {
-			return fmt.Errorf("start project infrastructure: %w", err)
+		// A service with a build is not pulled by `up`, which never builds here.
+		if len(built)>0 {
+			if err = c.run(ctx, root, infra, r, "blue", append([]string{"pull"},sortedKeys(built)...)...); err != nil {
+				return fmt.Errorf("pull infrastructure images: %w", err)
+			}
+		}
+		services,start,err:=infrastructureStartServices(sourceRoot,cfg)
+		if err!=nil{return err}
+		if start {
+			upArgs:=append([]string{"up","-d","--no-build","--wait","--wait-timeout",strconv.Itoa(int(c.WaitTimeout.Seconds()))},services...)
+			if err = c.run(ctx, root, infra, r, "blue", upArgs...); err != nil {
+				return fmt.Errorf("start project infrastructure: %w", err)
+			}
 		}
 	}
 	secretOnly := s.ActiveVersion == r.Version && maps.Equal(s.ActiveImages, r.Images) && s.ActiveBundle==bundleID
@@ -528,7 +539,7 @@ func (c Controller) deploy(ctx context.Context, r Release, incoming *archiveInpu
 		}
 	}
 	if cfg.Lifecycle!=nil && !c.Automatic && !secretOnly {
-		if err=c.runLifecycle(ctx,root,app,r,slot,"before_start",cfg.Lifecycle.BeforeStart);err!=nil{return err}
+		if err=c.runLifecycle(ctx,root,app,infra,built,r,slot,"before_start",cfg.Lifecycle.BeforeStart);err!=nil{return err}
 	}
 	upArgs := []string{"up", "-d", "--no-build", "--wait", "--wait-timeout", strconv.Itoa(int(c.WaitTimeout.Seconds())), "--remove-orphans"}
 	if secretOnly { upArgs = append(upArgs, "--pull", "never", "--force-recreate") }
@@ -539,7 +550,7 @@ func (c Controller) deploy(ctx context.Context, r Release, incoming *archiveInpu
 		return fmt.Errorf("validate inactive slot: %w", err)
 	}
 	if cfg.Lifecycle!=nil && !c.Automatic {
-		if err=c.runLifecycle(ctx,root,app,r,slot,"before_switch",cfg.Lifecycle.BeforeSwitch);err!=nil{return err}
+		if err=c.runLifecycle(ctx,root,app,infra,built,r,slot,"before_switch",cfg.Lifecycle.BeforeSwitch);err!=nil{return err}
 		// Recheck after the last lifecycle hook, before switching.
 		if err = c.verifyReleaseContainers(ctx, root, app, r, slot, overlay); err != nil {
 			return fmt.Errorf("validate inactive slot: %w", err)

@@ -116,6 +116,9 @@ func run(args []string, input io.Reader, output io.Writer) error {
 			if file.Path == "deploy/compose.yml" {
 				if err := config.ValidateBuildContexts(root, file.Data); err != nil { return err }
 			}
+			if file.Path == "deploy/infrastructure/compose.yml" {
+				if err := config.ValidateInfrastructureBuildContexts(root, file.Data); err != nil { return err }
+			}
 		}
 	}
 	if err := scaffold.Write(root, generated); err != nil {

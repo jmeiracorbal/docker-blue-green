@@ -98,7 +98,7 @@ func retainedSlotRoot(root string, record slotRecord) (string, error) {
 	if fingerprint != record.LifecycleHash {
 		return "", errors.New("retained lifecycle differs from persisted hash")
 	}
-	if err := validateRetainedSecrets(root, cfg, record.Release, record.Slot, record.SecretRevision, record.SecretOverlay); err != nil {
+	if err := validateRetainedSecrets(root, source, cfg, record.Release, record.Slot, record.SecretRevision, record.SecretOverlay); err != nil {
 		return "", err
 	}
 	return source, nil

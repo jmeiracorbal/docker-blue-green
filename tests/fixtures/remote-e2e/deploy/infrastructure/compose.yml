@@ -1,6 +1,7 @@
 name: "${PROJECT_NAME}-infrastructure"
 services:
   file-reader:
+    image: "${FILE_READER_IMAGE}"
     build:
       context: .
       dockerfile: Dockerfile

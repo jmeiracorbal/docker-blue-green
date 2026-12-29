@@ -10,10 +10,12 @@ import (
 	"sort"
 	"strings"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/jmeiracorbal/docker-blue-green/internal/config"
 )
 
-func validateRetainedSecrets(root string, cfg config.Document, release Release, slot, revision, overlay string) error {
+func validateRetainedSecrets(root, source string, cfg config.Document, release Release, slot, revision, overlay string) error {
 	manifest, enabled := cfg.Secrets()
 	if !enabled {
 		if revision != "" || overlay != "" {
@@ -45,8 +47,11 @@ func validateRetainedSecrets(root string, cfg config.Document, release Release, 
 	// Validate the retained delivery, not the current OpenBao values.
 	appEnv,err:=retainedEnvironment(want)
 	if err!=nil{return err}
+	built,err:=config.InfrastructureBuildServices(source)
+	if err!=nil{return err}
 	for _,ref:=range manifest.Secrets {
-		_,app:=release.Images[ref.Service]
+		_,released:=release.Images[ref.Service]
+		app:=released && !built[ref.Service]
 		if ref.Environment!=""{
 			env:=appEnv
 			if !app{
@@ -78,9 +83,16 @@ func retainedEnvironment(path string)(map[string]retainedService,error){
 // local immutable OCI image ID, running state and health.
 func (c Controller) verifyReleaseContainers(ctx context.Context, root, compose string, release Release, slot, overlay string) error {
 	c.SecretOverlay = overlay
+	// Built infrastructure services are in the release but not in this Compose.
+	declared, err := composeServices(compose)
+	if err != nil {
+		return err
+	}
 	services := make([]string, 0, len(release.Images))
 	for service := range release.Images {
-		services = append(services, service)
+		if declared[service] {
+			services = append(services, service)
+		}
 	}
 	sort.Strings(services)
 	const inspection = "{{.Image}}\t{{index .Config.Labels \"com.docker.compose.project\"}}\t{{index .Config.Labels \"com.docker.compose.service\"}}\t{{.State.Running}}\t{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}"
@@ -115,4 +127,23 @@ func (c Controller) verifyReleaseContainers(ctx context.Context, root, compose s
 		}
 	}
 	return nil
+}
+
+// composeServices names the services declared by one Compose file.
+func composeServices(path string) (map[string]bool, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var model struct {
+		Services map[string]any `yaml:"services"`
+	}
+	if err := yaml.Unmarshal(data, &model); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", filepath.Base(path), err)
+	}
+	names := make(map[string]bool, len(model.Services))
+	for name := range model.Services {
+		names[name] = true
+	}
+	return names, nil
 }

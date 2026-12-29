@@ -263,3 +263,47 @@ func TestDoctorReportsMissingBuildForIndividualService(t *testing.T) {
 	}
 	t.Fatalf("missing build was not reported: %+v",findings)
 }
+
+const infrastructureWithBuild = `services:
+    schema:
+        image: ${SCHEMA_IMAGE}
+        build:
+            context: ../../database
+`
+
+func TestDoctorAcceptsInfrastructureBuild(t *testing.T) {
+	findings := Diagnose(write(t, fixture{
+		"deploy/infrastructure/compose.yml": infrastructureWithBuild,
+		"database/Dockerfile":               "FROM scratch\n",
+		"database/.dockerignore":            "**/.env\n**/.env.*\n!**/.env.example\n",
+	}), pin)
+	if len(findings) != 0 {
+		t.Fatalf("a valid infrastructure build must be accepted: %+v", findings)
+	}
+}
+
+func TestDoctorReportsInfrastructureBuildProblems(t *testing.T) {
+	findings := Diagnose(write(t, fixture{
+		"deploy/infrastructure/compose.yml": strings.Replace(infrastructureWithBuild, "../../database", "../database", 1),
+	}), pin)
+	for _, finding := range findings {
+		if finding.Check == "build-context" && finding.Level == Error && finding.Subject == "schema" &&
+			strings.Contains(finding.Fix, "deploy/infrastructure/") {
+			return
+		}
+	}
+	t.Fatalf("a bad infrastructure build context was not reported against deploy/infrastructure/: %+v", findings)
+}
+
+func TestDoctorWarnsWhenInfrastructureBuildCopiesEnvFiles(t *testing.T) {
+	findings := Diagnose(write(t, fixture{
+		"deploy/infrastructure/compose.yml": infrastructureWithBuild,
+		"database/Dockerfile":               "FROM scratch\n",
+	}), pin)
+	for _, finding := range findings {
+		if finding.Check == "dockerignore" && finding.Level == Warning && finding.Subject == "schema" {
+			return
+		}
+	}
+	t.Fatalf("missing .dockerignore for the infrastructure build was not reported: %+v", findings)
+}

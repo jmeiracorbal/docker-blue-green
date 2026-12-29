@@ -37,17 +37,33 @@ type BuildIssue struct {
 	Fix string
 }
 
+const (
+	applicationBuildBase    = "deploy"
+	infrastructureBuildBase = "deploy/infrastructure"
+)
+
 // InspectBuilds interprets application Compose for validation, diagnostics
 // and publication. Paths are relative to deploy/. In incomplete mode, only
 // missing build declarations are allowed; all declared builds are validated.
 func InspectBuilds(root string, data []byte, complete bool) ([]BuildInspection, error) {
+	return inspectBuilds(root, applicationBuildBase, "application", data, complete)
+}
+
+// InspectInfrastructureBuilds interprets the builds declared by shared
+// services. Paths are relative to deploy/infrastructure/. A service without a
+// build keeps using the image it names; only declared builds are validated.
+func InspectInfrastructureBuilds(root string, data []byte) ([]BuildInspection, error) {
+	return inspectBuilds(root, infrastructureBuildBase, "infrastructure", data, false)
+}
+
+func inspectBuilds(root, base, kind string, data []byte, complete bool) ([]BuildInspection, error) {
 	var model struct {
 		Services map[string]struct {
 			Build yaml.Node `yaml:"build"`
 		} `yaml:"services"`
 	}
 	if err := yaml.Unmarshal(data, &model); err != nil {
-		return nil, fmt.Errorf("parse application Compose: %w", err)
+		return nil, fmt.Errorf("parse %s Compose: %w", kind, err)
 	}
 	projectRoot, err := filepath.Abs(root)
 	if err != nil {
@@ -85,13 +101,13 @@ func InspectBuilds(root string, data []byte, complete bool) ([]BuildInspection, 
 			})
 		}
 		if err == nil {
-			item.Target, err = resolveBuild(projectRoot, name, spec)
+			item.Target, err = resolveBuild(projectRoot, base, name, spec)
 		}
 		if err != nil {
 			issue := BuildIssue{
 				Check: "build-context",
 				Err: fmt.Errorf("service %q: %w", name, err),
-				Fix: "use a literal repository-local build context relative to deploy/ and a Dockerfile relative to that context",
+				Fix: fmt.Sprintf("use a literal repository-local build context relative to %s/ and a Dockerfile relative to that context", base),
 			}
 			var missing *missingBuildContext
 			if errors.As(err, &missing) {
@@ -124,7 +140,20 @@ func ValidateBuildContexts(root string, data []byte) error {
 	return inspectionErrors(inspections)
 }
 
-// BuildTargets requires one valid build per application service for publication.
+// ValidateInfrastructureBuildContexts is ValidateBuildContexts for the builds
+// declared by shared services, resolved relative to deploy/infrastructure/.
+func ValidateInfrastructureBuildContexts(root string, data []byte) error {
+	inspections, err := InspectInfrastructureBuilds(root, data)
+	if err != nil {
+		return err
+	}
+	return inspectionErrors(inspections)
+}
+
+// BuildTargets requires one valid build per application service for
+// publication, followed by the builds that shared infrastructure services
+// declare. An application and an infrastructure service cannot share a name:
+// the name selects the published image and its release variable.
 func BuildTargets(root string) ([]BuildTarget, error) {
 	data, err := os.ReadFile(filepath.Join(root, "deploy", "compose.yml"))
 	if err != nil {
@@ -141,10 +170,73 @@ func BuildTargets(root string) ([]BuildTarget, error) {
 		return nil, errors.New("deploy/compose.yml must declare application services with build definitions")
 	}
 	targets := make([]BuildTarget, 0, len(inspections))
+	applications := make(map[string]bool, len(inspections))
+	for _, item := range inspections {
+		targets = append(targets, item.Target)
+		applications[item.Service] = true
+	}
+	infrastructure, err := InfrastructureBuildTargets(root)
+	if err != nil {
+		return nil, err
+	}
+	for _, target := range infrastructure {
+		if applications[target.Service] {
+			return nil, fmt.Errorf("infrastructure service %q has the same name as an application service; rename one of them", target.Service)
+		}
+	}
+	return append(targets, infrastructure...), nil
+}
+
+// InfrastructureBuildTargets returns the valid builds declared in
+// deploy/infrastructure/compose.yml. A project may have no shared Compose.
+func InfrastructureBuildTargets(root string) ([]BuildTarget, error) {
+	data, err := readInfrastructure(root)
+	if err != nil || data == nil {
+		return nil, err
+	}
+	inspections, err := InspectInfrastructureBuilds(root, data)
+	if err != nil {
+		return nil, err
+	}
+	if err := inspectionErrors(inspections); err != nil {
+		return nil, err
+	}
+	targets := make([]BuildTarget, 0, len(inspections))
 	for _, item := range inspections {
 		targets = append(targets, item.Target)
 	}
 	return targets, nil
+}
+
+// InfrastructureBuildServices names the shared services built from the
+// repository. They are released as immutable images like application services.
+func InfrastructureBuildServices(root string) (map[string]bool, error) {
+	data, err := readInfrastructure(root)
+	if err != nil {
+		return nil, err
+	}
+	return infrastructureBuildServices(data)
+}
+
+func infrastructureBuildServices(data []byte) (map[string]bool, error) {
+	built := map[string]bool{}
+	if data == nil {
+		return built, nil
+	}
+	var model struct {
+		Services map[string]struct {
+			Build yaml.Node `yaml:"build"`
+		} `yaml:"services"`
+	}
+	if err := yaml.Unmarshal(data, &model); err != nil {
+		return nil, fmt.Errorf("parse infrastructure Compose: %w", err)
+	}
+	for name, service := range model.Services {
+		if !service.Build.IsZero() && service.Build.Tag != "!!null" {
+			built[name] = true
+		}
+	}
+	return built, nil
 }
 
 // BuildMatrix is the machine-readable form consumed by CI image publication.
@@ -262,21 +354,25 @@ func (e *missingBuildContext) Error() string {
 	return fmt.Sprintf("build context does not exist: %s", e.Path)
 }
 
-func resolveBuild(projectRoot, service string, spec buildDefinition) (BuildTarget, error) {
+// resolveBuild resolves a build relative to base, the directory of the Compose
+// file that declares it: deploy for the application, deploy/infrastructure for
+// shared services.
+func resolveBuild(projectRoot, base, service string, spec buildDefinition) (BuildTarget, error) {
 	dockerfile := spec.Dockerfile
-	context := filepath.Join(projectRoot, "deploy", filepath.FromSlash(spec.Context))
+	baseDir := filepath.Join(projectRoot, filepath.FromSlash(base))
+	context := filepath.Join(baseDir, filepath.FromSlash(spec.Context))
 	if err := insideProject(projectRoot, context); err != nil {
 		return BuildTarget{}, fmt.Errorf("build context: %w", err)
 	}
 	resolvedContext, err := filepath.EvalSymlinks(context)
 	if err != nil {
-		fix := "build contexts are resolved relative to deploy/; choose an existing directory inside the project"
+		fix := fmt.Sprintf("build contexts are resolved relative to %s/; choose an existing directory inside the project", base)
 		// Suggest the common root-relative mistake, but never resolve it as a fallback.
 		candidate := filepath.Join(projectRoot, filepath.FromSlash(spec.Context))
 		if resolved, candidateErr := filepath.EvalSymlinks(candidate); candidateErr == nil && insideProject(projectRoot, resolved) == nil {
 			if info, statErr := os.Stat(resolved); statErr == nil && info.IsDir() {
-				if relative, relErr := filepath.Rel(filepath.Join(projectRoot, "deploy"), resolved); relErr == nil {
-					fix = fmt.Sprintf("the context is relative to deploy/; write %q to reach the directory from deploy/", filepath.ToSlash(relative))
+				if relative, relErr := filepath.Rel(baseDir, resolved); relErr == nil {
+					fix = fmt.Sprintf("the context is relative to %s/; write %q to reach the directory from %s/", base, filepath.ToSlash(relative), base)
 				}
 			}
 		}
