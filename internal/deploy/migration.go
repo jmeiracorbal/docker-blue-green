@@ -196,7 +196,7 @@ func (c Controller) prepareHistoricalSlot(ctx context.Context, root string, slot
 	if fingerprint != slot.lifecycle {
 		return p, errors.New("historical lifecycle differs from persisted release")
 	}
-	if err := validateRetainedSecrets(root, cfg, slot.release, slot.slot, slot.revision, slot.overlay); err != nil {
+	if err := validateRetainedSecrets(root, temp, cfg, slot.release, slot.slot, slot.revision, slot.overlay); err != nil {
 		return p, err
 	}
 	if err := c.verifyReleaseContainers(ctx, root, filepath.Join(temp, "deploy", "compose.yml"), slot.release, slot.slot, slot.overlay); err != nil {

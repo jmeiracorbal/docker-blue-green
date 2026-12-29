@@ -38,8 +38,11 @@ func (c Controller) loadSecrets(ctx context.Context, root string, r Release) (*s
     if !enabled { return nil, nil }
     infrastructure,err:=config.InfrastructureServiceNames(root)
     if err!=nil{return nil,err}
+    built,err:=config.InfrastructureBuildServices(root)
+    if err!=nil{return nil,err}
     for _,ref:=range manifest.Secrets {
-        _,app:=r.Images[ref.Service]
+        _,released:=r.Images[ref.Service]
+        app:=released && !built[ref.Service]
         shared:=infrastructure[ref.Service]
         if app==shared || (shared && ref.Environment==""){
             return nil,fmt.Errorf("invalid OpenBao delivery target %q",ref.Service)

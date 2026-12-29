@@ -272,3 +272,34 @@ func TestInfrastructureWithoutLifecycleStartsEveryService(t *testing.T) {
         t.Fatalf("infrastructure must start without naming services or building: %v",runner.calls)
     }
 }
+
+func TestInfrastructureStepRunsWithItsOwnOpenBaoEnvironmentAndIsNotVerifiedAsAnApplication(t *testing.T) {
+    root:=testRoot(t)
+    r:=infrastructureMigrationFixture(t,root)
+    cfg,err:=config.Load(root)
+    if err!=nil{t.Fatal(err)}
+    cfg.OpenBao=&config.OpenBao{Binding:strings.Repeat("a",64),Mount:"kv",Secrets:[]openbao.Reference{{
+        Service:"migrate",Name:"database_url",Path:"db",Field:"url",Environment:"DATABASE_URL",
+    }}}
+    if err:=testfixture.WriteDocument(root,cfg);err!=nil{t.Fatal(err)}
+    resolver:=func(_ context.Context,_ string,m openbao.Manifest)([]openbao.Resolved,error){
+        return []openbao.Resolved{{Reference:m.Secrets[0],Version:1,Data:[]byte("postgres://private")}},nil
+    }
+    runner:=&fakeRunner{}
+    c:=Controller{Root:root,Runner:runner,SecretResolver:resolver}
+    if err:=c.Deploy(context.Background(),r);err!=nil{t.Fatal(err)}
+    state,err:=readState(filepath.Join(root,".bluegreen"))
+    if err!=nil{t.Fatal(err)}
+    infra,err:=retainedEnvironment(filepath.Join(filepath.Dir(state.ActiveSecretOverlay),"infrastructure.json"))
+    if err!=nil||infra["migrate"].Environment["DATABASE_URL"]!="postgres://private" {
+        t.Fatalf("the secret must go to the infrastructure overlay: %v %v",infra,err)
+    }
+    app,err:=retainedEnvironment(state.ActiveSecretOverlay)
+    if err!=nil||len(app)!=0 {t.Fatalf("the application overlay must not carry it: %v %v",app,err)}
+    if callIndex(runner.calls,"ps -q migrate")>=0 {
+        t.Fatalf("a built infrastructure service is not an application slot service: %v",runner.calls)
+    }
+    // Recovery and rollback re-validate the retained secrets with the same rule.
+    if err:=c.Deploy(context.Background(),func()Release{x:=r;x.Version="v2";return x}());err!=nil{t.Fatal(err)}
+    if err:=c.Rollback(context.Background(),"demo");err!=nil{t.Fatal(err)}
+}
