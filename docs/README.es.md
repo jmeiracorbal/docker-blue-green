@@ -62,6 +62,8 @@ deploy/
 
 `infrastructure/compose.yml` solo aparece cuando existen servicios persistentes. El código fuente y el Compose original no se reescriben. El inicializador **no arranca contenedores** y rechaza sobrescribir archivos generados que hayan sido personalizados.
 
+Un servicio de `infrastructure/compose.yml` que declare `build` se construye, se versiona y se despliega con cada release, igual que una imagen de aplicación. Su contexto y su Dockerfile son rutas locales del repositorio relativas a `deploy/infrastructure/`, no admite `build.args` y su `image` debe ser `${<SERVICIO>_IMAGE}`. Un servicio que se ejecuta una vez y termina (por ejemplo, el que aplica el esquema de una base de datos) se reserva con `profiles` y se ejecuta desde `lifecycle.before_start`, una vez por release, tras levantar la infraestructura y antes de arrancar el slot inactivo. Si el paso falla, el despliegue se aborta sin cambiar el enrutado.
+
 ## 3. Configurar el contrato declarativo
 
 El desarrollador completa la configuración guiada:
