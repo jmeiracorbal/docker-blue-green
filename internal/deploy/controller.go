@@ -519,8 +519,19 @@ func (c Controller) deploy(ctx context.Context, r Release, incoming *archiveInpu
 	// are not reverted by recovery. No inactive application mutation
 	// precedes the durable transaction and previous-slot invalidation.
 	if infra!="" && !c.Automatic {
-		if err = c.run(ctx, root, infra, r, "blue", "up", "-d", "--wait", "--wait-timeout", strconv.Itoa(int(c.WaitTimeout.Seconds()))); err != nil {
-			return fmt.Errorf("start project infrastructure: %w", err)
+		// A service with a build is not pulled by `up`, which never builds here.
+		if len(built)>0 {
+			if err = c.run(ctx, root, infra, r, "blue", append([]string{"pull"},sortedKeys(built)...)...); err != nil {
+				return fmt.Errorf("pull infrastructure images: %w", err)
+			}
+		}
+		services,start,err:=infrastructureStartServices(sourceRoot,cfg)
+		if err!=nil{return err}
+		if start {
+			upArgs:=append([]string{"up","-d","--no-build","--wait","--wait-timeout",strconv.Itoa(int(c.WaitTimeout.Seconds()))},services...)
+			if err = c.run(ctx, root, infra, r, "blue", upArgs...); err != nil {
+				return fmt.Errorf("start project infrastructure: %w", err)
+			}
 		}
 	}
 	secretOnly := s.ActiveVersion == r.Version && maps.Equal(s.ActiveImages, r.Images) && s.ActiveBundle==bundleID

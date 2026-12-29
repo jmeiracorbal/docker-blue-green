@@ -44,12 +44,11 @@ that differs between environments therefore has to arrive at runtime.
 
 ## Images owned by infrastructure
 
-A shared service in `deploy/infrastructure/compose.yml` that the repository
-builds (a customised database, or the image that applies a schema) declares
-`build` and `image: ${SERVICE_IMAGE}` like an application service; the release
-builds and versions it. Its context is relative to `deploy/infrastructure/`.
-A service that runs once and exits is not started with the infrastructure:
-give it `profiles` and run it from `lifecycle.before_start`.
+A shared service that the repository builds (a customised database, or the image
+that applies a schema) keeps its `build`; `init` classifies it as infrastructure
+and wires its image, and the release builds and versions it. Its context is
+relative to `deploy/infrastructure/`. A service that runs once and exits is
+declared only in `lifecycle.before_start`; do not add anything else for it.
 
 ## Build contexts
 

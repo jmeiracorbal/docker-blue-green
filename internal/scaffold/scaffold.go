@@ -318,6 +318,11 @@ func adjustServices(app, infra map[string]any, source string, classification map
 		if !ok {
 			return nil, fmt.Errorf("invalid infrastructure service %s", name)
 		}
+		// A shared service built from the repository is released as an
+		// immutable image, so the platform supplies its image like an application's.
+		if build, built := service["build"]; built && build != nil {
+			service["image"] = "${" + strings.ToUpper(strings.ReplaceAll(name, "-", "_")) + "_IMAGE}"
+		}
 		if err := pruneDependencies(service, classification, "app", name); err != nil {
 			return nil, err
 		}

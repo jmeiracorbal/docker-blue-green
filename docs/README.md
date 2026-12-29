@@ -303,39 +303,35 @@ release is rejected; publish a new version instead.
 
 ## Infrastructure images built from the repository
 
-A shared service in `deploy/infrastructure/compose.yml` normally names an image
-that already exists, such as `image: postgres:17-alpine`. When the repository
-owns the image, declare a `build` and the engine builds, versions and deploys it
-with the release, like an application image:
+A shared service in your Compose file normally names an image that already
+exists, such as `image: postgres:17-alpine`. When the repository owns the image
+(a customised database, or the image that applies the schema), give the
+service a `build`. `bluegreen init` classifies it as infrastructure and
+generates the rest; the engine then builds, versions and deploys the image with
+every release, like an application image:
 
 ```yaml
 services:
   postgres:
     image: postgres:17-alpine
   schema:
-    image: ${SCHEMA_IMAGE}
     build:
-      context: ../../database
+      context: ./database
       target: schema
-    profiles: [schema]
 ```
 
-- The build context and Dockerfile are literal repository-local paths relative
-  to `deploy/infrastructure/`, the directory of the Compose file that declares
-  them. `build.args` are not supported, as for applications.
-- `image` must be `${<SERVICE>_IMAGE}`. The release publishes
-  `<registry>/<repository>-<service>:<version>` and the engine supplies the
-  immutable digest. A changed image is a new digest and is deployed with the
-  next release; an unchanged one is not recreated. The service name cannot also
-  name an application service.
-- A long-running service, such as a customised database image, is started and
-  reconciled with the rest of the infrastructure at the start of a deployment.
-- A service that runs once and exits, such as the one that applies a database
-  schema, cannot be started with the infrastructure: `docker compose up --wait`
-  reports an exited container as a failure. Reserve it with `profiles` and run
-  it through the lifecycle, which pulls its digest and runs it once with
-  `docker compose run` in the infrastructure project, after the infrastructure
-  is up and before the inactive slot starts:
+- Build contexts follow the same rules as for applications: literal
+  repository-local paths and no `build.args`. `init` rewrites them relative to
+  `deploy/infrastructure/`.
+- A changed image is a new digest and is deployed with the next release; an
+  unchanged one is not recreated. The service name cannot also name an
+  application service.
+- Infrastructure is started from published images only; nothing is built on the
+  deployment host.
+- A service that applies something once and exits, such as a database schema,
+  is declared in `lifecycle.before_start` and nowhere else. The engine keeps it
+  out of the infrastructure start, pulls its digest and runs it once, after the
+  infrastructure is up and before the inactive slot starts:
 
 ```yaml
 lifecycle:

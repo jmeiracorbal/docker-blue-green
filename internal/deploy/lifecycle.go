@@ -6,6 +6,7 @@ import (
     "encoding/hex"
     "encoding/json"
     "fmt"
+    "sort"
     "time"
 
     "github.com/jmeiracorbal/docker-blue-green/internal/config"
@@ -48,11 +49,30 @@ func (c Controller) runLifecycleStep(
     if built[step.Service] {
         if infra=="" { return fmt.Errorf("infrastructure Compose is missing")}
         compose,slot=infra,"blue"
-        // Infrastructure start does not pull a service reserved for one-off
-        // runs, so its immutable image is fetched before the run, which never pulls.
-        if err:=c.run(ctx,root,compose,release,slot,"pull",step.Service);err!=nil{return err}
     }
     args:=[]string{"run","--rm","--no-deps","-T","--pull","never","--entrypoint",step.Entrypoint,step.Service}
     args=append(args,step.Args...)
     return c.run(ctx,root,compose,release,slot,args...)
+}
+
+// infrastructureStartServices names the shared services that start with the
+// infrastructure. A built service that a lifecycle step runs once is left out:
+// it exits when done, which `up --wait` would report as a failed start. A nil
+// list starts every service; start is false when nothing remains to start.
+func infrastructureStartServices(root string, cfg config.Document) (services []string, start bool, err error) {
+    if cfg.Lifecycle==nil { return nil,true,nil }
+    built,err:=config.InfrastructureBuildServices(root)
+    if err!=nil { return nil,false,err }
+    once:=map[string]bool{}
+    for _,step:=range append(append([]config.LifecycleStep(nil),cfg.Lifecycle.BeforeStart...),cfg.Lifecycle.BeforeSwitch...) {
+        if built[step.Service] { once[step.Service]=true }
+    }
+    if len(once)==0 { return nil,true,nil }
+    all,err:=config.InfrastructureServiceNames(root)
+    if err!=nil { return nil,false,err }
+    for name:=range all {
+        if !once[name] { services=append(services,name) }
+    }
+    sort.Strings(services)
+    return services,len(services)>0,nil
 }
