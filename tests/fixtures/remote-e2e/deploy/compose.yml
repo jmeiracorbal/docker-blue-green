@@ -5,11 +5,14 @@ services:
       context: ../app
       dockerfile: Dockerfile
     image: "${APP_IMAGE}"
+    user: "65532:65532"
     environment:
       DEPLOYMENT_SLOT: "${DEPLOYMENT_SLOT}"
       E2E_FAIL_BEFORE_START: "${E2E_FAIL_BEFORE_START:-0}"
       E2E_FAIL_BEFORE_SWITCH: "${E2E_FAIL_BEFORE_SWITCH:-0}"
       E2E_FAIL_HEALTH: "${E2E_FAIL_HEALTH:-0}"
+    volumes:
+      - ./bundle-readable.txt:/bundle-readable.txt:ro
     healthcheck:
       test: ["CMD", "/e2e", "health"]
       interval: 2s

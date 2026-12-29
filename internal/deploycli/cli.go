@@ -21,6 +21,8 @@ func Run(args []string, out io.Writer) error {
 	switch args[0] {
     case "config":
         return Config(args[1:],out)
+	case "bundle":
+		return bundle(args[1:], out)
 	case "doctor":
 		return Doctor(args[1:], out)
 	case "secrets":
@@ -33,12 +35,14 @@ func Run(args []string, out io.Writer) error {
 		root := flags.String("dir", ".", "deployment directory")
 		release := flags.String("release", "", "release manifest (JSON)")
 		envFile := flags.String("env-file", "", "local Compose environment file")
+		archive := flags.String("bundle-archive", "", "received immutable deployment archive")
+		digest := flags.String("bundle-digest", "", "expected SHA-256 of the deployment tree")
 		wait := flags.Int("wait-seconds", 120, "healthcheck timeout")
 		if err := flags.Parse(args[1:]); err != nil {
 			return err
 		}
-		if flags.NArg() != 0 || *release == "" || *wait < 1 {
-			return errors.New("usage: bluegreen deploy --release FILE [--dir PATH] [--env-file FILE] [--wait-seconds N]")
+		if flags.NArg() != 0 || *release == "" || *wait < 1 || (*archive == "") != (*digest == "") || (*archive != "" && *envFile == "") {
+			return errors.New("usage: bluegreen deploy --release FILE [--dir PATH] [--env-file FILE] [--wait-seconds N] [--bundle-archive FILE --bundle-digest SHA256]")
 		}
 		r, err := deploy.ParseRelease(*release)
 		if err != nil {
@@ -46,8 +50,10 @@ func Run(args []string, out io.Writer) error {
 		}
 		c, err := newController(*root, *envFile, time.Duration(*wait)*time.Second)
 		if err != nil {
+			if *archive != "" { return deploy.RemoteEnvironmentFailure() }
 			return err
 		}
+		c.BundleArchive, c.ExpectedBundle = *archive, *digest
 		if err := c.Deploy(context.Background(), r); err != nil {
 			return err
 		}

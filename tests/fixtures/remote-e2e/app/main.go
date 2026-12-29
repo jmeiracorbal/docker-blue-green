@@ -31,6 +31,10 @@ func run(args []string, output io.Writer) error {
 	}
 	switch args[0] {
 	case "serve":
+		data, err := os.ReadFile("/bundle-readable.txt")
+		if err != nil || strings.TrimSpace(string(data)) != "immutable deployment configuration" {
+			return errors.New("non-root service cannot read its deployment configuration")
+		}
 		server := &http.Server{Addr: ":8080", Handler: routes(), ReadHeaderTimeout: 5 * time.Second}
 		return server.ListenAndServe()
 	case "health":

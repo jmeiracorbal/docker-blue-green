@@ -94,7 +94,9 @@ func (c Controller) verifyReleaseContainers(ctx context.Context, root, compose s
 		}
 		imageID, err := c.Runner.Output(ctx, root, c.environment(release, slot), "docker", "image", "inspect", "--format", "{{.Id}}", release.Images[service])
 		if err != nil {
-			return err
+			failure := safeFailure(ctx, "application", "inspect_image", "indeterminate", "cannot verify the local immutable image", err)
+			failure.Service = service
+			return failure
 		}
 		if !strings.HasPrefix(imageID, "sha256:") || !bundleIDPattern.MatchString(strings.TrimPrefix(imageID, "sha256:")) {
 			return errors.New("OCI digest did not resolve to a local immutable image ID")
@@ -103,7 +105,9 @@ func (c Controller) verifyReleaseContainers(ctx context.Context, root, compose s
 		for _, id := range strings.Fields(ids) {
 			actual, err := c.Runner.Output(ctx, root, c.environment(release, slot), "docker", "inspect", "--format", inspection, id)
 			if err != nil {
-				return err
+				failure := safeFailure(ctx, "application", "inspect_container", "indeterminate", "cannot verify the service container", err)
+				failure.Service = service
+				return failure
 			}
 			if strings.TrimSpace(actual) != want {
 				return fmt.Errorf("service %s has a different image or slot identity, or is not healthy", service)

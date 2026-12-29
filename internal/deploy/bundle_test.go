@@ -31,7 +31,7 @@ func TestDeploymentBundleIsImmutableAndPreservesOriginalFiles(t *testing.T){
         t.Fatalf("accepted altered immutable snapshot: %v",err)
     }
     keep:=State{ActiveBundle:id2,PreviousBundle:id1}
-    if err:=pruneDeploymentBundles(root,keep);err!=nil{t.Fatal(err)}
+    if err:=pruneDeploymentBundles(root,keep,"");err!=nil{t.Fatal(err)}
     if _,err:=os.Stat(second);err!=nil{t.Fatal(err)}
 }
 

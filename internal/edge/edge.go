@@ -95,6 +95,25 @@ func (m Manager) env() (map[string]string,error) {
     return values,nil
 }
 
+// CheckProjectConfiguration reads the same registered Edge contract used by
+// Ensure, without acquiring a writer lock or reconciling Docker resources.
+// The returned ingress network is created by Edge when needed.
+func (m Manager) CheckProjectConfiguration(project string) (string, error) {
+    if m.ProjectEnvFile == "" || filepath.Base(filepath.Dir(m.ProjectEnvFile)) != project {
+        return "", errors.New("project environment does not match the deployment identity")
+    }
+    if _, exists, err := loadProvisioningSettings(m.ProjectEnvFile); err != nil || !exists {
+        return "", errors.New("registered private project environment is unavailable or invalid")
+    }
+    values, err := m.env()
+    if err != nil { return "", err }
+    host, err := os.ReadFile(filepath.Join(m.Root, ".env"))
+    if err != nil || !bytes.Equal(host, encodeEnv(values)) {
+        return "", errors.New("shared Edge configuration differs from the project contract")
+    }
+    return ProjectNetwork(values["DEPLOY_NETWORK"], project), nil
+}
+
 // ProjectNetwork names the private Docker network joining the shared Caddy
 // with the publicly routed services of one project. Projects never share it,
 // so a service name is only ever visible to the project that declares it.
