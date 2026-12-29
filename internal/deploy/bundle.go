@@ -12,6 +12,7 @@ import (
     "regexp"
     "sort"
     "strings"
+    "syscall"
 )
 
 var bundleIDPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -43,32 +44,19 @@ func BundleDigest(sourceRoot string) (string, error) {
     return hashBundleTree(path)
 }
 
-func stageDeploymentBundle(root string) (string, string, error) {
-    temp, id, err := prepareDeploymentBundle(root, root, "")
-    if err != nil { return "", "", err }
-    defer removePreparedBundle(temp)
-    dest, _, err := publishDeploymentBundle(root, temp, id)
-    if err != nil { return "", "", err }
-    return dest, id, nil
-}
-
 // prepareDeploymentBundle copies and verifies a bundle before publishing it.
 // Migration uses the same storage path and hash algorithm as normal deploys.
-func prepareDeploymentBundle(root, sourceRoot, expected string) (string, string, error) {
+func prepareDeploymentBundle(root, sourceRoot, expected string) (prepared, identity string, result error) {
     source := filepath.Join(sourceRoot, "deploy")
     info, err := os.Lstat(source)
     if err != nil { return "", "", err }
     if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
         return "", "", errors.New("deploy must be a real directory")
     }
-    base := filepath.Join(root, ".bluegreen", "bundles")
-    if err := os.MkdirAll(base, 0700); err != nil { return "", "", err }
-    if err := os.Chmod(base, 0700); err != nil { return "", "", err }
-    if err := syncDirectory(filepath.Dir(base)); err != nil { return "", "", err }
-    temp, err := os.MkdirTemp(base, ".bundle-")
+    temp, err := newPreparedBundle(root)
     if err != nil { return "", "", err }
     complete := false
-    defer func() { if !complete { _ = removePreparedBundle(temp) } }()
+    defer func() { if !complete { result = errors.Join(result, removePreparedBundle(temp)) } }()
     if err := copyBundleTree(source, filepath.Join(temp, "deploy")); err != nil { return "", "", err }
     if err := syncDirectory(temp); err != nil { return "", "", err }
     id, err := BundleDigest(temp)
@@ -96,13 +84,37 @@ func publishDeploymentBundle(root, temp, id string) (string, bool, error) {
     return dest, true, nil
 }
 
+func newPreparedBundle(root string) (string, error) {
+    base := filepath.Join(root, ".bluegreen", "bundles")
+    if err := os.MkdirAll(base, 0700); err != nil { return "", err }
+    if err := os.Chmod(base, 0700); err != nil { return "", err }
+    if err := syncDirectory(filepath.Dir(base)); err != nil { return "", err }
+    return os.MkdirTemp(base, ".bundle-")
+}
+
+func validateBundleEntry(info os.FileInfo) error {
+    mode := info.Mode()
+    if mode&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky) != 0 {
+        return errors.New("special permission bits are forbidden in deployment bundles")
+    }
+    if !mode.IsDir() && !mode.IsRegular() {
+        return errors.New("only regular files and directories are allowed in deployment bundles")
+    }
+    if mode.IsRegular() {
+        if stat, ok := info.Sys().(*syscall.Stat_t); ok && stat.Nlink != 1 {
+            return errors.New("hard links are forbidden in deployment bundles")
+        }
+    }
+    return nil
+}
+
 func copyBundleTree(src,dest string) error {
     var dirs []struct{path string; mode os.FileMode}
     err:=filepath.WalkDir(src,func(path string,d os.DirEntry,err error)error{
         if err!=nil{return err}
         info,err:=os.Lstat(path)
         if err!=nil{return err}
-        if info.Mode()&os.ModeSymlink!=0{return fmt.Errorf("symbolic links are forbidden in immutable deployment bundles: %s",path)}
+        if err:=validateBundleEntry(info);err!=nil{return err}
         rel,err:=filepath.Rel(src,path)
         if err!=nil{return err}
         target:=filepath.Join(dest,rel)
@@ -111,7 +123,6 @@ func copyBundleTree(src,dest string) error {
             dirs=append(dirs,struct{path string; mode os.FileMode}{path:target,mode:info.Mode().Perm()})
             return nil
         }
-        if !info.Mode().IsRegular(){return fmt.Errorf("unsupported deployment bundle entry: %s",path)}
         sourceFile,err:=os.Open(path)
         if err!=nil{return err}
         targetFile,err:=os.OpenFile(target,os.O_CREATE|os.O_EXCL|os.O_WRONLY,0600)
@@ -138,14 +149,13 @@ func hashBundleTree(src string)(string,error){
         if err!=nil{return err}
         info,err:=os.Lstat(path)
         if err!=nil{return err}
-        if info.Mode()&os.ModeSymlink!=0{return fmt.Errorf("symbolic link in deployment bundle: %s",path)}
+        if err:=validateBundleEntry(info);err!=nil{return err}
         rel,err:=filepath.Rel(src,path)
         if err!=nil{return err}
         if info.IsDir(){
             writeBundleHeader(h,"dir",rel,info.Mode().Perm(),0)
             return nil
         }
-        if !info.Mode().IsRegular(){return fmt.Errorf("nonregular deployment bundle entry: %s",path)}
         writeBundleHeader(h,"file",rel,info.Mode().Perm(),info.Size())
         f,err:=os.Open(path)
         if err!=nil{return err}
@@ -169,7 +179,7 @@ func syncDirectory(path string)error{
     return f.Close()
 }
 
-func pruneDeploymentBundles(root string,s State)error{
+func pruneDeploymentBundles(root string,s State,protected string)error{
     base:=filepath.Join(root,".bluegreen","bundles")
     entries,err:=os.ReadDir(base)
     if errors.Is(err,os.ErrNotExist){return nil}
@@ -179,6 +189,7 @@ func pruneDeploymentBundles(root string,s State)error{
     for _,entry:=range entries{
         if !bundleIDPattern.MatchString(entry.Name()) && !strings.HasPrefix(entry.Name(),".bundle-"){continue}
         if !entry.IsDir(){return fmt.Errorf("unsafe deployment bundle entry %s",entry.Name())}
+        if filepath.Join(base,entry.Name())==protected{continue}
         if !keep[entry.Name()]{obsolete=append(obsolete,entry.Name())}
     }
     sort.Strings(obsolete)
@@ -191,6 +202,7 @@ func pruneDeploymentBundles(root string,s State)error{
 // removePreparedBundle only operates on an engine-owned temporary or newly
 // published, unreferenced tree. Source directory permissions may be read-only.
 func removePreparedBundle(path string) error {
+    if path == "" { return errors.New("empty prepared bundle path") }
     if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) { return nil } else if err != nil { return err }
     if err := filepath.WalkDir(path, func(p string, d os.DirEntry, err error) error {
         if err != nil { return err }

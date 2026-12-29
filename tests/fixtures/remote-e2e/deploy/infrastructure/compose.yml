@@ -1,0 +1,12 @@
+name: "${PROJECT_NAME}-infrastructure"
+services:
+  file-reader:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    user: "65532:65532"
+    healthcheck:
+      test: ["CMD", "test", "-r", "/copy-readable.txt"]
+      interval: 2s
+      timeout: 3s
+      retries: 10

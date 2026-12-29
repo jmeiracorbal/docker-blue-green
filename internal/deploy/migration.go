@@ -42,7 +42,7 @@ type preparedMigration struct {
 	hash string
 }
 
-func (c Controller) Migrate(ctx context.Context, m Migration) error {
+func (c Controller) Migrate(ctx context.Context, m Migration) (result error) {
 	if !projectPattern.MatchString(m.Project) {
 		return errors.New("invalid migration project")
 	}
@@ -98,7 +98,7 @@ func (c Controller) Migrate(ctx context.Context, m Migration) error {
 	prepared := make([]preparedMigration, 0, len(slots))
 	defer func() {
 		for _, p := range prepared {
-			_ = removePreparedBundle(p.temp)
+			result = errors.Join(result, removePreparedBundle(p.temp))
 		}
 	}()
 	for _, slot := range slots {
@@ -142,7 +142,7 @@ func (c Controller) Migrate(ctx context.Context, m Migration) error {
 	return nil
 }
 
-func (c Controller) prepareHistoricalSlot(ctx context.Context, root string, slot historicalSlot) (preparedMigration, error) {
+func (c Controller) prepareHistoricalSlot(ctx context.Context, root string, slot historicalSlot) (prepared preparedMigration, result error) {
 	var p preparedMigration
 	if err := Validate(slot.release); err != nil {
 		return p, err
@@ -182,7 +182,7 @@ func (c Controller) prepareHistoricalSlot(ctx context.Context, root string, slot
 	complete := false
 	defer func() {
 		if !complete {
-			_ = removePreparedBundle(temp)
+			result = errors.Join(result, removePreparedBundle(temp))
 		}
 	}()
 	cfg, err := validateReleaseContract(temp, slot.release)

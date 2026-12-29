@@ -73,9 +73,9 @@ func (ExecRunner) Run(ctx context.Context, dir string, environment []string, bin
 	cmd := exec.CommandContext(ctx, binary, args...)
 	cmd.Dir = dir
 	cmd.Env = environment
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("%s %v: %w: %s", binary, args, err, strings.TrimSpace(string(out)))
+	cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("%s: %w", binary, err)
 	}
 	return nil
 }
@@ -83,9 +83,9 @@ func (ExecRunner) Output(ctx context.Context, dir string, environment []string, 
 	cmd := exec.CommandContext(ctx, binary, args...)
 	cmd.Dir = dir
 	cmd.Env = environment
-	out, err := cmd.CombinedOutput()
+	out, err := cmd.Output()
 	if err != nil {
-		return "", fmt.Errorf("%s %v: %w: %s", binary, args, err, strings.TrimSpace(string(out)))
+		return "", fmt.Errorf("%s: %w", binary, err)
 	}
 	return strings.TrimSpace(string(out)), nil
 }
@@ -226,13 +226,17 @@ func (c Controller) composeArgs(path string, args ...string) []string {
 }
 func (c Controller) run(ctx context.Context, root, path string, r Release, slot string, args ...string) error {
 	err:=c.Runner.Run(ctx, root, c.environment(r, slot), "docker", c.composeArgs(path, args...)...)
-	if err!=nil && c.SecretOverlay!="" {return errors.New("Docker Compose operation failed for a secret-bearing deployment")}
-	return err
+	if err != nil {
+		return c.composeFailure(ctx, root, path, r, slot, args, err, true)
+	}
+	return nil
 }
 func (c Controller) output(ctx context.Context, root, path string, r Release, slot string, args ...string) (string, error) {
 	value,err:=c.Runner.Output(ctx, root, c.environment(r, slot), "docker", c.composeArgs(path, args...)...)
-	if err!=nil && c.SecretOverlay!="" {return "",errors.New("Docker Compose query failed for a secret-bearing deployment")}
-	return value,err
+	if err != nil {
+		return "", c.composeFailure(ctx, root, path, r, slot, args, err, false)
+	}
+	return value, nil
 }
 func (c Controller) lock(stateDir string) (func(), error) {
 	if err := os.MkdirAll(stateDir, 0700); err != nil {
@@ -359,7 +363,24 @@ func validateReleaseContract(sourceRoot string, r Release) (config.Document, err
     return cfg, nil
 }
 
-func (c Controller) Deploy(ctx context.Context, r Release) (result error) {
+// Deploy takes its source from the local deployment contract, or the committed
+// bundle when invoked by automatic secret reconciliation.
+func (c Controller) Deploy(ctx context.Context, r Release) error {
+	return c.deploy(ctx, r, nil)
+}
+
+type archiveInput struct { path, digest string }
+
+// DeployArchive explicitly selects an authenticated archive; an invalid or
+// unavailable archive can never select the local deployment directory.
+func (c Controller) DeployArchive(ctx context.Context, r Release, archive, digest string) error {
+	if archive == "" || !bundleIDPattern.MatchString(digest) || c.Automatic {
+		return errors.New("archive deployment requires an explicit valid bundle digest")
+	}
+	return c.deploy(ctx, r, &archiveInput{archive, digest})
+}
+
+func (c Controller) deploy(ctx context.Context, r Release, incoming *archiveInput) (result error) {
 	c = c.defaults()
 	if err := Validate(r); err != nil {
 		return err
@@ -376,40 +397,79 @@ func (c Controller) Deploy(ctx context.Context, r Release) (result error) {
 	}
 	if c.Automatic && (s.AutoReconcilePaused || s.ActiveHash != c.ExpectedActiveHash) { return nil }
 
-	// Recover before consulting the mutable incoming bundle or OpenBao.
-	// An unrelated or invalid incoming release cannot prevent explicit recovery.
-	if err := c.recoverTransition(ctx, root, dir, r.Project, &s); err != nil { return err }
+	var prepared, sourceRoot, bundleID string
+	var prerequisites remotePrerequisites
+	switch {
+	case incoming != nil:
+		prerequisites, err = c.remotePrerequisites(ctx, root, r)
+		if err != nil { return err }
+		prepared, err = prepareArchiveBundle(root, incoming.path, incoming.digest)
+		if err != nil {
+			kind := "archive_integrity"
+			if errors.Is(err, syscall.ENOSPC) { kind = "storage" }
+			if errors.Is(err, os.ErrPermission) { kind = "permissions" }
+			return safeFailure(ctx, "preflight", "receive_bundle", kind, "deployment archive could not be safely received and verified", err)
+		}
+		bundleID = incoming.digest
+		sourceRoot = prepared
+	case c.Automatic:
+		bundleID = s.ActiveBundle
+		sourceRoot, err = bundleDirectory(root, bundleID)
+		if err != nil { return err }
+	default:
+		prepared, bundleID, err = prepareDeploymentBundle(root, root, "")
+		if err != nil { return fmt.Errorf("prepare immutable release bundle: %w", err) }
+		sourceRoot = prepared
+	}
+	if prepared != "" {
+		defer func() {
+			if err := removePreparedBundle(prepared); err != nil {
+				result = errors.Join(result, safeFailure(ctx, "preflight", "cleanup_bundle", "storage", "temporary bundle could not be removed", err))
+			}
+		}()
+	}
+	cfg, err := validateReleaseContract(sourceRoot, r)
+	if err != nil {
+		if incoming != nil {
+			return safeFailure(ctx, "preflight", "release_contract", "configuration", "received project contract differs from the release manifest or is invalid", err)
+		}
+		return err
+	}
+	if incoming != nil {
+		if err := c.preflightRemote(ctx, root, sourceRoot, r, otherSlot(s.ActiveSlot), prerequisites); err != nil { return err }
+	}
+	snapshot, err := c.loadSecrets(ctx, sourceRoot, r)
+	if err != nil {
+		if incoming != nil {
+			return safeFailure(ctx, "preflight", "secret_references", "secrets", "declared OpenBao references could not be resolved", err)
+		}
+		return fmt.Errorf("resolve OpenBao secrets: %w", err)
+	}
+	// Explicit recovery remains independent of the incoming release.
+	// Every deployment validates its immutable source before recovery.
+	if err := c.recoverTransition(ctx, root, dir, r.Project, &s, prepared); err != nil { return err }
 	if s.ActiveVersion != "" {
 		if _, err := retainedSlotRoot(root, s.active(r.Project)); err != nil { return err }
 	}
 	if s.PreviousVersion != "" {
 		if _, err := retainedSlotRoot(root, s.previous(r.Project)); err != nil { return err }
 	}
-    // A pre-journal error may leave staged artifacts. Use persisted state,
-    // never the in-memory state, to decide whether pruning is safe.
-    defer func() {
-        if result == nil { return }
-        persisted, err := readState(dir)
-        if err != nil { result = errors.Join(result, err); return }
-        if persisted.Pending == nil && persisted.Phase == "" {
-            result = errors.Join(result, pruneRetainedState(root, persisted))
-        }
-    }()
-	sourceRoot := root
-	bundleID := ""
-	if c.Automatic {
-		sourceRoot, err = bundleDirectory(root,s.ActiveBundle)
-		if err != nil { return err }
-		bundleID = s.ActiveBundle
-	} else {
-		sourceRoot, bundleID, err = stageDeploymentBundle(root)
-		if err != nil { return fmt.Errorf("retain immutable release bundle: %w",err) }
+	// Prune only using persisted stable state, never an in-memory transition.
+	defer func() {
+		if result == nil { return }
+		persisted, err := readState(dir)
+		if err != nil { result = errors.Join(result, err); return }
+		if persisted.Pending == nil && persisted.Phase == "" {
+			result = errors.Join(result, pruneRetainedState(root, persisted, ""))
+		}
+	}()
+	if prepared != "" {
+		sourceRoot, _, err = publishDeploymentBundle(root, prepared, bundleID)
+		if err != nil { return fmt.Errorf("retain immutable release bundle: %w", err) }
 	}
 	app := filepath.Join(sourceRoot,"deploy","compose.yml")
 	infra := filepath.Join(sourceRoot,"deploy","infrastructure","compose.yml")
 	if _,err=os.Stat(infra);errors.Is(err,os.ErrNotExist){infra=""}else if err!=nil{return err}
-	cfg, err := validateReleaseContract(sourceRoot, r)
-	if err != nil { return err }
 	lifecycleHash,err:=lifecycleFingerprint(cfg.Lifecycle)
 	if err!=nil{return err}
 	if s.ActiveVersion==r.Version {
@@ -423,8 +483,6 @@ func (c Controller) Deploy(ctx context.Context, r Release) (result error) {
 			return errors.New("active release Compose changed; publish a new version before deployment")
 		}
 	}
-	snapshot, err := c.loadSecrets(ctx, sourceRoot, r)
-	if err != nil { return fmt.Errorf("resolve OpenBao secrets: %w", err) }
 	revision := ""
 	if snapshot != nil { revision = snapshot.revision }
 	currentHash := bundleReleaseHash(releaseHashForRevision(r,revision), bundleID)
@@ -441,7 +499,7 @@ func (c Controller) Deploy(ctx context.Context, r Release) (result error) {
 			s.AutoReconcilePaused = false
 			if err := saveState(dir,s); err != nil { return err }
 		}
-		return pruneRetainedState(root,s)
+		return pruneRetainedState(root,s, "")
 	}
 
 	slot := otherSlot(s.ActiveSlot)
@@ -502,7 +560,7 @@ func (c Controller) Rollback(ctx context.Context, project string) error {
 	defer unlock()
 	s, err := readState(dir)
 	if err != nil { return err }
-	if err := c.recoverTransition(ctx, root, dir, project, &s); err != nil { return err }
+	if err := c.recoverTransition(ctx, root, dir, project, &s, ""); err != nil { return err }
 	if s.PreviousVersion == "" {
 		return errors.New("no previous release available for rollback")
 	}

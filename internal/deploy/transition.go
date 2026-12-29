@@ -177,13 +177,13 @@ func (c Controller) switchTransition(ctx context.Context, root, dir string, s St
 	if err := saveState(dir, next); err != nil {
 		return fmt.Errorf("traffic switched but state commit is uncertain; recover before retrying: %w", err)
 	}
-	return pruneRetainedState(root, next)
+	return pruneRetainedState(root, next, "")
 }
 
 // recoverTransition always returns to the last committed release. The pending
 // destination is not inferred from the current route file or incoming files.
 // Until all recovery operations succeed the journal remains durable.
-func (c Controller) recoverTransition(ctx context.Context, root, dir, project string, s *State) error {
+func (c Controller) recoverTransition(ctx context.Context, root, dir, project string, s *State, protected string) error {
 	if err := validateTransition(*s, project); err != nil {
 		return err
 	}
@@ -224,7 +224,7 @@ func (c Controller) recoverTransition(ctx context.Context, root, dir, project st
 	if err := saveState(dir, *s); err != nil {
 		return err
 	}
-	return pruneRetainedState(root, *s)
+	return pruneRetainedState(root, *s, protected)
 }
 
 // Recover is safe after an uncertain command result. Unlike invoking rollback
@@ -249,18 +249,18 @@ func (c Controller) Recover(ctx context.Context, project string) error {
 	}
 	if err := validateTransition(s, project); err != nil { return err }
     if s.Pending != nil {
-        return c.recoverTransition(ctx, root, dir, project, &s)
+        return c.recoverTransition(ctx, root, dir, project, &s, "")
     }
 	for _, record := range []slotRecord{s.active(project),s.previous(project)} {
         if record.Release.Version != "" {
             if _, err := retainedSlotRoot(root,record); err != nil { return err }
         }
     }
-	return pruneRetainedState(root, s)
+	return pruneRetainedState(root, s, "")
 }
 
 // Only stable state is eligible for pruning. Callers must hold the state lock.
-func pruneRetainedState(root string, s State) error {
+func pruneRetainedState(root string, s State, protected string) error {
 	if s.Pending != nil || s.Phase != "" {
 		return errors.New("cannot prune an incomplete transaction")
 	}
@@ -273,7 +273,7 @@ func pruneRetainedState(root string, s State) error {
 	if err := pruneSnapshots(root, s); err != nil {
 		return fmt.Errorf("prune stale secret snapshots: %w", err)
 	}
-	if err := pruneDeploymentBundles(root, s); err != nil {
+	if err := pruneDeploymentBundles(root, s, protected); err != nil {
 		return fmt.Errorf("prune stale deployment bundles: %w", err)
 	}
 	return nil

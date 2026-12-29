@@ -128,7 +128,8 @@ jobs:
           jq -e --arg prefix "$registry_prefix" '
             .images | to_entries | all(.[]; .value | startswith($prefix))
           ' .bluegreen-dist/release.json >/dev/null
-          tar -czf .bluegreen-dist/deploy.tgz deploy
+          "$(go env GOPATH)/bin/bluegreen" bundle pack --dir . --output .bluegreen-dist/deploy.tgz > .bluegreen-dist/bundle.sha256
+          chmod 600 .bluegreen-dist/release.json
 
       - name: Configure verified SSH connection
         env:
@@ -169,6 +170,8 @@ jobs:
           [[ "$ENGINE_REF" =~ ^[0-9a-f]{40}$ ]] || exit 1
           ssh -i "$RUNNER_TEMP/bluegreen-ssh/key" -o UserKnownHostsFile="$RUNNER_TEMP/bluegreen-ssh/known_hosts" -o StrictHostKeyChecking=yes -p "$SSH_PORT" \
             "$SSH_USER@$SSH_HOST" "/usr/local/bin/bluegreen version --require-revision '$ENGINE_REF'"
+          bundle_id=$(cat .bluegreen-dist/bundle.sha256)
+          [[ "$bundle_id" =~ ^[0-9a-f]{64}$ ]] || exit 1
           remote_dir=".local/share/docker-blue-green/$DEPLOY_PROJECT"
           touch "$RUNNER_TEMP/bluegreen-ssh/transfer-started"
           ssh -i "$RUNNER_TEMP/bluegreen-ssh/key" -o UserKnownHostsFile="$RUNNER_TEMP/bluegreen-ssh/known_hosts" -o StrictHostKeyChecking=yes -p "$SSH_PORT" \
@@ -181,11 +184,14 @@ jobs:
             printf '%s' "$OCI_REGISTRY_PULL_TOKEN" | \
               ssh -i "$RUNNER_TEMP/bluegreen-ssh/key" -o UserKnownHostsFile="$RUNNER_TEMP/bluegreen-ssh/known_hosts" -o StrictHostKeyChecking=yes -p "$SSH_PORT" \
                 "$SSH_USER@$SSH_HOST" \
-                "cd '$remote_dir' && install -d -m 700 .registry && DOCKER_CONFIG=\$PWD/.registry docker login '$registry_host' --username '$OCI_REGISTRY_PULL_USERNAME' --password-stdin"
+                "cd '$remote_dir' && install -d -m 700 .registry && DOCKER_CONFIG=\$PWD/.registry docker login '$registry_host' --username '$OCI_REGISTRY_PULL_USERNAME' --password-stdin" >/dev/null 2>&1 || {
+                  echo "OCI registry authentication failed" >&2
+                  exit 1
+                }
           fi
           ssh -i "$RUNNER_TEMP/bluegreen-ssh/key" -o UserKnownHostsFile="$RUNNER_TEMP/bluegreen-ssh/known_hosts" -o StrictHostKeyChecking=yes -p "$SSH_PORT" \
             "$SSH_USER@$SSH_HOST" \
-            "cd '$remote_dir' && /usr/local/bin/bluegreen version --require-revision '$ENGINE_REF' && umask 077 && tar -xzf .incoming/deploy.tgz && test -f .env && install -m 600 .incoming/release.json ./release.json && DOCKER_CONFIG=\$PWD/.registry /usr/local/bin/bluegreen deploy --dir . --release release.json --env-file .env"
+            "cd '$remote_dir' && /usr/local/bin/bluegreen version --require-revision '$ENGINE_REF' && umask 077 && DOCKER_CONFIG=\$PWD/.registry /usr/local/bin/bluegreen deploy --dir . --release .incoming/release.json --env-file .env --bundle-archive .incoming/deploy.tgz --bundle-digest '$bundle_id'"
 
       - name: Remove temporary SSH and remote registry credentials
         if: always()
@@ -201,7 +207,7 @@ jobs:
           if [[ -f "$RUNNER_TEMP/bluegreen-ssh/transfer-started" ]]; then
             ssh -i "$RUNNER_TEMP/bluegreen-ssh/key" -o UserKnownHostsFile="$RUNNER_TEMP/bluegreen-ssh/known_hosts" -o StrictHostKeyChecking=yes -p "$SSH_PORT" \
               "$SSH_USER@$SSH_HOST" \
-              "cd '.local/share/docker-blue-green/$DEPLOY_PROJECT' && rm -f .incoming/deploy.tgz .incoming/release.json && rm -rf .registry" || cleanup_status=$?
+              "cd '.local/share/docker-blue-green/$DEPLOY_PROJECT' && rm -rf .registry && rm -f .incoming/deploy.tgz .incoming/release.json && if test -d .incoming; then rmdir .incoming; fi" || cleanup_status=$?
           fi
           if [[ -d "$RUNNER_TEMP/bluegreen-ssh" ]]; then
             rm -f "$RUNNER_TEMP/bluegreen-ssh/key" "$RUNNER_TEMP/bluegreen-ssh/known_hosts" "$RUNNER_TEMP/bluegreen-ssh/transfer-started"

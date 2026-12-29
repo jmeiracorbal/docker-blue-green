@@ -1,6 +1,7 @@
 package deploy
 
 import (
+    "errors"
     "context"
     "os"
     "path/filepath"
@@ -15,23 +16,23 @@ func TestDeploymentBundleIsImmutableAndPreservesOriginalFiles(t *testing.T){
     file:=filepath.Join(dir,"compose.yml")
     if err:=os.WriteFile(file,[]byte("version-one"),0600);err!=nil{t.Fatal(err)}
     if err:=os.WriteFile(filepath.Join(dir,"infrastructure","compose.yml"),[]byte("infrastructure"),0600);err!=nil{t.Fatal(err)}
-    first,id1,err:=stageDeploymentBundle(root)
+    first,id1,err:=retainTestBundle(root)
     if err!=nil{t.Fatal(err)}
-    again,againID,err:=stageDeploymentBundle(root)
+    again,againID,err:=retainTestBundle(root)
     if err!=nil || first!=again || id1!=againID {t.Fatalf("snapshot not idempotent: %q %q %v",id1,againID,err)}
     if err:=os.WriteFile(file,[]byte("version-two"),0600);err!=nil{t.Fatal(err)}
-    second,id2,err:=stageDeploymentBundle(root)
+    second,id2,err:=retainTestBundle(root)
     if err!=nil{t.Fatal(err)}
     if first==second || id1==id2 {t.Fatal("new contract overwrote the old bundle")}
     old,err:=os.ReadFile(filepath.Join(first,"deploy","compose.yml"))
     if err!=nil || string(old)!="version-one"{t.Fatalf("previous bundle mutated: %q %v",old,err)}
     if err:=os.WriteFile(filepath.Join(first,"deploy","compose.yml"),[]byte("tampered"),0600);err!=nil{t.Fatal(err)}
     if err:=os.WriteFile(file,[]byte("version-one"),0600);err!=nil{t.Fatal(err)}
-    if _,_,err:=stageDeploymentBundle(root);err==nil || !strings.Contains(err.Error(),"differs"){
+    if _,_,err:=retainTestBundle(root);err==nil || !strings.Contains(err.Error(),"differs"){
         t.Fatalf("accepted altered immutable snapshot: %v",err)
     }
     keep:=State{ActiveBundle:id2,PreviousBundle:id1}
-    if err:=pruneDeploymentBundles(root,keep);err!=nil{t.Fatal(err)}
+    if err:=pruneDeploymentBundles(root,keep,"");err!=nil{t.Fatal(err)}
     if _,err:=os.Stat(second);err!=nil{t.Fatal(err)}
 }
 
@@ -40,7 +41,7 @@ func TestDeploymentBundleRejectsSymlinks(t *testing.T){
     dir:=filepath.Join(root,"deploy")
     if err:=os.MkdirAll(dir,0700);err!=nil{t.Fatal(err)}
     if err:=os.Symlink("/etc/passwd",filepath.Join(dir,"conf"));err!=nil{t.Fatal(err)}
-    if _,_,err:=stageDeploymentBundle(root);err==nil{t.Fatal("symlink was copied into immutable bundle")}
+    if _,_,err:=retainTestBundle(root);err==nil{t.Fatal("symlink was copied into immutable bundle")}
 }
 
 func TestRollbackUsesRetainedComposeAfterApplicationContractChange(t *testing.T){
@@ -145,7 +146,7 @@ func TestBundlePreservesReadOnlySourceDirectories(t *testing.T){
     if err:=os.MkdirAll(dir,0755);err!=nil{t.Fatal(err)}
     if err:=os.WriteFile(filepath.Join(dir,"settings.json"),[]byte("{}"),0444);err!=nil{t.Fatal(err)}
     if err:=os.Chmod(dir,0555);err!=nil{t.Fatal(err)}
-    snapshot,_,err:=stageDeploymentBundle(root)
+    snapshot,_,err:=retainTestBundle(root)
     if err!=nil{t.Fatal(err)}
     info,err:=os.Stat(filepath.Join(snapshot,"deploy","config"))
     if err!=nil{t.Fatal(err)}
@@ -154,4 +155,13 @@ func TestBundlePreservesReadOnlySourceDirectories(t *testing.T){
     // fixture intentionally models a read-only source directory.
     if err:=os.Chmod(dir,0755);err!=nil{t.Fatal(err)}
     if err:=os.Chmod(filepath.Join(snapshot,"deploy","config"),0755);err!=nil{t.Fatal(err)}
+}
+
+// Exercise the same prepare/publish operations used by deployment.
+func retainTestBundle(root string) (dest, identity string, result error) {
+	temp, id, err := prepareDeploymentBundle(root, root, "")
+	if err != nil { return "", "", err }
+	defer func() { result = errors.Join(result, removePreparedBundle(temp)) }()
+	dest, _, err = publishDeploymentBundle(root, temp, id)
+	return dest, id, err
 }

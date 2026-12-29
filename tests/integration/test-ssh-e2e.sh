@@ -28,9 +28,9 @@ cleanup() {
   trap - EXIT
   set +e
   if [[ -f "$REMOTE_DIR/.env" ]]; then
-    for slot in blue green; do
-      (cd "$REMOTE_DIR" && DEPLOYMENT_SLOT="$slot" \
-        docker compose --env-file .env -f deploy/compose.yml down --remove-orphans) >/dev/null 2>&1
+    for slot in blue green infrastructure; do
+      mapfile -t ids < <(docker ps -aq --filter "label=com.docker.compose.project=bge2e-$slot")
+      if ((${#ids[@]})); then docker rm -f "${ids[@]}" >/dev/null 2>&1; fi
     done
     if [[ -f "$HOME/.local/share/docker-blue-green/edge/.env" ]]; then
       (cd "$HOME/.local/share/docker-blue-green/edge" && docker compose --env-file .env \
@@ -121,7 +121,8 @@ if ssh "${SSH_ARGS[@]}" "$SSH_TARGET" "$ENGINE version --require-revision 000000
   echo "Mismatched installed revision was accepted" >&2
   exit 1
 fi
-tar -C "$FIXTURE" -czf "$TMP/deploy.tgz" deploy
+bundle_id=$("$TMP/bluegreen" bundle pack --dir "$FIXTURE" --output "$TMP/deploy.tgz")
+[[ "$bundle_id" =~ ^[0-9a-f]{64}$ ]]
 
 ssh "${SSH_ARGS[@]}" "$SSH_TARGET" "install -d -m 700 '$REMOTE_REL/.incoming'"
 # A registered project's environment names its private ingress network.
@@ -136,8 +137,6 @@ install -m 644 "$ROOT/templates/edge/compose.yml" "$edge_root/compose.yml"
 (umask 077; grep -E '^(DEPLOY_NETWORK|CADDY_IMAGE|CADDY_ACME_EMAIL|HTTP_PORT|HTTPS_PORT)=' "$FIXTURE/.env.example" | sort > "$edge_root/.env")
 docker compose --env-file "$edge_root/.env" -f "$edge_root/compose.yml" up -d --wait
 scp "${SCP_ARGS[@]}" "$TMP/deploy.tgz" "$SSH_TARGET:$REMOTE_REL/.incoming/"
-ssh "${SSH_ARGS[@]}" "$SSH_TARGET" \
-  "cd '$REMOTE_REL' && tar -xzf .incoming/deploy.tgz"
 
 deploy_release() {
   local version="$1" image="$2"
@@ -146,7 +145,7 @@ deploy_release() {
     > "$TMP/release.json"
   scp "${SCP_ARGS[@]}" "$TMP/release.json" "$SSH_TARGET:$REMOTE_REL/.incoming/release.json"
   ssh "${SSH_ARGS[@]}" "$SSH_TARGET" \
-    "cd '$REMOTE_REL' && install -m 600 .incoming/release.json ./release.json && $ENGINE deploy --dir . --release release.json --env-file .env"
+    "cd '$REMOTE_REL' && umask 077 && $ENGINE deploy --dir . --release .incoming/release.json --env-file .env --bundle-archive .incoming/deploy.tgz --bundle-digest '$bundle_id'"
 }
 
 assert_route() {
@@ -191,6 +190,8 @@ expect_failed_hook() {
 echo "Verifying SSH deployment, failed hooks, recovery and rollback..."
 deploy_release v1 "$V1_IMAGE"
 assert_route v1 blue
+ssh "${SSH_ARGS[@]}" "$SSH_TARGET" \
+  "cd '$REMOTE_REL' && test ! -e deploy && test \$(stat -c %a .bluegreen/bundles/$bundle_id/deploy/bundle-readable.txt) = 644 && test \$(stat -c %a .bluegreen/bundles/$bundle_id/deploy/infrastructure/copy-readable.txt) = 644"
 
 set_failure E2E_FAIL_BEFORE_START 1
 expect_failed_hook before_start v2 "$V2_IMAGE"
