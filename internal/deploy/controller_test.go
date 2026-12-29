@@ -15,6 +15,7 @@ import (
 
 type fakeRunner struct {
 	calls     []string
+	images    string
 	failOn    string
 	unhealthy bool
 	badIdentity bool
@@ -41,6 +42,9 @@ func (f *fakeRunner) Output(_ context.Context, _ string, env []string, bin strin
 	}
 	if strings.Contains(c, "ps -q ") {
 		return "fake-container-"+args[len(args)-1], nil
+	}
+	if len(args) >= 2 && args[0] == "image" && args[1] == "ls" {
+		return f.images, nil
 	}
 	if len(args) >= 2 && args[0] == "image" && args[1] == "inspect" {
 		_, id, ok := strings.Cut(args[len(args)-1], "@")
