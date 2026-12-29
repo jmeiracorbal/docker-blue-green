@@ -177,7 +177,13 @@ func (c Controller) switchTransition(ctx context.Context, root, dir string, s St
 	if err := saveState(dir, next); err != nil {
 		return fmt.Errorf("traffic switched but state commit is uncertain; recover before retrying: %w", err)
 	}
-	return pruneRetainedState(root, next, "")
+	if err := pruneRetainedState(root, next, ""); err != nil {
+		return err
+	}
+	if err := c.pruneImages(ctx, root, next, project); err != nil {
+		return fmt.Errorf("traffic switched; prune old images: %w", err)
+	}
+	return nil
 }
 
 // recoverTransition always returns to the last committed release. The pending
