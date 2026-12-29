@@ -463,6 +463,16 @@ func (cfg Document) ValidateInfrastructureServices(root string) error {
     return validateInfrastructureBuilds(root,data)
 }
 
+// ValidateRetainedInfrastructureServices applies only the rules that every
+// committed release already satisfied. A retained release is verified by what
+// a rollback executes; the release-image contract of built infrastructure
+// services is required of the incoming release, not of history.
+func (cfg Document) ValidateRetainedInfrastructureServices(root string) error {
+    data,err:=readInfrastructure(root)
+    if err!=nil{return err}
+    return validateInfrastructureServices(data)
+}
+
 // validateInfrastructureBuilds applies the release-image contract to shared
 // services that declare a build: the platform supplies their image, and the
 // service name cannot also name an application service.
