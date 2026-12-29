@@ -303,3 +303,32 @@ func TestInfrastructureStepRunsWithItsOwnOpenBaoEnvironmentAndIsNotVerifiedAsAnA
     if err:=c.Deploy(context.Background(),func()Release{x:=r;x.Version="v2";return x}());err!=nil{t.Fatal(err)}
     if err:=c.Rollback(context.Background(),"demo");err!=nil{t.Fatal(err)}
 }
+
+// A release committed while Postgres was still built on the host has no image
+// for it and a contract with a bare build. Rollback and automatic
+// reconciliation must keep working with it; only the incoming release must
+// satisfy the current infrastructure contract.
+func TestRetainedReleaseCommittedBeforeInfrastructureImagesIsStillValid(t *testing.T) {
+    root:=testRoot(t)
+    legacy:="name: \"${PROJECT_NAME}-infrastructure\"\nservices:\n  postgres:\n    build:\n      context: ../..\n      dockerfile: Dockerfile\n"
+    if err:=os.WriteFile(filepath.Join(root,"deploy","infrastructure","compose.yml"),[]byte(legacy),0644);err!=nil{t.Fatal(err)}
+    if err:=os.WriteFile(filepath.Join(root,"Dockerfile"),[]byte("FROM scratch\n"),0644);err!=nil{t.Fatal(err)}
+    r:=release("v1")
+    if _,err:=validateReleaseContract(root,r,true);err!=nil{
+        t.Fatalf("a retained release must not be judged by later infrastructure rules: %v",err)
+    }
+    if _,err:=validateReleaseContract(root,r,false);err==nil||!strings.Contains(err.Error(),"declares a build"){
+        t.Fatalf("the incoming release must still satisfy the infrastructure contract: %v",err)
+    }
+}
+
+func TestRetainedReleaseStillNeedsEveryApplicationImage(t *testing.T) {
+    root:=testRoot(t)
+    r:=release("v1")
+    r.Images["unknown"]="ghcr.io/example/unknown@sha256:"+strings.Repeat("d",64)
+    if _,err:=validateReleaseContract(root,r,true);err==nil{t.Fatal("a retained release with an unrelated image was accepted")}
+    delete(r.Images,"unknown")
+    delete(r.Images,"api")
+    r.Images["other"]="ghcr.io/example/other@sha256:"+strings.Repeat("d",64)
+    if _,err:=validateReleaseContract(root,r,true);err==nil{t.Fatal("a retained release without its application image was accepted")}
+}

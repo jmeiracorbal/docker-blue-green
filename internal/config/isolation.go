@@ -118,6 +118,29 @@ func (cfg Document) ValidateReleaseImages(root string, images map[string]string)
     return nil
 }
 
+// ValidateRetainedReleaseImages checks that a committed release still carries
+// an immutable image for every application service. Images of built
+// infrastructure services are allowed but not required, because releases
+// committed before those images were released never had them.
+func (cfg Document) ValidateRetainedReleaseImages(root string, images map[string]string) error {
+    data, err := os.ReadFile(filepath.Join(root,"deploy","compose.yml"))
+    if err != nil { return err }
+    var doc struct { Services map[string]any `yaml:"services"` }
+    if err := yaml.Unmarshal(data,&doc); err != nil { return err }
+    built, err := InfrastructureBuildServices(root)
+    if err != nil { return err }
+    for service := range doc.Services {
+        if _, ok := images[service]; !ok { return fmt.Errorf("application service %q has no immutable release image",service) }
+    }
+    for service := range images {
+        _, application := doc.Services[service]
+        if !application && !built[service] {
+            return fmt.Errorf("release image %q matches no application or built infrastructure service",service)
+        }
+    }
+    return nil
+}
+
 func slotImageReference(service, value string) bool {
     name := strings.ToUpper(strings.ReplaceAll(service,"-","_")) + "_IMAGE"
     valid := []string{name}
