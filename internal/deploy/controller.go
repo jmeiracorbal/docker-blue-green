@@ -472,6 +472,8 @@ func (c Controller) deploy(ctx context.Context, r Release, incoming *archiveInpu
 	if _,err=os.Stat(infra);errors.Is(err,os.ErrNotExist){infra=""}else if err!=nil{return err}
 	lifecycleHash,err:=lifecycleFingerprint(cfg.Lifecycle)
 	if err!=nil{return err}
+	built,err:=config.InfrastructureBuildServices(sourceRoot)
+	if err!=nil{return err}
 	if s.ActiveVersion==r.Version {
 		if !maps.Equal(s.ActiveImages,r.Images) {
 			return errors.New("release version already active with different OCI digests; publish a new version")
@@ -528,7 +530,7 @@ func (c Controller) deploy(ctx context.Context, r Release, incoming *archiveInpu
 		}
 	}
 	if cfg.Lifecycle!=nil && !c.Automatic && !secretOnly {
-		if err=c.runLifecycle(ctx,root,app,r,slot,"before_start",cfg.Lifecycle.BeforeStart);err!=nil{return err}
+		if err=c.runLifecycle(ctx,root,app,infra,built,r,slot,"before_start",cfg.Lifecycle.BeforeStart);err!=nil{return err}
 	}
 	upArgs := []string{"up", "-d", "--no-build", "--wait", "--wait-timeout", strconv.Itoa(int(c.WaitTimeout.Seconds())), "--remove-orphans"}
 	if secretOnly { upArgs = append(upArgs, "--pull", "never", "--force-recreate") }
@@ -539,7 +541,7 @@ func (c Controller) deploy(ctx context.Context, r Release, incoming *archiveInpu
 		return fmt.Errorf("validate inactive slot: %w", err)
 	}
 	if cfg.Lifecycle!=nil && !c.Automatic {
-		if err=c.runLifecycle(ctx,root,app,r,slot,"before_switch",cfg.Lifecycle.BeforeSwitch);err!=nil{return err}
+		if err=c.runLifecycle(ctx,root,app,infra,built,r,slot,"before_switch",cfg.Lifecycle.BeforeSwitch);err!=nil{return err}
 		// Recheck after the last lifecycle hook, before switching.
 		if err = c.verifyReleaseContainers(ctx, root, app, r, slot, overlay); err != nil {
 			return fmt.Errorf("validate inactive slot: %w", err)

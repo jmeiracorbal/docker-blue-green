@@ -157,3 +157,101 @@ func TestBuildTargetsRejectBuildArguments(t *testing.T) {
 		if _, err := BuildTargets(root); err != nil { t.Fatal(err) }
 	}
 }
+
+func infrastructureProject(t *testing.T, app, infra string, files ...string) string {
+	t.Helper()
+	root := buildProject(t, app, files...)
+	dir := filepath.Join(root, "deploy", "infrastructure")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "compose.yml"), []byte(infra), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+const appBuildCompose = "services:\n  api:\n    build: ../backend\n"
+
+func TestBuildTargetsIncludeInfrastructureBuildsRelativeToTheirCompose(t *testing.T) {
+	root := infrastructureProject(t, appBuildCompose, `services:
+  postgres:
+    image: postgres:17-alpine
+  migrate:
+    image: ${MIGRATE_IMAGE}
+    build:
+      context: ../../database
+      target: migrate
+`, "backend/Dockerfile", "database/Dockerfile")
+	targets, err := BuildTargets(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(targets) != 2 ||
+		targets[0] != (BuildTarget{Service: "api", Context: "backend", Dockerfile: "backend/Dockerfile"}) ||
+		targets[1] != (BuildTarget{Service: "migrate", Context: "database", Dockerfile: "database/Dockerfile", Target: "migrate"}) {
+		t.Fatalf("unexpected targets: %+v", targets)
+	}
+}
+
+func TestInfrastructureServicesWithoutBuildAreNotPublished(t *testing.T) {
+	root := infrastructureProject(t, appBuildCompose, "services:\n  postgres:\n    image: postgres:17-alpine\n", "backend/Dockerfile")
+	targets, err := BuildTargets(root)
+	if err != nil || len(targets) != 1 || targets[0].Service != "api" {
+		t.Fatalf("a service that only names an image must not be built: %+v %v", targets, err)
+	}
+}
+
+func TestInfrastructureBuildContextIsResolvedFromItsOwnDirectory(t *testing.T) {
+	root := infrastructureProject(t, appBuildCompose, "services:\n  migrate:\n    build: database\n", "backend/Dockerfile", "database/Dockerfile")
+	_, err := BuildTargets(root)
+	if err == nil || !strings.Contains(err.Error(), "build context does not exist") {
+		t.Fatalf("a context written relative to deploy/ must not resolve for infrastructure: %v", err)
+	}
+	inspections, inspectErr := InspectInfrastructureBuilds(root, []byte("services:\n  migrate:\n    build: database\n"))
+	if inspectErr != nil || len(inspections) != 1 || len(inspections[0].Issues) != 1 ||
+		!strings.Contains(inspections[0].Issues[0].Fix, `write "../../database"`) {
+		t.Fatalf("the fix must name the path relative to deploy/infrastructure/: %+v %v", inspections, inspectErr)
+	}
+}
+
+func TestInfrastructureAndApplicationServicesCannotShareAName(t *testing.T) {
+	root := infrastructureProject(t, appBuildCompose, "services:\n  api:\n    image: ${API_IMAGE}\n    build: ../../backend\n", "backend/Dockerfile")
+	if _, err := BuildTargets(root); err == nil || !strings.Contains(err.Error(), "same name") {
+		t.Fatalf("expected a name collision: %v", err)
+	}
+	if err := (Document{}).ValidateInfrastructureServices(root); err == nil || !strings.Contains(err.Error(), "same name") {
+		t.Fatalf("validation must report the collision: %v", err)
+	}
+}
+
+func TestInfrastructureBuildMustUseTheReleaseImageVariable(t *testing.T) {
+	for _, image := range []string{"", "image: ghcr.io/acme/migrate:1"} {
+		root := infrastructureProject(t, appBuildCompose, "services:\n  migrate:\n    build: ../../database\n    "+image+"\n", "backend/Dockerfile", "database/Dockerfile")
+		if err := (Document{}).ValidateInfrastructureServices(root); err == nil || !strings.Contains(err.Error(), "${MIGRATE_IMAGE}") {
+			t.Fatalf("image %q: expected the release variable to be required: %v", image, err)
+		}
+	}
+	root := infrastructureProject(t, appBuildCompose, "services:\n  migrate:\n    image: ${MIGRATE_IMAGE}\n    build: ../../database\n", "backend/Dockerfile", "database/Dockerfile")
+	if err := (Document{}).ValidateInfrastructureServices(root); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestInfrastructureBuildRejectsBuildArguments(t *testing.T) {
+	root := infrastructureProject(t, appBuildCompose, "services:\n  migrate:\n    image: ${MIGRATE_IMAGE}\n    build:\n      context: ../../database\n      args:\n        TOKEN: x\n", "backend/Dockerfile", "database/Dockerfile")
+	if _, err := BuildTargets(root); err == nil || !strings.Contains(err.Error(), "build.args") {
+		t.Fatalf("expected build.args to be rejected: %v", err)
+	}
+}
+
+func TestReleaseImagesCoverBuiltInfrastructure(t *testing.T) {
+	root := infrastructureProject(t, appBuildCompose, "services:\n  migrate:\n    image: ${MIGRATE_IMAGE}\n    build: ../../database\n", "backend/Dockerfile", "database/Dockerfile")
+	cfg := Document{}
+	if err := cfg.ValidateReleaseImages(root, map[string]string{"api": "x"}); err == nil || !strings.Contains(err.Error(), `"migrate"`) {
+		t.Fatalf("a release lacking the infrastructure image must be rejected: %v", err)
+	}
+	if err := cfg.ValidateReleaseImages(root, map[string]string{"api": "x", "migrate": "y"}); err != nil {
+		t.Fatal(err)
+	}
+}

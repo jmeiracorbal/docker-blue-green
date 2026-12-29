@@ -104,11 +104,16 @@ func (cfg Document) ValidateReleaseImages(root string, images map[string]string)
     if err != nil { return err }
     var doc struct { Services map[string]any `yaml:"services"` }
     if err := yaml.Unmarshal(data,&doc); err != nil { return err }
-    if len(doc.Services) != len(images) {
-        return fmt.Errorf("release image count (%d) differs from application service count (%d)",len(images),len(doc.Services))
-    }
+    built, err := InfrastructureBuildServices(root)
+    if err != nil { return err }
     for service := range doc.Services {
         if _, ok := images[service]; !ok { return fmt.Errorf("application service %q has no immutable release image",service) }
+    }
+    for service := range built {
+        if _, ok := images[service]; !ok { return fmt.Errorf("infrastructure service %q has no immutable release image",service) }
+    }
+    if len(doc.Services)+len(built) != len(images) {
+        return fmt.Errorf("release image count (%d) differs from application and built infrastructure service count (%d)",len(images),len(doc.Services)+len(built))
     }
     return nil
 }

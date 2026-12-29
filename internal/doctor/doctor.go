@@ -229,6 +229,21 @@ func (p *project) checkBuilds() []Finding {
 			Message: "deploy/compose.yml must declare application services with build definitions",
 			Fix: "declare a local build definition for the application"})
 	}
+	findings = append(findings, p.inspectionFindings(inspections)...)
+	if p.infraRaw != nil {
+		infra, err := config.InspectInfrastructureBuilds(p.root, p.infraRaw)
+		if err != nil {
+			return append(findings, Finding{Check: "build-context", Level: Error, Message: err.Error()})
+		}
+		findings = append(findings, p.inspectionFindings(infra)...)
+	}
+	return findings
+}
+
+// inspectionFindings reports build problems and a missing .env exclusion for
+// every inspected build, whichever Compose file declares it.
+func (p *project) inspectionFindings(inspections []config.BuildInspection) []Finding {
+	var findings []Finding
 	for _, item := range inspections {
 		for _, issue := range item.Issues {
 			findings = append(findings, Finding{Check: issue.Check, Level: Error, Subject: item.Service,
