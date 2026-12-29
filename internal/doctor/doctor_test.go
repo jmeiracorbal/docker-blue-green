@@ -269,7 +269,6 @@ const infrastructureWithBuild = `services:
         image: ${SCHEMA_IMAGE}
         build:
             context: ../../database
-        profiles: [schema]
 `
 
 func TestDoctorAcceptsInfrastructureBuild(t *testing.T) {

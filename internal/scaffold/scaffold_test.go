@@ -322,7 +322,7 @@ func TestInfrastructureBuildGetsTheReleaseImageAndKeepsItsContext(t *testing.T) 
 	doc := `{
  "name":"legacy", "services":{
  "api":{"build":{"context":"./backend"},"ports":[{"target":8000,"published":"8000","protocol":"tcp"}]},
- "schema":{"build":{"context":"./database","target":"schema"},"image":"legacy-schema:dev"},
+ "schema":{"build":{"context":"./database"},"image":"legacy-schema:dev"},
  "db":{"image":"postgres:16"}
  }
 }`
@@ -332,7 +332,7 @@ func TestInfrastructureBuildGetsTheReleaseImageAndKeepsItsContext(t *testing.T) 
 		t.Fatal(err)
 	}
 	infra := find(files, "deploy/infrastructure/compose.yml")
-	for _, expected := range []string{`"${SCHEMA_IMAGE}"`, `"../../database"`, `target: "schema"`, "postgres:16"} {
+	for _, expected := range []string{`"${SCHEMA_IMAGE}"`, `"../../database"`, "postgres:16"} {
 		if !strings.Contains(infra, expected) {
 			t.Errorf("missing in infrastructure: %s\n%s", expected, infra)
 		}

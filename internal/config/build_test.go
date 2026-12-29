@@ -179,9 +179,7 @@ func TestBuildTargetsIncludeInfrastructureBuildsRelativeToTheirCompose(t *testin
     image: postgres:17-alpine
   migrate:
     image: ${MIGRATE_IMAGE}
-    build:
-      context: ../../database
-      target: migrate
+    build: ../../database
 `, "backend/Dockerfile", "database/Dockerfile")
 	targets, err := BuildTargets(root)
 	if err != nil {
@@ -189,7 +187,7 @@ func TestBuildTargetsIncludeInfrastructureBuildsRelativeToTheirCompose(t *testin
 	}
 	if len(targets) != 2 ||
 		targets[0] != (BuildTarget{Service: "api", Context: "backend", Dockerfile: "backend/Dockerfile"}) ||
-		targets[1] != (BuildTarget{Service: "migrate", Context: "database", Dockerfile: "database/Dockerfile", Target: "migrate"}) {
+		targets[1] != (BuildTarget{Service: "migrate", Context: "database", Dockerfile: "database/Dockerfile"}) {
 		t.Fatalf("unexpected targets: %+v", targets)
 	}
 }

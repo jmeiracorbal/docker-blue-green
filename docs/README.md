@@ -315,9 +315,7 @@ services:
   postgres:
     image: postgres:17-alpine
   schema:
-    build:
-      context: ./database
-      target: schema
+    build: ./database
 ```
 
 - Build contexts follow the same rules as for applications: literal
