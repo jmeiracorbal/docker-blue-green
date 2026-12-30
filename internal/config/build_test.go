@@ -218,7 +218,7 @@ func TestInfrastructureAndApplicationServicesCannotShareAName(t *testing.T) {
 	if _, err := BuildTargets(root); err == nil || !strings.Contains(err.Error(), "same name") {
 		t.Fatalf("expected a name collision: %v", err)
 	}
-	if err := (Document{}).ValidateInfrastructureServices(root); err == nil || !strings.Contains(err.Error(), "same name") {
+	if err := (Document{Version: CurrentVersion}).ValidateInfrastructureServices(root); err == nil || !strings.Contains(err.Error(), "same name") {
 		t.Fatalf("validation must report the collision: %v", err)
 	}
 }
@@ -226,12 +226,12 @@ func TestInfrastructureAndApplicationServicesCannotShareAName(t *testing.T) {
 func TestInfrastructureBuildMustUseTheReleaseImageVariable(t *testing.T) {
 	for _, image := range []string{"", "image: ghcr.io/acme/migrate:1"} {
 		root := infrastructureProject(t, appBuildCompose, "services:\n  migrate:\n    build: ../../database\n    "+image+"\n", "backend/Dockerfile", "database/Dockerfile")
-		if err := (Document{}).ValidateInfrastructureServices(root); err == nil || !strings.Contains(err.Error(), "${MIGRATE_IMAGE}") {
+		if err := (Document{Version: CurrentVersion}).ValidateInfrastructureServices(root); err == nil || !strings.Contains(err.Error(), "${MIGRATE_IMAGE}") {
 			t.Fatalf("image %q: expected the release variable to be required: %v", image, err)
 		}
 	}
 	root := infrastructureProject(t, appBuildCompose, "services:\n  migrate:\n    image: ${MIGRATE_IMAGE}\n    build: ../../database\n", "backend/Dockerfile", "database/Dockerfile")
-	if err := (Document{}).ValidateInfrastructureServices(root); err != nil {
+	if err := (Document{Version: CurrentVersion}).ValidateInfrastructureServices(root); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -245,7 +245,7 @@ func TestInfrastructureBuildRejectsBuildArguments(t *testing.T) {
 
 func TestReleaseImagesCoverBuiltInfrastructure(t *testing.T) {
 	root := infrastructureProject(t, appBuildCompose, "services:\n  migrate:\n    image: ${MIGRATE_IMAGE}\n    build: ../../database\n", "backend/Dockerfile", "database/Dockerfile")
-	cfg := Document{}
+	cfg := Document{Version: CurrentVersion}
 	if err := cfg.ValidateReleaseImages(root, map[string]string{"api": "x"}); err == nil || !strings.Contains(err.Error(), `"migrate"`) {
 		t.Fatalf("a release lacking the infrastructure image must be rejected: %v", err)
 	}

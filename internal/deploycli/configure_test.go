@@ -345,11 +345,11 @@ func TestConfigureUpgradesVersionOnlyAfterCurrentContractValidation(t *testing.T
     if err:=os.WriteFile(infra,[]byte(body),0644);err!=nil{t.Fatal(err)}
     before,err:=os.ReadFile(config.Path(root))
     if err!=nil{t.Fatal(err)}
-    if err:=configureTest([]string{"--dir",root},strings.NewReader(""),io.Discard);err==nil{t.Fatal("upgraded invalid infrastructure contract")}
+    if err:=configureTest([]string{"--dir",root,"--deploy-disabled"},strings.NewReader(""),io.Discard);err==nil||!strings.Contains(err.Error(),"declares a build"){t.Fatalf("expected invalid infrastructure contract: %v",err)}
     after,err:=os.ReadFile(config.Path(root))
     if err!=nil||!bytes.Equal(before,after){t.Fatal("failed upgrade changed configuration")}
     if err:=os.WriteFile(infra,[]byte(body+"    image: \"${DATABASE_IMAGE}\"\n"),0644);err!=nil{t.Fatal(err)}
-    if err:=configureTest([]string{"--dir",root},strings.NewReader(""),io.Discard);err!=nil{t.Fatal(err)}
+    if err:=configureTest([]string{"--dir",root,"--deploy-disabled"},strings.NewReader(""),io.Discard);err!=nil{t.Fatal(err)}
     updated,err:=config.Load(root)
     if err!=nil||updated.Version!=config.CurrentVersion{t.Fatalf("configuration was not upgraded: %+v %v",updated,err)}
     if err:=Config([]string{"check","--dir",root},io.Discard);err!=nil{t.Fatal(err)}
