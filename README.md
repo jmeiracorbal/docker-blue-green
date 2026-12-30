@@ -136,6 +136,8 @@ Ubuntu 24.04 has native server acceptance tests on AMD64 and ARM64. See [install
 
 ## Documentation
 
+[Project wiki](https://github.com/jmeiracorbal/docker-blue-green/wiki) — architecture, contracts, deployment and operations.
+
 | Guide | Content |
 | --- | --- |
 | [Getting started](docs/getting-started.md) | DNS, keys, installation, onboarding and first release |
