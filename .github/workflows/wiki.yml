@@ -1,0 +1,56 @@
+name: Wiki
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.wiki/**'
+      - '.github/workflows/wiki.yml'
+      - '.github/workflows/wiki/**'
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: go test ./.github/workflows/wiki/scripts
+      - run: go run ./.github/workflows/wiki/scripts .wiki
+      - run: bash -n .github/workflows/wiki/scripts/publish.sh
+
+  publish:
+    needs: validate
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: wiki-publish
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: go test ./.github/workflows/wiki/scripts
+      - run: go run ./.github/workflows/wiki/scripts .wiki
+      - name: Publish reviewed wiki pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/workflows/wiki/scripts/publish.sh
