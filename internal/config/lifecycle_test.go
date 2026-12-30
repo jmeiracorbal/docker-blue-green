@@ -7,7 +7,7 @@ import (
 )
 
 func TestLifecycleContractAcceptsStructuredSteps(t *testing.T) {
-    raw:=`version: 1
+    raw:=`version: 2
 project: demo
 lifecycle:
   before_start:
@@ -29,7 +29,7 @@ lifecycle:
 }
 
 func TestLifecycleRejectsInvalidSteps(t *testing.T) {
-    base:=Document{Version:1,Project:"demo",Routes:[]Route{{Host:"demo.example.com",Service:"api",Port:8080}}}
+    base:=Document{Version:CurrentVersion,Project:"demo",Routes:[]Route{{Host:"demo.example.com",Service:"api",Port:8080}}}
     cases:=[]LifecycleStep{
         {Service:"bad/service",Entrypoint:"python",TimeoutSeconds:30},
         {Service:"api",Entrypoint:"/bin/sh -c",TimeoutSeconds:30},
@@ -41,7 +41,7 @@ func TestLifecycleRejectsInvalidSteps(t *testing.T) {
         base.Lifecycle=&Lifecycle{BeforeStart:[]LifecycleStep{step}}
         if err:=base.Validate(true);err==nil{t.Errorf("accepted invalid step: %+v",step)}
     }
-    if _,err:=Parse([]byte("version: 1\nproject: demo\nlifecycle:\n  before_start:\n    - service: api\n      entrypoint: python\n      timeout_seconds: 60\n      shell: true\n"));err==nil{
+    if _,err:=Parse([]byte("version: 2\nproject: demo\nlifecycle:\n  before_start:\n    - service: api\n      entrypoint: python\n      timeout_seconds: 60\n      shell: true\n"));err==nil{
         t.Fatal("accepted unknown lifecycle field")
     }
 }
@@ -51,7 +51,7 @@ func TestLifecycleValidatesComposeServicesAndReleaseImages(t *testing.T) {
     if err:=os.MkdirAll(filepath.Join(root,"deploy"),0755);err!=nil{t.Fatal(err)}
     compose:="services:\n  api:\n    image: ${API_IMAGE}\n    networks:\n      edge:\n        aliases: [\"${PROJECT_NAME}-${DEPLOYMENT_SLOT}-api\"]\n  worker:\n    image: ${WORKER_IMAGE}\nnetworks:\n  edge:\n    external: true\n    name: \"${DEPLOY_NETWORK}\"\n"
     if err:=os.WriteFile(filepath.Join(root,"deploy","compose.yml"),[]byte(compose),0644);err!=nil{t.Fatal(err)}
-    cfg:=Document{Version:1,Project:"demo",Routes:[]Route{{Host:"demo.example.com",Service:"api",Port:8080}},
+    cfg:=Document{Version:CurrentVersion,Project:"demo",Routes:[]Route{{Host:"demo.example.com",Service:"api",Port:8080}},
         Lifecycle:&Lifecycle{BeforeSwitch:[]LifecycleStep{{Service:"worker",Entrypoint:"/app/validate",TimeoutSeconds:120}}},
     }
     if err:=cfg.ValidateApplicationServices(root);err!=nil{t.Fatal(err)}

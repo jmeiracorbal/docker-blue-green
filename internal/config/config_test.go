@@ -14,7 +14,7 @@ import (
 func TestProjectConfigRoundTrip(t *testing.T) {
     root:=t.TempDir()
     cfg:=Document{
-        Version:1,
+        Version:CurrentVersion,
         Project:"myapp",
         Routes:[]Route{{Host:"api.example.com",Service:"api",Port:8000}},
         Registry:&Registry{Host:"ghcr.io",Repository:"team/myapp",Username:"ci-publisher"},
@@ -50,18 +50,18 @@ func TestProjectConfigRoundTrip(t *testing.T) {
 
 func TestRejectsUnknownAndUnsafeConfiguration(t *testing.T) {
     cases:=[]string{
-        "version: 2\nproject: demo\n",
-        "version: 1\nproject: ../escape\n",
-        "version: 1\nproject: demo\nsecret_value: unsafe\n",
-        "version: 1\nproject: demo\nregistry:\n  host: insecure host\n  repository: company/app\n  username: deploy\n",
-        "version: 1\nproject: demo\nregistry:\n  host: ghcr.io\n  repository: ../foreign\n  username: deploy\n",
-        "version: 1\nproject: demo\nregistry:\n  host: ghcr.io\n  repository: company/app\n  username: deploy\n  token: leaked-credential\n",
-        "version: 1\nproject: demo\ndeployment:\n  enabled: true\n  host: example.com\n  user: deploy\n  port: 22\n  known_hosts: attacker.com ssh-ed25519 eHl6eHl6eHl6eHl6eHl6\n",
-        "version: 1\nproject: demo\ndeployment:\n  enabled: false\n  host: example.com\n",
-        "version: 1\nproject: demo\n---\nversion: 1\n",
-        "version: 1\nproject: demo\nroutes:\n - host: api.example.com\n   service: api\n   port: 80\n - host: API.EXAMPLE.COM\n   service: api\n   port: 80\n",
-        "version: 1\nproject: demo\nopenbao:\n  binding: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n  mount: kv\n  secrets:\n    - service: api\n      name: db_pass\n      path: ../foreign\n      field: password\n",
-        "version: 1\nproject: demo\nopenbao:\n  binding: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n  mount: kv\n  secrets:\n    - service: api\n      name: pw\n      path: db\n      field: password\n      value: do-not-store\n",
+        "version: 3\nproject: demo\n",
+        "version: 2\nproject: ../escape\n",
+        "version: 2\nproject: demo\nsecret_value: unsafe\n",
+        "version: 2\nproject: demo\nregistry:\n  host: insecure host\n  repository: company/app\n  username: deploy\n",
+        "version: 2\nproject: demo\nregistry:\n  host: ghcr.io\n  repository: ../foreign\n  username: deploy\n",
+        "version: 2\nproject: demo\nregistry:\n  host: ghcr.io\n  repository: company/app\n  username: deploy\n  token: leaked-credential\n",
+        "version: 2\nproject: demo\ndeployment:\n  enabled: true\n  host: example.com\n  user: deploy\n  port: 22\n  known_hosts: attacker.com ssh-ed25519 eHl6eHl6eHl6eHl6eHl6\n",
+        "version: 2\nproject: demo\ndeployment:\n  enabled: false\n  host: example.com\n",
+        "version: 2\nproject: demo\n---\nversion: 2\n",
+        "version: 2\nproject: demo\nroutes:\n - host: api.example.com\n   service: api\n   port: 80\n - host: API.EXAMPLE.COM\n   service: api\n   port: 80\n",
+        "version: 2\nproject: demo\nopenbao:\n  binding: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n  mount: kv\n  secrets:\n    - service: api\n      name: db_pass\n      path: ../foreign\n      field: password\n",
+        "version: 2\nproject: demo\nopenbao:\n  binding: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n  mount: kv\n  secrets:\n    - service: api\n      name: pw\n      path: db\n      field: password\n      value: do-not-store\n",
     }
     for _,raw:=range cases {
         if _,err:=Parse([]byte(raw));err==nil {t.Errorf("invalid YAML accepted: %s",raw)}
@@ -92,7 +92,7 @@ func TestRejectsRoutesOutsideApplicationCompose(t *testing.T) {
     if err:=os.WriteFile(filepath.Join(root,"deploy","compose.yml"),[]byte("services:\n  api:\n    image: nginx:latest\n    networks:\n      edge:\n        aliases: [\"${PROJECT_NAME}-${DEPLOYMENT_SLOT}-api\"]\nnetworks:\n  edge:\n    external: true\n    name: \"${DEPLOY_NETWORK}\"\n"),0644);err!=nil{
         t.Fatal(err)
     }
-    cfg:=Document{Version:1,Project:"demo",Routes:[]Route{{Host:"web.example.com",Service:"web",Port:80}}}
+    cfg:=Document{Version:CurrentVersion,Project:"demo",Routes:[]Route{{Host:"web.example.com",Service:"web",Port:80}}}
     if err:=cfg.ValidateApplicationServices(root);err==nil{t.Fatal("accepted route to unknown service")}
     cfg.Routes[0].Service="api"
     if err:=cfg.ValidateApplicationServices(root);err!=nil{t.Fatal(err)}
@@ -100,7 +100,7 @@ func TestRejectsRoutesOutsideApplicationCompose(t *testing.T) {
 
 func TestRejectLegacySplitConfiguration(t *testing.T) {
     root:=t.TempDir()
-    if err:=writeDocumentFixture(root,Document{Version:1,Project:"demo"});err!=nil{t.Fatal(err)}
+    if err:=writeDocumentFixture(root,Document{Version:CurrentVersion,Project:"demo"});err!=nil{t.Fatal(err)}
     legacy:=filepath.Join(root,"deploy","secrets.json")
     if err:=os.WriteFile(legacy,[]byte("{}"),0600);err!=nil{t.Fatal(err)}
     if _,err:=Load(root);err==nil || !strings.Contains(err.Error(),"obsolete"){
@@ -109,7 +109,7 @@ func TestRejectLegacySplitConfiguration(t *testing.T) {
 }
 
 func TestPublicExportRequiresRegistry(t *testing.T) {
-    cfg:=Document{Version:1,Project:"demo",Routes:[]Route{{Host:"demo.example.com",Service:"app",Port:80}}}
+    cfg:=Document{Version:CurrentVersion,Project:"demo",Routes:[]Route{{Host:"demo.example.com",Service:"app",Port:80}}}
     if _,err:=cfg.Export();err==nil{t.Fatal("workflow export accepted absent OCI configuration")}
     cfg.Registry=&Registry{Host:"ghcr.io",Repository:"demo/image",Username:"publisher"}
     exported,err:=cfg.Export()
@@ -119,7 +119,7 @@ func TestPublicExportRequiresRegistry(t *testing.T) {
 
 func TestComposeIngressIsTheOnlyRouteAuthority(t *testing.T){
  root:=t.TempDir()
- if err:=writeDocumentFixture(root,Document{Version:1,Project:"demo"});err!=nil{t.Fatal(err)}
+ if err:=writeDocumentFixture(root,Document{Version:CurrentVersion,Project:"demo"});err!=nil{t.Fatal(err)}
  compose:=filepath.Join(root,"deploy","compose.yml")
  if err:=os.WriteFile(compose,[]byte("services:\n  api:\n    image: nginx:1.27-alpine\n"),0644);err!=nil{t.Fatal(err)}
  routes:=[]Route{{Host:"example.com",Service:"api",Port:8000}}
@@ -129,13 +129,13 @@ func TestComposeIngressIsTheOnlyRouteAuthority(t *testing.T){
  if err:=writeIngressFixture(root,routes);err!=nil{t.Fatal(err)}
  if err:=writeIngressFixture(root,append(routes,Route{Host:"EXAMPLE.COM",Service:"api",Port:80}));err!=nil{t.Fatal(err)}
  if _,err:=Load(root);err==nil{t.Fatal("duplicate Compose ingress accepted")}
- if err:=os.WriteFile(Path(root),[]byte("version: 1\nproject: demo\nroutes:\n  - host: forbidden.example.com\n    service: api\n    port: 80\n"),0644);err!=nil{t.Fatal(err)}
+ if err:=os.WriteFile(Path(root),[]byte("version: 2\nproject: demo\nroutes:\n  - host: forbidden.example.com\n    service: api\n    port: 80\n"),0644);err!=nil{t.Fatal(err)}
  if _,err:=Load(root);err==nil{t.Fatal("legacy dual route ownership accepted")}
 }
 
 func TestSharedIngressRequiresInfrastructureService(t *testing.T){
  root:=t.TempDir()
- if err:=writeDocumentFixture(root,Document{Version:1,Project:"demo"});err!=nil{t.Fatal(err)}
+ if err:=writeDocumentFixture(root,Document{Version:CurrentVersion,Project:"demo"});err!=nil{t.Fatal(err)}
  compose:=filepath.Join(root,"deploy","compose.yml")
  if err:=os.WriteFile(compose,[]byte("services:\n  api:\n    image: nginx:alpine\n    networks:\n      edge:\n        aliases: [\"${PROJECT_NAME}-${DEPLOYMENT_SLOT}-api\"]\nnetworks:\n  edge:\n    external: true\n    name: \"${DEPLOY_NETWORK}\"\n"),0644);err!=nil{t.Fatal(err)}
  if err:=writeIngressFixture(root,[]Route{{Host:"api.example.com",Service:"api",Port:80},
@@ -155,7 +155,7 @@ func TestCIRunnerLabelsValidation(t *testing.T) {
         {"self-hosted","Linux","X64","build-01"},
         {"ubuntu-24.04"},
     } {
-        cfg:=Document{Version:1,Project:"demo",CI:&CI{RunnerLabels:labels}}
+        cfg:=Document{Version:CurrentVersion,Project:"demo",CI:&CI{RunnerLabels:labels}}
         if err:=cfg.Validate(false);err!=nil{t.Fatalf("valid labels %q: %v",labels,err)}
     }
     for _,labels:=range [][]string{
@@ -163,28 +163,28 @@ func TestCIRunnerLabelsValidation(t *testing.T) {
         {"ubuntu-latest","UBUNTU-LATEST"}, {"../path"}, {"weird,comma"},
         {"${{ secrets.TOKEN }}"}, {"label\nvalue"},
     } {
-        cfg:=Document{Version:1,Project:"demo",CI:&CI{RunnerLabels:labels}}
+        cfg:=Document{Version:CurrentVersion,Project:"demo",CI:&CI{RunnerLabels:labels}}
         if err:=cfg.Validate(false);err==nil{t.Errorf("accepted unsafe CI labels %q",labels)}
     }
-    parsed,err:=Parse([]byte("version: 1\nproject: demo\nci:\n  runner_labels: [self-hosted, linux]\n"))
+    parsed,err:=Parse([]byte("version: 2\nproject: demo\nci:\n  runner_labels: [self-hosted, linux]\n"))
     if err!=nil{t.Fatal(err)}
     if parsed.CI==nil || len(parsed.CI.RunnerLabels)!=2 {t.Fatalf("CI not parsed: %+v",parsed.CI)}
     for _,bad:=range []string{
-        "version: 1\nproject: demo\nci: {}\n",
-        "version: 1\nproject: demo\nci:\n  runner_labels: []\n",
-        "version: 1\nproject: demo\nci:\n  runner_labels: [linux, LINUX]\n",
-        "version: 1\nproject: demo\nci:\n  runner_labels: [linux]\n  owner: other\n",
+        "version: 2\nproject: demo\nci: {}\n",
+        "version: 2\nproject: demo\nci:\n  runner_labels: []\n",
+        "version: 2\nproject: demo\nci:\n  runner_labels: [linux, LINUX]\n",
+        "version: 2\nproject: demo\nci:\n  runner_labels: [linux]\n  owner: other\n",
     } {
         if _,err:=Parse([]byte(bad));err==nil{t.Errorf("accepted unsafe CI mapping %q",bad)}
     }
 }
 
 func TestOpenBaoRequiresBindingAndProvisionedMount(t *testing.T) {
-    if _,err:=Parse([]byte("version: 1\nproject: demo\nopenbao:\n  address: https://bao.example.com\n  mount: kv\n  secrets: []\n"));err==nil{t.Fatal("accepted obsolete address field")}
+    if _,err:=Parse([]byte("version: 2\nproject: demo\nopenbao:\n  address: https://bao.example.com\n  mount: kv\n  secrets: []\n"));err==nil{t.Fatal("accepted obsolete address field")}
     for _, raw:=range []string{
-        "version: 1\nproject: demo\nopenbao:\n  mount: kv\n  secrets: []\n",
-        "version: 1\nproject: demo\nopenbao:\n  binding: invalid\n  mount: kv\n  secrets: []\n",
-        "version: 1\nproject: demo\nopenbao:\n  binding: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n  mount: other\n  secrets: []\n",
+        "version: 2\nproject: demo\nopenbao:\n  mount: kv\n  secrets: []\n",
+        "version: 2\nproject: demo\nopenbao:\n  binding: invalid\n  mount: kv\n  secrets: []\n",
+        "version: 2\nproject: demo\nopenbao:\n  binding: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n  mount: other\n  secrets: []\n",
     } {
         if _,err:=Parse([]byte(raw));err==nil{t.Fatal("accepted invalid OpenBao contract")}
     }
@@ -212,7 +212,7 @@ func TestProjectEditRejectsChangesToItsOriginalSnapshot(t *testing.T) {
     for _,changed:=range []string{"deploy/bluegreen.yml","deploy/compose.yml","deploy/infrastructure/compose.yml"}{
         t.Run(changed,func(t *testing.T){
             root:=t.TempDir()
-            if err:=writeDocumentFixture(root,Document{Version:1,Project:"demo"});err!=nil{t.Fatal(err)}
+            if err:=writeDocumentFixture(root,Document{Version:CurrentVersion,Project:"demo"});err!=nil{t.Fatal(err)}
             application:=filepath.Join(root,"deploy","compose.yml")
             original:=[]byte("services:\n  api:\n    image: nginx:alpine\nx-bluegreen:\n  ingress:\n    - host: original.example.com\n      service: api\n      port: 80\n")
             if err:=os.WriteFile(application,original,0644);err!=nil{t.Fatal(err)}
@@ -231,5 +231,19 @@ func TestProjectEditRejectsChangesToItsOriginalSnapshot(t *testing.T) {
             actual,err:=os.ReadFile(path)
             if err!=nil||string(actual)!=string(concurrent){t.Fatalf("concurrent edit overwritten: %q, %v",actual,err)}
         })
+    }
+}
+
+// A retained version is readable for verified recovery, but cannot be exported
+// or admitted for a new release. Unknown versions never enter either path.
+func TestContractVersionAdmission(t *testing.T) {
+    for _, version := range []int{historicalVersion, CurrentVersion} {
+        cfg := Document{Version:version, Project:"demo"}
+        if err:=cfg.Validate(false);err!=nil {t.Fatal(err)}
+        err := cfg.RequireCurrentVersion()
+        if (err==nil) != (version==CurrentVersion) {t.Fatalf("version %d admission: %v",version,err)}
+    }
+    for _, version := range []int{0,3,-1} {
+        if err:=(Document{Version:version}).Validate(false);err==nil {t.Fatalf("accepted version %d",version)}
     }
 }

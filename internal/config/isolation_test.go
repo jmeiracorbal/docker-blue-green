@@ -43,7 +43,7 @@ func TestSlotIsolationRejectsUnmanagedSharedResources(t *testing.T) {
             root := t.TempDir()
             if err:=os.Mkdir(filepath.Join(root,"deploy"),0700);err!=nil{t.Fatal(err)}
             if err:=os.WriteFile(filepath.Join(root,"deploy","compose.yml"),[]byte(tc.source),0600);err!=nil{t.Fatal(err)}
-            err:= (Document{Version:1,Project:"demo"}).ValidateSlotIsolation(root)
+            err:= (Document{Version:CurrentVersion,Project:"demo"}).ValidateSlotIsolation(root)
             if tc.want=="" {
                 if err!=nil{t.Fatal(err)}
             } else if err==nil || !strings.Contains(err.Error(),tc.want) {
@@ -57,7 +57,7 @@ func TestImmutableImageSetMustCoverEveryApplicationService(t *testing.T) {
     root:=t.TempDir()
     if err:=os.Mkdir(filepath.Join(root,"deploy"),0700);err!=nil{t.Fatal(err)}
     if err:=os.WriteFile(filepath.Join(root,"deploy","compose.yml"),[]byte(isolatedCompose),0600);err!=nil{t.Fatal(err)}
-    cfg:=Document{Version:1,Project:"demo"}
+    cfg:=Document{Version:CurrentVersion,Project:"demo"}
     if err:=cfg.ValidateReleaseImages(root,map[string]string{"app":"sha256"});err!=nil{t.Fatal(err)}
     if err:=cfg.ValidateReleaseImages(root,map[string]string{"missing":"sha256"});err==nil{t.Fatal("accepted missing app digest")}
     if err:=cfg.ValidateReleaseImages(root,map[string]string{"app":"sha256","extra":"sha256"});err==nil{t.Fatal("accepted extra image")}

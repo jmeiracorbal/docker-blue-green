@@ -185,7 +185,7 @@ func (c Controller) prepareHistoricalSlot(ctx context.Context, root string, slot
 			result = errors.Join(result, removePreparedBundle(temp))
 		}
 	}()
-	cfg, err := validateReleaseContract(temp, slot.release, true)
+	cfg, err := validateReleaseContract(temp, slot.release)
 	if err != nil {
 		return p, err
 	}

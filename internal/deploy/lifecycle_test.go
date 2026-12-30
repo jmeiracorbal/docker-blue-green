@@ -304,31 +304,109 @@ func TestInfrastructureStepRunsWithItsOwnOpenBaoEnvironmentAndIsNotVerifiedAsAnA
     if err:=c.Rollback(context.Background(),"demo");err!=nil{t.Fatal(err)}
 }
 
-// A release committed while Postgres was still built on the host has no image
-// for it and a contract with a bare build. Rollback and automatic
-// reconciliation must keep working with it; only the incoming release must
-// satisfy the current infrastructure contract.
-func TestRetainedReleaseCommittedBeforeInfrastructureImagesIsStillValid(t *testing.T) {
+// Historical behavior is admitted only by a verified retained record,
+// not by the local or archive transport of a new release.
+func TestHistoricalReleaseKeepsVerifiedRollbackWithoutAdmittingNewDeployments(t *testing.T) {
     root:=testRoot(t)
-    legacy:="name: \"${PROJECT_NAME}-infrastructure\"\nservices:\n  postgres:\n    build:\n      context: ../..\n      dockerfile: Dockerfile\n"
-    if err:=os.WriteFile(filepath.Join(root,"deploy","infrastructure","compose.yml"),[]byte(legacy),0644);err!=nil{t.Fatal(err)}
-    if err:=os.WriteFile(filepath.Join(root,"Dockerfile"),[]byte("FROM scratch\n"),0644);err!=nil{t.Fatal(err)}
+    cfg,err:=config.Load(root)
+    if err!=nil{t.Fatal(err)}
+    cfg.Version=1
+    if err:=testfixture.WriteDocument(root,cfg);err!=nil{t.Fatal(err)}
+    historical:="name: \"${PROJECT_NAME}-infrastructure\"\nservices:\n  database:\n    build:\n      context: ../..\n      dockerfile: Dockerfile\n"
+    infra:=filepath.Join(root,"deploy","infrastructure","compose.yml")
+    if err:=os.WriteFile(infra,[]byte(historical),0644);err!=nil{t.Fatal(err)}
     r:=release("v1")
-    if _,err:=validateReleaseContract(root,r,true);err!=nil{
-        t.Fatalf("a retained release must not be judged by later infrastructure rules: %v",err)
+    runner:=&fakeRunner{}
+    c:=Controller{Root:root,Runner:runner}
+    if err:=c.Deploy(context.Background(),r);err==nil||!strings.Contains(err.Error(),"configuration version 2"){
+        t.Fatalf("historical version admitted as a new release: %v",err)
     }
-    if _,err:=validateReleaseContract(root,r,false);err==nil||!strings.Contains(err.Error(),"declares a build"){
-        t.Fatalf("the incoming release must still satisfy the infrastructure contract: %v",err)
+    if len(runner.calls)!=0{t.Fatalf("invalid contract reached Docker: %v",runner.calls)}
+    _,id,err:=retainTestBundle(root)
+    if err!=nil{t.Fatal(err)}
+    record:=slotRecord{Release:r,Slot:"blue",Bundle:id,Hash:bundleReleaseHash(releaseHashForRevision(r,""),id)}
+    if _,err:=retainedSlotRoot(root,record);err!=nil{t.Fatal(err)}
+    invalid:=record
+    invalid.Hash=strings.Repeat("0",64)
+    if _,err:=retainedSlotRoot(root,invalid);err==nil{t.Fatal("unverified historical identity accepted")}
+    state:=State{ActiveVersion:r.Version,ActiveSlot:record.Slot,ActiveBundle:id,ActiveHash:record.Hash,ActiveImages:r.Images,ActiveRoutes:r.Routes}
+    if err:=saveState(filepath.Join(root,".bluegreen"),state);err!=nil{t.Fatal(err)}
+    if err:=c.Recover(context.Background(),r.Project);err!=nil{t.Fatal(err)}
+    // A replacement uses the current contract and a pinned infrastructure image.
+    cfg.Version=config.CurrentVersion
+    if err:=testfixture.WriteDocument(root,cfg);err!=nil{t.Fatal(err)}
+    if err:=os.WriteFile(infra,[]byte(historical+"    image: \"${DATABASE_IMAGE}\"\n"),0644);err!=nil{t.Fatal(err)}
+    next:=release("v2")
+    next.Images["database"]="ghcr.io/example/database@sha256:"+strings.Repeat("b",64)
+    if err:=c.Deploy(context.Background(),next);err!=nil{t.Fatal(err)}
+    if err:=c.Rollback(context.Background(),r.Project);err!=nil{t.Fatal(err)}
+    final,err:=readState(filepath.Join(root,".bluegreen"))
+    if err!=nil||final.ActiveBundle!=id||final.ActiveVersion!=r.Version{t.Fatalf("history not preserved: %+v %v",final,err)}
+}
+
+func TestNewLocalAndArchiveReleasesRequireInfrastructureImage(t *testing.T) {
+    for _,remote:=range []bool{false,true}{
+        root:=testRoot(t)
+        infra:=filepath.Join(root,"deploy","infrastructure","compose.yml")
+        manifest:="name: \"${PROJECT_NAME}-infrastructure\"\nservices:\n  database:\n    build:\n      context: ../..\n    image: \"${DATABASE_IMAGE}\"\n"
+        if err:=os.WriteFile(infra,[]byte(manifest),0644);err!=nil{t.Fatal(err)}
+        r:=release("v1")
+        var err error
+        runner:=&remoteTestRunner{}
+        c:=Controller{Root:root,Runner:runner}
+        if remote {
+            destination:=filepath.Join(t.TempDir(),"demo")
+            if err:=os.Mkdir(destination,0700);err!=nil{t.Fatal(err)}
+            prepareTestEdge(t,destination,&fakeRunner{})
+            registerTestProject(t,destination)
+            archive:=filepath.Join(destination,"bundle.tgz")
+            id,packErr:=PackBundle(root,archive)
+            if packErr!=nil{t.Fatal(packErr)}
+            c.Root=destination
+            c.EnvFile=filepath.Join(destination,".env")
+            err=c.DeployArchive(context.Background(),r,archive,id)
+        } else {
+            err=c.Deploy(context.Background(),r)
+        }
+        if err==nil{t.Fatalf("accepted missing infrastructure image, remote=%t",remote)}
+        if !remote&&!strings.Contains(err.Error(),"has no immutable release image"){t.Fatalf("wrong local rejection: %v",err)}
+        if len(runner.calls)!=0{t.Fatalf("invalid contract reached Docker mutation: %v",runner.calls)}
+        if _,statErr:=os.Stat(filepath.Join(c.Root,".bluegreen","state.json"));!os.IsNotExist(statErr){t.Fatal("invalid contract persisted state")}
     }
 }
 
-func TestRetainedReleaseStillNeedsEveryApplicationImage(t *testing.T) {
+func TestRetainedReleaseRequiresExactDeclaredImageSet(t *testing.T) {
     root:=testRoot(t)
+    cfg,err:=config.Load(root)
+    if err!=nil{t.Fatal(err)}
+    cfg.Version=1
+    if err:=testfixture.WriteDocument(root,cfg);err!=nil{t.Fatal(err)}
+    // A historical contract that explicitly declared a release image cannot
+    // use its version to excuse a missing digest.
+    infra:="services:\n  database:\n    build:\n      context: ../..\n    image: \"${DATABASE_IMAGE}\"\n"
+    if err:=os.WriteFile(filepath.Join(root,"deploy","infrastructure","compose.yml"),[]byte(infra),0644);err!=nil{t.Fatal(err)}
     r:=release("v1")
+    if _,err:=validateReleaseContract(root,r);err==nil{t.Fatal("accepted missing declared historical infrastructure image")}
+    r.Images["database"]="ghcr.io/example/database@sha256:"+strings.Repeat("b",64)
+    if _,err:=validateReleaseContract(root,r);err!=nil{t.Fatal(err)}
     r.Images["unknown"]="ghcr.io/example/unknown@sha256:"+strings.Repeat("d",64)
-    if _,err:=validateReleaseContract(root,r,true);err==nil{t.Fatal("a retained release with an unrelated image was accepted")}
+    if _,err:=validateReleaseContract(root,r);err==nil{t.Fatal("accepted unrelated historical image")}
     delete(r.Images,"unknown")
     delete(r.Images,"api")
-    r.Images["other"]="ghcr.io/example/other@sha256:"+strings.Repeat("d",64)
-    if _,err:=validateReleaseContract(root,r,true);err==nil{t.Fatal("a retained release without its application image was accepted")}
+    if _,err:=validateReleaseContract(root,r);err==nil{t.Fatal("accepted missing historical application image")}
+}
+
+func TestAutomaticReconciliationRejectsDifferentRelease(t *testing.T) {
+    root:=testRoot(t)
+    runner:=&fakeRunner{}
+    c:=Controller{Root:root,Runner:runner}
+    r:=release("v1")
+    if err:=c.Deploy(context.Background(),r);err!=nil{t.Fatal(err)}
+    s,err:=readState(filepath.Join(root,".bluegreen"))
+    if err!=nil{t.Fatal(err)}
+    c.Automatic=true
+    c.ExpectedActiveHash=s.ActiveHash
+    runner.calls=nil
+    if err:=c.Deploy(context.Background(),release("v2"));err==nil{t.Fatal("automatic reconciliation accepted an uncommitted release")}
+    if len(runner.calls)!=0{t.Fatalf("uncommitted release reached Docker: %v",runner.calls)}
 }

@@ -47,7 +47,7 @@ func saveConfigured(root string,cfg config.Document) error {
 func TestConfigureUniformProjectManifest(t *testing.T) {
     root:=t.TempDir()
     prepareProject(t,root,"api")
-    if err:=saveConfigured(root,config.Document{Version:1});err!=nil{t.Fatal(err)}
+    if err:=saveConfigured(root,config.Document{Version:config.CurrentVersion});err!=nil{t.Fatal(err)}
     args:=[]string{"--dir",root,"--project","myapp","--host","api.example.com","--service","api","--port","8000",
         "--registry-host","ghcr.io","--registry-repository","team/myapp","--registry-username","ci-publisher"}
     var output bytes.Buffer
@@ -69,7 +69,7 @@ func TestConfigureUniformProjectManifest(t *testing.T) {
 func TestConfigureGuided(t *testing.T) {
     root:=t.TempDir()
     prepareProject(t,root,"web")
-    if err:=saveConfigured(root,config.Document{Version:1});err!=nil{t.Fatal(err)}
+    if err:=saveConfigured(root,config.Document{Version:config.CurrentVersion});err!=nil{t.Fatal(err)}
     answers:=strings.NewReader("myapp\napp.example.com\nweb\n3000\nghcr.io\nteam/myapp\npublisher\nno\n")
     var prompts bytes.Buffer
     if err:=configureTest([]string{"--dir",root},answers,&prompts);err!=nil{t.Fatal(err)}
@@ -81,7 +81,7 @@ func TestConfigureGuided(t *testing.T) {
 func TestIncompleteConfigRejected(t *testing.T) {
     root:=t.TempDir()
     prepareProject(t,root,"api")
-    if err:=saveConfigured(root,config.Document{Version:1});err!=nil{t.Fatal(err)}
+    if err:=saveConfigured(root,config.Document{Version:config.CurrentVersion});err!=nil{t.Fatal(err)}
     if err:=Config([]string{"check","--dir",root},&bytes.Buffer{});err==nil{
         t.Fatal("accepted unfinished configuration")
     }
@@ -96,7 +96,7 @@ func TestIncompleteConfigRejected(t *testing.T) {
 func TestConfigureRemoteDeploymentAndDisable(t *testing.T) {
     root:=t.TempDir()
     prepareProject(t,root,"api")
-    if err:=saveConfigured(root,config.Document{Version:1,Project:"demo",Routes:[]config.Route{
+    if err:=saveConfigured(root,config.Document{Version:config.CurrentVersion,Project:"demo",Routes:[]config.Route{
         {Host:"api.example.com",Service:"api",Port:8000}},
         Registry:&config.Registry{Host:"ghcr.io",Repository:"team/demo",Username:"publisher"}});err!=nil{t.Fatal(err)}
     knownHost:="deploy.example.com ssh-ed25519 "+base64.StdEncoding.EncodeToString([]byte("verified-public-host-key-fixture"))
@@ -113,7 +113,7 @@ func TestConfigureRemoteDeploymentAndDisable(t *testing.T) {
 func TestRejectPartialRegistryAndRemoteFlags(t *testing.T) {
     root:=t.TempDir()
     prepareProject(t,root,"api")
-    if err:=saveConfigured(root,config.Document{Version:1,Project:"demo",
+    if err:=saveConfigured(root,config.Document{Version:config.CurrentVersion,Project:"demo",
         Routes:[]config.Route{{Host:"api.example.com",Service:"api",Port:8000}}});err!=nil{t.Fatal(err)}
     for _,args:=range [][]string{
         {"--dir",root,"--registry-host","ghcr.io"},
@@ -129,7 +129,7 @@ func TestRejectPartialRegistryAndRemoteFlags(t *testing.T) {
 func TestConfigCheckRequiresRegistry(t *testing.T) {
     root:=t.TempDir()
     prepareProject(t,root,"api")
-    cfg:=config.Document{Version:1,Project:"demo",Routes:[]config.Route{
+    cfg:=config.Document{Version:config.CurrentVersion,Project:"demo",Routes:[]config.Route{
         {Host:"api.example.com",Service:"api",Port:8000},
     }}
     if err:=saveConfigured(root,cfg);err!=nil{t.Fatal(err)}
@@ -148,7 +148,7 @@ func TestConfigureRunnerLabelsFromProjectContract(t *testing.T) {
     root:=t.TempDir()
     prepareProject(t,root,"api")
     existing:=config.Document{
-        Version:1,Project:"demo",
+        Version:config.CurrentVersion,Project:"demo",
         Routes:[]config.Route{{Host:"api.example.com",Service:"api",Port:8000}},
         Registry:&config.Registry{Host:"ghcr.io",Repository:"team/demo",Username:"publisher"},
     }
@@ -227,7 +227,7 @@ func TestConfigureRunnerLabelsFromProjectContract(t *testing.T) {
 func TestConfigureDeclaresDotenvWithoutValues(t *testing.T) {
     root:=t.TempDir()
     prepareProject(t,root,"api")
-    if err:=saveConfigured(root,config.Document{Version:1,OpenBao:&config.OpenBao{Binding:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",Mount:"kv"}});err!=nil{t.Fatal(err)}
+    if err:=saveConfigured(root,config.Document{Version:config.CurrentVersion,OpenBao:&config.OpenBao{Binding:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",Mount:"kv"}});err!=nil{t.Fatal(err)}
     dotenv:=filepath.Join(root,".env")
     if err:=os.WriteFile(dotenv,[]byte("DATABASE_PASSWORD=private-fixture\nJWT_SECRET=\n"),0600);err!=nil{t.Fatal(err)}
     args:=[]string{"--dir",root,"--project","myapp","--host","api.example.com","--service","api","--port","8000",
@@ -264,7 +264,7 @@ func TestConfigCheckRejectsTheSameInvalidBuildAsPublication(t *testing.T) {
 		t.Run(tc.name,func(t *testing.T){
 			root:=t.TempDir()
 			prepareProject(t,root,"api")
-			if err:=saveConfigured(root,config.Document{Version:1,Project:"demo",Routes:[]config.Route{
+			if err:=saveConfigured(root,config.Document{Version:config.CurrentVersion,Project:"demo",Routes:[]config.Route{
 				{Host:"api.example.com",Service:"api",Port:8000}},Registry:&config.Registry{Host:"ghcr.io",Repository:"team/demo",Username:"publisher"}});err!=nil{t.Fatal(err)}
 			path:=filepath.Join(root,"deploy","compose.yml")
 			raw,err:=os.ReadFile(path)
@@ -284,7 +284,7 @@ func TestConfigureFailureLeavesEveryProjectFileUntouched(t *testing.T) {
 		t.Run(failure,func(t *testing.T){
 			root:=t.TempDir()
 			prepareProject(t,root,"api")
-			if err:=saveConfigured(root,config.Document{Version:1});err!=nil{t.Fatal(err)}
+			if err:=saveConfigured(root,config.Document{Version:config.CurrentVersion});err!=nil{t.Fatal(err)}
 			compose:=filepath.Join(root,"deploy","compose.yml")
 			raw,err:=os.ReadFile(compose);if err!=nil{t.Fatal(err)}
 			raw=[]byte(strings.Split(string(raw),"    networks:\n")[0])
@@ -312,7 +312,7 @@ func TestConfigureFailureLeavesEveryProjectFileUntouched(t *testing.T) {
 func TestConfigureCombinesIngressAndEnvironmentEdits(t *testing.T) {
 	root:=t.TempDir()
 	prepareProject(t,root,"api")
-	if err:=saveConfigured(root,config.Document{Version:1,OpenBao:&config.OpenBao{Binding:strings.Repeat("a",64),Mount:"kv"}});err!=nil{t.Fatal(err)}
+	if err:=saveConfigured(root,config.Document{Version:config.CurrentVersion,OpenBao:&config.OpenBao{Binding:strings.Repeat("a",64),Mount:"kv"}});err!=nil{t.Fatal(err)}
 	path:=filepath.Join(root,"deploy","compose.yml")
 	raw,err:=os.ReadFile(path);if err!=nil{t.Fatal(err)}
 	raw=[]byte(strings.Split(string(raw),"    networks:\n")[0]+"    env_file: ../.env\n")
@@ -329,4 +329,28 @@ func TestConfigureCombinesIngressAndEnvironmentEdits(t *testing.T) {
 	if err:=Config([]string{"check","--dir",root},io.Discard);err!=nil{t.Fatal(err)}
 	if err:=configureTest(args,strings.NewReader(""),io.Discard);err!=nil{t.Fatal(err)}
 	again,err:=os.ReadFile(path);if err!=nil||!bytes.Equal(got,again){t.Fatalf("combined edit is not idempotent: %v\n%s\n%s",err,got,again)}
+}
+
+func TestConfigureUpgradesVersionOnlyAfterCurrentContractValidation(t *testing.T) {
+    root:=t.TempDir()
+    prepareProject(t,root,"api")
+    cfg:=config.Document{Version:1,Project:"demo",Routes:[]config.Route{
+        {Host:"api.example.com",Service:"api",Port:8000}},
+        Registry:&config.Registry{Host:"ghcr.io",Repository:"team/demo",Username:"publisher"}}
+    if err:=saveConfigured(root,cfg);err!=nil{t.Fatal(err)}
+    if err:=Config([]string{"check","--dir",root},io.Discard);err==nil{t.Fatal("old contract passed current validation")}
+    if err:=os.MkdirAll(filepath.Join(root,"deploy","infrastructure"),0755);err!=nil{t.Fatal(err)}
+    infra:=filepath.Join(root,"deploy","infrastructure","compose.yml")
+    body:="services:\n  database:\n    build: ../..\n"
+    if err:=os.WriteFile(infra,[]byte(body),0644);err!=nil{t.Fatal(err)}
+    before,err:=os.ReadFile(config.Path(root))
+    if err!=nil{t.Fatal(err)}
+    if err:=configureTest([]string{"--dir",root},strings.NewReader(""),io.Discard);err==nil{t.Fatal("upgraded invalid infrastructure contract")}
+    after,err:=os.ReadFile(config.Path(root))
+    if err!=nil||!bytes.Equal(before,after){t.Fatal("failed upgrade changed configuration")}
+    if err:=os.WriteFile(infra,[]byte(body+"    image: \"${DATABASE_IMAGE}\"\n"),0644);err!=nil{t.Fatal(err)}
+    if err:=configureTest([]string{"--dir",root},strings.NewReader(""),io.Discard);err!=nil{t.Fatal(err)}
+    updated,err:=config.Load(root)
+    if err!=nil||updated.Version!=config.CurrentVersion{t.Fatalf("configuration was not upgraded: %+v %v",updated,err)}
+    if err:=Config([]string{"check","--dir",root},io.Discard);err!=nil{t.Fatal(err)}
 }

@@ -102,6 +102,8 @@ El Compose generado conecta la API a `DEPLOY_NETWORK`, una red Docker externa, m
 
 Para el despliegue SSH se utilizan los parámetros `--deploy-host`, `--deploy-user`, `--deploy-port` y `--deploy-known-hosts` de `bluegreen configure`. La clave de `known_hosts` es la **clave pública** SSH del servidor verificada previamente; la clave privada no se añade al repositorio.
 
+Las releases nuevas utilizan el contrato `version: 2`. Ejecuta `bluegreen configure` con el cliente actualizado para validar y actualizar el proyecto y las referencias de sus workflows gestionados. Los servicios de infraestructura construidos deben declarar su variable de imagen de release. Un bundle histórico de versión 1 no se modifica ni se admite como release nueva. El despliegue local y el remoto exigen las mismas reglas de admisión.
+
 ## 4. Preparar GitHub y los secrets del repositorio
 
 `bluegreen init` genera automáticamente los workflows `.github/workflows/blue-green.yml` y `.github/workflows/release.yml`, además de `.github/blue-green.env` con **valores ficticios que no son credenciales**. Estos archivos se revisan y versionan junto con el contrato.

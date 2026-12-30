@@ -87,7 +87,7 @@ func retainedSlotRoot(root string, record slotRecord) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	cfg, err := validateReleaseContract(source, record.Release, true)
+	cfg, err := validateReleaseContract(source, record.Release)
 	if err != nil {
 		return "", err
 	}

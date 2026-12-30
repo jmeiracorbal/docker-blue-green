@@ -1,4 +1,4 @@
-version: 1
+version: 2
 project: bge2e
 registry:
   host: ghcr.io

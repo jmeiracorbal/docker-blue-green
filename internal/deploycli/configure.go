@@ -45,6 +45,9 @@ func Configure(args []string, input io.Reader, output io.Writer, revision string
     edit,err:=config.ReadProjectEdit(*dir)
     if err!=nil{return err}
     cfg,compose:=edit.Document,edit.Compose
+    // Explicit configuration prepares the current contract and its workflow pins
+    // together. The original is unchanged if validation or persistence fails.
+    cfg.Version = config.CurrentVersion
     reader:=bufio.NewReader(input)
     ask:=func(question string)(string,error){
         if _,err:=fmt.Fprint(output,question);err!=nil{return "",err}
@@ -209,6 +212,7 @@ func Config(args []string, out io.Writer) error {
     if flags.NArg()!=0{return errors.New("unexpected config arguments")}
     cfg,err:=config.Load(*dir)
     if err!=nil{return err}
+    if err:=cfg.RequireCurrentVersion();err!=nil{return err}
     if err:=cfg.Validate(true);err!=nil{return err}
     if err:=cfg.ValidateApplicationServices(*dir);err!=nil{return err}
     if err:=cfg.ValidateInfrastructureServices(*dir);err!=nil{return err}
