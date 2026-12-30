@@ -5,7 +5,16 @@ registry:
   repository: example/docker-blue-green-e2e
   username: example
 lifecycle:
+  one_off_services: [file-check]
   before_start:
+    - service: file-reader
+      entrypoint: test
+      args: [-r, /copy-readable.txt]
+      timeout_seconds: 30
+    - service: file-check
+      entrypoint: test
+      args: [-r, /copy-readable.txt]
+      timeout_seconds: 30
     - service: app
       entrypoint: /e2e
       args: [before-start]

@@ -102,7 +102,7 @@ The generated application Compose attaches the exposed service to the external `
 
 For SSH deployment, configure the verified host, user, port and SSH `known_hosts` **public** host key using `bluegreen configure --deploy-host ... --deploy-user ... --deploy-port ... --deploy-known-hosts ...`. Do not add private keys to the repository.
 
-New releases use contract `version: 2`. Run the updated client's `bluegreen configure` to explicitly update an existing project and reconcile its managed workflow pins. The edit is validated before persistence: built infrastructure services must declare their release image variable. A retained version 1 bundle is not rewritten or accepted as a new release. Local and remote deployments enforce the same current admission rule.
+New releases use contract `version: 2`. Run the updated client's `bluegreen configure` to explicitly update an existing project and reconcile its managed workflow pins. The edit is validated before persistence: built infrastructure services must declare their release image variable. A retained version 1 bundle is not rewritten or accepted as a new release. Local and remote deployments enforce the same current admission rule. If a version 1 working tree has infrastructure hooks, review their intended execution modes, set `version: 2` and declare any `lifecycle.one_off_services` before running configure; an ambiguous mode is not inferred.
 
 ## 4. Prepare GitHub Actions and branch protection
 
@@ -330,13 +330,20 @@ services:
   application service.
 - Infrastructure is started from published images only; nothing is built on the
   deployment host.
-- A service that applies something once and exits, such as a database schema,
-  is declared in `lifecycle.before_start` and nowhere else. The engine keeps it
-  out of the infrastructure start, pulls its digest and runs it once, after the
-  infrastructure is up and before the inactive slot starts:
+- Infrastructure services are persistent by default, even when they have a
+  lifecycle hook. A service that must execute only as a task is explicitly
+  listed in `lifecycle.one_off_services` and must have a release-managed image
+  and at least one declared hook. The engine removes any previously persistent
+  container for the declared one-off service without deleting its volumes,
+  excludes it from infrastructure startup and runs its operations at the
+  declared stages. Other services must not depend on it through Compose startup
+  dependencies. A one-off service cannot expose persistent ingress. When
+  one-off services exist, infrastructure includes and extends are rejected
+  because dependency declarations must be directly inspectable:
 
 ```yaml
 lifecycle:
+  one_off_services: [schema]
   before_start:
     - service: schema
       entrypoint: /app/migrate

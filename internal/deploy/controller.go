@@ -478,7 +478,7 @@ func (c Controller) deploy(ctx context.Context, r Release, incoming *archiveInpu
 	if _,err=os.Stat(infra);errors.Is(err,os.ErrNotExist){infra=""}else if err!=nil{return err}
 	lifecycleHash,err:=lifecycleFingerprint(cfg.Lifecycle)
 	if err!=nil{return err}
-	built,err:=config.InfrastructureBuildServices(sourceRoot)
+	plan,err:=cfg.ExecutionPlan(sourceRoot)
 	if err!=nil{return err}
 	if s.ActiveVersion==r.Version {
 		if !maps.Equal(s.ActiveImages,r.Images) {
@@ -526,15 +526,21 @@ func (c Controller) deploy(ctx context.Context, r Release, incoming *archiveInpu
 	// precedes the durable transaction and previous-slot invalidation.
 	if infra!="" && !c.Automatic {
 		// A service with a build is not pulled by `up`, which never builds here.
-		if len(built)>0 {
-			if err = c.run(ctx, root, infra, r, "blue", append([]string{"pull"},sortedKeys(built)...)...); err != nil {
+		if len(plan.InfrastructureImages)>0 {
+			if err = c.run(ctx, root, infra, r, "blue", append([]string{"pull"},plan.InfrastructureImages...)...); err != nil {
 				return fmt.Errorf("pull infrastructure images: %w", err)
 			}
 		}
-		services,start,err:=infrastructureStartServices(sourceRoot,cfg)
-		if err!=nil{return err}
-		if start {
-			upArgs:=append([]string{"up","-d","--no-build","--wait","--wait-timeout",strconv.Itoa(int(c.WaitTimeout.Seconds()))},services...)
+		// A service explicitly reclassified as one-off must not retain an
+		// earlier persistent container. This targets only declared services;
+		// Compose volumes are not removed.
+		if len(plan.OneOffInfrastructure)>0 {
+			if err=c.run(ctx,root,infra,r,"blue",append([]string{"rm","--stop","--force"},plan.OneOffInfrastructure...)...);err!=nil{
+				return fmt.Errorf("remove persistent containers for one-off infrastructure: %w",err)
+			}
+		}
+		if len(plan.PersistentInfrastructure)>0 {
+			upArgs:=append([]string{"up","-d","--no-build","--wait","--wait-timeout",strconv.Itoa(int(c.WaitTimeout.Seconds()))},plan.PersistentInfrastructure...)
 			if err = c.run(ctx, root, infra, r, "blue", upArgs...); err != nil {
 				return fmt.Errorf("start project infrastructure: %w", err)
 			}
@@ -547,7 +553,7 @@ func (c Controller) deploy(ctx context.Context, r Release, incoming *archiveInpu
 		}
 	}
 	if cfg.Lifecycle!=nil && !c.Automatic && !secretOnly {
-		if err=c.runLifecycle(ctx,root,app,infra,built,r,slot,"before_start",cfg.Lifecycle.BeforeStart);err!=nil{return err}
+		if err=c.runLifecycle(ctx,root,app,infra,plan.InfrastructureHooks,r,slot,"before_start",cfg.Lifecycle.BeforeStart);err!=nil{return err}
 	}
 	upArgs := []string{"up", "-d", "--no-build", "--wait", "--wait-timeout", strconv.Itoa(int(c.WaitTimeout.Seconds())), "--remove-orphans"}
 	if secretOnly { upArgs = append(upArgs, "--pull", "never", "--force-recreate") }
@@ -558,7 +564,7 @@ func (c Controller) deploy(ctx context.Context, r Release, incoming *archiveInpu
 		return fmt.Errorf("validate inactive slot: %w", err)
 	}
 	if cfg.Lifecycle!=nil && !c.Automatic {
-		if err=c.runLifecycle(ctx,root,app,infra,built,r,slot,"before_switch",cfg.Lifecycle.BeforeSwitch);err!=nil{return err}
+		if err=c.runLifecycle(ctx,root,app,infra,plan.InfrastructureHooks,r,slot,"before_switch",cfg.Lifecycle.BeforeSwitch);err!=nil{return err}
 		// Recheck after the last lifecycle hook, before switching.
 		if err = c.verifyReleaseContainers(ctx, root, app, r, slot, overlay); err != nil {
 			return fmt.Errorf("validate inactive slot: %w", err)

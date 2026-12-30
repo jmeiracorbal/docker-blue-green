@@ -37,7 +37,7 @@ The Go archive receiver uses a private preparation directory, rejects unsafe ent
 
 Remote preflight checks the received contract, local Docker and Compose availability, storage, required resources, declared mounts where permissions can be established and the configured secret references. Resources owned by infrastructure or Edge are distinguished from resources that must already exist. Checks do not start containers or run migrations.
 
-A validated deployment retains its bundle under content-addressed storage. Shared infrastructure is prepared outside the slots. The application slot runs immutable image references; lifecycle hooks run at their declared stages. Actual container identity and application health are checked before cutover. Infrastructure readiness is checked through Compose; application verification is distinct from shared infrastructure rollback.
+A validated deployment retains its bundle under content-addressed storage. Shared infrastructure is prepared outside the slots from the validated execution plan: persistent services start, while explicitly declared one-off services run only through their lifecycle operations. The application slot runs immutable image references; lifecycle hooks run at their declared stages. Actual container identity and application health are checked before cutover. Infrastructure readiness is checked through Compose; application verification is distinct from shared infrastructure rollback.
 
 ## Commit and failure
 
