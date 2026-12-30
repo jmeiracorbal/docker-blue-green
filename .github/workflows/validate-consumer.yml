@@ -11,12 +11,21 @@ on:
         description: Repository-relative path to non-secret CI Compose environment
         required: true
         type: string
-
+      submodules:
+        description: Check out the Git submodules of the project, without recursion
+        required: false
+        type: boolean
+        default: false
       runner_labels_json:
         description: JSON array of GitHub Actions runner labels for every job
         required: false
         type: string
         default: '["ubuntu-latest"]'
+    secrets:
+      GIT_SUBMODULE_PULL_TOKEN:
+        description: Token with read access to the project and its private submodules
+        required: false
+
 permissions:
   contents: read
 
@@ -27,6 +36,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          submodules: ${{ inputs.submodules }}
+          token: ${{ secrets.GIT_SUBMODULE_PULL_TOKEN || github.token }}
 
       - uses: actions/setup-go@v5
         with:

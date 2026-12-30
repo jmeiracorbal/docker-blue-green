@@ -15,12 +15,20 @@ on:
         description: Immutable revision of the Blue-Green configuration engine
         type: string
         required: true
+      submodules:
+        description: Check out the Git submodules of the project, without recursion
+        required: false
+        type: boolean
+        default: false
       runner_labels_json:
         description: JSON array of GitHub Actions runner labels for every job
         required: false
         type: string
         default: '["ubuntu-latest"]'
     secrets:
+      GIT_SUBMODULE_PULL_TOKEN:
+        description: Token with read access to the project and its private submodules
+        required: false
       OCI_REGISTRY_TOKEN:
         required: true
 
@@ -44,6 +52,8 @@ jobs:
         with:
           ref: ${{ inputs.source_ref }}
           persist-credentials: false
+          submodules: ${{ inputs.submodules }}
+          token: ${{ secrets.GIT_SUBMODULE_PULL_TOKEN || github.token }}
 
       - uses: actions/setup-go@v5
         with:
@@ -89,6 +99,8 @@ jobs:
         with:
           ref: ${{ inputs.source_ref }}
           persist-credentials: false
+          submodules: ${{ inputs.submodules }}
+          token: ${{ secrets.GIT_SUBMODULE_PULL_TOKEN || github.token }}
 
       - uses: docker/setup-buildx-action@v3
 

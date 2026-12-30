@@ -122,6 +122,10 @@ Para bloquear una fusión por un error, el responsable del repositorio debe conf
 
 **OpenBao es independiente de los secrets de GitHub.** En la PR se validan las referencias declaradas, pero no se leen ni siembran valores KV reales. La disponibilidad de estos se comprueba en el servidor confiable con `bluegreen secrets check`.
 
+### Submódulos de Git
+
+Si un contexto de build está en un submódulo de Git, define `submodules: true` en las llamadas a `validate-consumer.yml`, `publish-images.yml` y `deploy-remote.yml`. Los submódulos anidados no se descargan. Si el submódulo es privado, pasa un secret `GIT_SUBMODULE_PULL_TOKEN` con lectura sobre el proyecto y sobre el repositorio del submódulo.
+
 ### Secretos de aplicación opcionales mediante OpenBao
 
 El instalador provisiona OpenBao gestionado por defecto o integra una instancia externa. El consumo de secretos de aplicación es opcional. Primero se provisiona el servidor; el administrador invita al proyecto, el desarrollador vincula y declara los nombres antes de la PR, y siembra los valores desde local después de fusionar. La [guía de inicio](getting-started.md) y el [ciclo de vida de los secretos](secrets.es.md) describen el flujo, entrega por entorno o archivos, rotación y rollback. Los secrets de GitHub se gestionan por separado.
