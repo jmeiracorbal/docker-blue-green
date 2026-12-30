@@ -26,43 +26,9 @@ if git -C "$wiki_dir" rev-parse --verify HEAD >/dev/null 2>&1; then
         exit 0
     fi
 
-    message="$(git -C "$wiki_dir" log -1 --format=%s --grep='^Publish wiki from [0-9a-f]\{40\}
-    if [[ "$message" =~ ^Publish\ wiki\ from\ ([0-9a-f]{40})$ ]]; then
-        previous="${BASH_REMATCH[1]}"
-        git -C "$source_root" merge-base --is-ancestor "$previous" "$source_commit"
-        previous_tree="$(git -C "$source_root" rev-parse "$previous:.wiki")"
-        if [[ "$current_tree" != "$previous_tree" ]]; then
-            echo "Wiki differs from the previously published source; reconcile it before publication." >&2
-            exit 1
-        fi
-    else
-        # The first publication must not discard pages or assets absent from source.
-        git -C "$wiki_dir" ls-files -z > "$workspace/tracked"
-        while IFS= read -r -d '' path; do
-            if [[ ! -f "$source_dir/$path" ]]; then
-                printf 'Unmigrated wiki file: %s\n' "$path" >&2
-                exit 1
-            fi
-        done < "$workspace/tracked"
-    fi
-fi
-
-rsync -a --exclude='/.git' --delete "$source_dir/" "$wiki_dir/"
-git -C "$wiki_dir" add -A
-if [[ "$(git -C "$wiki_dir" write-tree)" != "$source_tree" ]]; then
-    echo "Staged wiki does not match the reviewed source tree." >&2
-    exit 1
-fi
-if git -C "$wiki_dir" diff --cached --quiet; then
-    echo "Wiki is already current."
-    exit 0
-fi
-git -C "$wiki_dir" -c user.name='github-actions[bot]' \
-    -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-    commit -m "Publish wiki from $source_commit"
-git -C "$wiki_dir" push -u origin HEAD
-)"
-    if [[ "$message" =~ ^Publish\ wiki\ from\ ([0-9a-f]{40})$ ]]; then
+    publication_pattern='^Publish wiki from ([0-9a-f]{40})$'
+    message="$(git -C "$wiki_dir" log -1 --format=%s --extended-regexp --grep="$publication_pattern")"
+    if [[ "$message" =~ $publication_pattern ]]; then
         previous="${BASH_REMATCH[1]}"
         git -C "$source_root" merge-base --is-ancestor "$previous" "$source_commit"
         previous_tree="$(git -C "$source_root" rev-parse "$previous:.wiki")"
