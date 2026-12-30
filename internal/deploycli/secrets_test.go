@@ -16,7 +16,7 @@ import (
 
 func TestSecretCheckUsesManagedProxyEndpoint(t *testing.T) {
     root:=t.TempDir()
-    cfg:=config.Document{Version:1,Project:"bluegreenclitest001",
+    cfg:=config.Document{Version:config.CurrentVersion,Project:"bluegreenclitest001",
         Routes:[]config.Route{{Host:"api.example.com",Service:"api",Port:80}},
         OpenBao:&config.OpenBao{Binding:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",Mount:"kv",Secrets:[]openbao.Reference{{
             Service:"api",Name:"database_password",Path:"database",Field:"password",
@@ -43,7 +43,7 @@ func TestSecretCheckRejectsSocketFlag(t *testing.T) {
 func TestSecretAddCreatesAndExtendsManifest(t *testing.T) {
     root:=t.TempDir()
     prepareProject(t,root,"api")
-    if err:=testfixture.WriteDocument(root,config.Document{Version:1,Project:"myapp",
+    if err:=testfixture.WriteDocument(root,config.Document{Version:config.CurrentVersion,Project:"myapp",
         Routes:[]config.Route{{Host:"api.example.com",Service:"api",Port:80}},
         OpenBao:&config.OpenBao{Binding:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",Mount:"kv"},
     });err!=nil{t.Fatal(err)}
@@ -80,7 +80,7 @@ func TestRemovedSecretsSetupAndMountFlagsAreRejected(t *testing.T) {
 func TestDiscoveryRequiresAuthorizedKVScope(t *testing.T) {
     root:=t.TempDir()
     prepareProject(t,root,"api")
-    if err:=testfixture.WriteDocument(root,config.Document{Version:1,Project:"myapp"});err!=nil{t.Fatal(err)}
+    if err:=testfixture.WriteDocument(root,config.Document{Version:config.CurrentVersion,Project:"myapp"});err!=nil{t.Fatal(err)}
     var out bytes.Buffer
     err:=checkSecrets([]string{"list","--dir",root},&out)
     if err==nil || !strings.Contains(err.Error(),"connect to the server"){t.Fatalf("missing project contract was accepted: %v",err)}
@@ -107,7 +107,7 @@ func TestChooseKVPathAndField(t *testing.T) {
 func TestSecretPlanIsNonMutatingAndNeedsNoOpenBaoConnection(t *testing.T){
     root:=t.TempDir()
     prepareProject(t,root,"api")
-    cfg:=config.Document{Version:1,Project:"myapp",
+    cfg:=config.Document{Version:config.CurrentVersion,Project:"myapp",
         OpenBao:&config.OpenBao{Binding:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",Mount:"kv",Secrets:[]openbao.Reference{{
             Service:"api",Name:"database_password",Path:"database",Field:"password",
         }}},
@@ -129,7 +129,7 @@ func TestSecretPlanRequiresRepositoryCredentialsWhenDeploymentEnabled(t *testing
     root:=t.TempDir()
     prepareProject(t,root,"api")
     key:=base64.StdEncoding.EncodeToString([]byte(strings.Repeat("x",32)))
-    cfg:=config.Document{Version:1,Project:"myapp",Deployment:&config.Deployment{
+    cfg:=config.Document{Version:config.CurrentVersion,Project:"myapp",Deployment:&config.Deployment{
         Enabled:true,Host:"example.com",User:"deploy",Port:22,
         KnownHosts:"example.com ssh-ed25519 "+key,
     }}

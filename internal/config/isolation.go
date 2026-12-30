@@ -97,45 +97,19 @@ func (cfg Document) ValidateSlotIsolation(root string) error {
     return nil
 }
 
-// The application must not accidentally run an unpinned service omitted by the
-// publishing matrix. Each Compose service gets exactly one release image.
+// ValidateReleaseImages requires exactly the image set declared by the
+// versioned contract, including all release-managed infrastructure services.
 func (cfg Document) ValidateReleaseImages(root string, images map[string]string) error {
-    data, err := os.ReadFile(filepath.Join(root,"deploy","compose.yml"))
+    services, err := cfg.releaseServices(root)
     if err != nil { return err }
-    var doc struct { Services map[string]any `yaml:"services"` }
-    if err := yaml.Unmarshal(data,&doc); err != nil { return err }
-    built, err := InfrastructureBuildServices(root)
-    if err != nil { return err }
-    for service := range doc.Services {
-        if _, ok := images[service]; !ok { return fmt.Errorf("application service %q has no immutable release image",service) }
-    }
-    for service := range built {
-        if _, ok := images[service]; !ok { return fmt.Errorf("infrastructure service %q has no immutable release image",service) }
-    }
-    if len(doc.Services)+len(built) != len(images) {
-        return fmt.Errorf("release image count (%d) differs from application and built infrastructure service count (%d)",len(images),len(doc.Services)+len(built))
-    }
-    return nil
-}
-
-// ValidateRetainedReleaseImages checks that a committed release still carries
-// an immutable image for every application service. Images of built
-// infrastructure services are allowed but not required, because releases
-// committed before those images were released never had them.
-func (cfg Document) ValidateRetainedReleaseImages(root string, images map[string]string) error {
-    data, err := os.ReadFile(filepath.Join(root,"deploy","compose.yml"))
-    if err != nil { return err }
-    var doc struct { Services map[string]any `yaml:"services"` }
-    if err := yaml.Unmarshal(data,&doc); err != nil { return err }
-    built, err := InfrastructureBuildServices(root)
-    if err != nil { return err }
-    for service := range doc.Services {
-        if _, ok := images[service]; !ok { return fmt.Errorf("application service %q has no immutable release image",service) }
+    for service, kind := range services {
+        if _, ok := images[service]; !ok {
+            return fmt.Errorf("%s service %q has no immutable release image", kind, service)
+        }
     }
     for service := range images {
-        _, application := doc.Services[service]
-        if !application && !built[service] {
-            return fmt.Errorf("release image %q matches no application or built infrastructure service",service)
+        if _, ok := services[service]; !ok {
+            return fmt.Errorf("release image %q matches no declared release-managed service", service)
         }
     }
     return nil

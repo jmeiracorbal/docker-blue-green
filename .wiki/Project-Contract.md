@@ -20,6 +20,10 @@ deploy/
 
 The infrastructure Compose file is optional. `deploy/bluegreen.yml` is the canonical project settings document: project identity, registry, CI runner selection, optional SSH target, lifecycle and OpenBao references. Compose owns services, networks, volumes and healthchecks. Ingress is declared only in the application Compose extension `x-bluegreen.ingress`. CI's dotenv file contains non-secret validation values, never production credentials.
 
+## Contract version
+
+New releases require `version: 2` in `deploy/bluegreen.yml`. Local and SSH deployment use the same release admission rules. For an existing working tree, run the current client’s `bluegreen configure` to validate and update the contract and its managed workflow revisions together. A built infrastructure service must declare its release-managed image variable before configuration can be updated. Previously committed version 1 bundles are verified according to their recorded declaration; they are not accepted as new release input. An immutable historical bundle is never rewritten by configuration.
+
 ## Application and infrastructure
 
 Application Compose uses the slot-specific project name `${PROJECT_NAME}-${DEPLOYMENT_SLOT}`. Each application service needs a build, a release-supplied image reference and a real healthcheck. The engine rejects fixed container names, published host ports and other declarations that break slot isolation. An application may access explicitly declared shared project networks; persistent resources belong in infrastructure.

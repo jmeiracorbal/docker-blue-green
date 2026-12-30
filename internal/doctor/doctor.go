@@ -195,6 +195,7 @@ func (p *project) checkContract() []Finding {
 		name string
 		run  func() error
 	}{
+		{"contract version", cfg.RequireCurrentVersion},
 		{"deploy/bluegreen.yml", func() error { return cfg.Validate(true) }},
 		{"application services", func() error { return cfg.ValidateApplicationServices(p.root) }},
 		{"infrastructure services", func() error { return cfg.ValidateInfrastructureServices(p.root) }},

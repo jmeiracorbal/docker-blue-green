@@ -20,6 +20,11 @@ import (
     "github.com/jmeiracorbal/docker-blue-green/internal/openbao"
 )
 
+// CurrentVersion identifies the contract required for a new release. Version 1
+// remains readable only as a historical contract, never as a new deployment.
+const CurrentVersion = 2
+const historicalVersion = 1
+
 // Document is the single source of project-level Blue-Green settings.
 // Docker Compose remains the source of services and container infrastructure;
 // immutable OCI digests and release versions remain release inputs.
@@ -107,7 +112,7 @@ func Initial() []byte {
 // InitialWithCI initializes the same canonical project contract for CLI init.
 func InitialWithCI(ci *CI) ([]byte, error) {
     if ci == nil { return Initial(), nil }
-    cfg := Document{Version: 1, CI: ci}
+    cfg := Document{Version: CurrentVersion, CI: ci}
     if err := cfg.Validate(false); err != nil { return nil, err }
     return yaml.Marshal(cfg)
 }
@@ -214,8 +219,8 @@ func withIngress(b []byte,routes []Route)([]byte,error){
 // Before deployment or workflow export, every project must have an identity
 // and at least one validated route. Never fall back to removed JSON manifests.
 func (cfg Document) Validate(complete bool) error {
-    if cfg.Version != 1 {
-        return errors.New("unsupported bluegreen configuration version (expected 1)")
+    if cfg.Version != historicalVersion && cfg.Version != CurrentVersion {
+        return fmt.Errorf("unsupported bluegreen configuration version %d", cfg.Version)
     }
     if cfg.Project == "" {
         if complete { return errors.New("configure the project with 'bluegreen configure'") }
@@ -337,9 +342,19 @@ func (cfg Document) Validate(complete bool) error {
     return nil
 }
 
+// RequireCurrentVersion is the admission rule for new releases and local
+// contract edits. Parsing a historical document does not admit it for deployment.
+func (cfg Document) RequireCurrentVersion() error {
+    if cfg.Version != CurrentVersion {
+        return fmt.Errorf("new releases require bluegreen configuration version %d; run bluegreen configure", CurrentVersion)
+    }
+    return nil
+}
+
 // Export is the validated public workflow contract. No OpenBao references
 // or authentication credentials are allowed in this JSON.
 func (cfg Document) Export() ([]byte, error) {
+    if err := cfg.RequireCurrentVersion(); err != nil { return nil, err }
     if err := cfg.Validate(true); err != nil { return nil, err }
     if cfg.Registry==nil {
         return nil, errors.New("configure OCI registry before publishing a release")
@@ -454,59 +469,65 @@ func infrastructureServiceNames(data []byte)(map[string]bool,error){
     return result,nil
 }
 
-// ValidateInfrastructureServices disallows a second Caddy instance within
-// application infrastructure. Only the host-wide Edge owns the proxy.
+// ValidateInfrastructureServices and ValidateReleaseImages derive their
+// invariants from the same declared, versioned set of release-managed services.
 func (cfg Document) ValidateInfrastructureServices(root string) error {
-    data,err:=readInfrastructure(root)
-    if err!=nil{return err}
-    if err:=validateInfrastructureServices(data);err!=nil{return err}
-    return validateInfrastructureBuilds(root,data)
+    _, err := cfg.releaseServices(root)
+    return err
 }
 
-// ValidateRetainedInfrastructureServices applies only the rules that every
-// committed release already satisfied. A retained release is verified by what
-// a rollback executes; the release-image contract of built infrastructure
-// services is required of the incoming release, not of history.
-func (cfg Document) ValidateRetainedInfrastructureServices(root string) error {
-    data,err:=readInfrastructure(root)
-    if err!=nil{return err}
-    return validateInfrastructureServices(data)
+func (cfg Document) releaseServices(root string) (map[string]string, error) {
+    application, err := os.ReadFile(filepath.Join(root, applicationComposePath))
+    if err != nil { return nil, fmt.Errorf("read application Compose: %w", err) }
+    infrastructure, err := readInfrastructure(root)
+    if err != nil { return nil, err }
+    return cfg.declaredReleaseServices(application, infrastructure)
 }
 
-// validateInfrastructureBuilds applies the release-image contract to shared
-// services that declare a build: the platform supplies their image, and the
-// service name cannot also name an application service.
-func validateInfrastructureBuilds(root string,data []byte) error {
-    built,err:=infrastructureBuildServices(data)
-    if err!=nil||len(built)==0{return err}
-    var infra struct{Services map[string]struct{Image any `yaml:"image"`} `yaml:"services"`}
-    if err:=yaml.Unmarshal(data,&infra);err!=nil{return fmt.Errorf("parse infrastructure Compose: %w",err)}
-    applications:=map[string]bool{}
-    if app,err:=os.ReadFile(filepath.Join(root,"deploy","compose.yml"));err==nil{
-        var model struct{Services map[string]any `yaml:"services"`}
-        if err:=yaml.Unmarshal(app,&model);err!=nil{return fmt.Errorf("parse application Compose: %w",err)}
-        for name:=range model.Services{applications[name]=true}
-    }else if !errors.Is(err,os.ErrNotExist){return err}
-    names:=make([]string,0,len(built))
-    for name:=range built{names=append(names,name)}
-    sort.Strings(names)
-    for _,name:=range names{
-        if applications[name]{
-            return fmt.Errorf("infrastructure service %q has the same name as an application service; rename one of them",name)
-        }
-        image,_:=infra.Services[name].Image.(string)
-        if !slotImageReference(name,image){
-            return fmt.Errorf("infrastructure service %q declares a build, so its image must be ${%s_IMAGE}, supplied by the immutable release digest",name,strings.ToUpper(strings.ReplaceAll(name,"-","_")))
-        }
+// declaredReleaseServices derives image ownership from the immutable
+// contract, never from the presence or absence of manifest digests.
+// In version 1, infrastructure built on the host was not release-managed
+// unless it explicitly declared the canonical release image variable.
+// Version 2 requires that variable for every infrastructure build.
+func (cfg Document) declaredReleaseServices(application, infrastructure []byte) (map[string]string, error) {
+    if cfg.Version != historicalVersion && cfg.Version != CurrentVersion {
+        return nil, fmt.Errorf("unsupported bluegreen configuration version %d", cfg.Version)
     }
-    return nil
-}
-
-func validateInfrastructureServices(data []byte) error {
-    names,err:=infrastructureServiceNames(data)
-    if err!=nil{return err}
-    if names["caddy"]{return errors.New("per-project Caddy is forbidden; use shared Edge")}
-    return nil
+    var app struct { Services map[string]any `yaml:"services"` }
+    if err := yaml.Unmarshal(application, &app); err != nil {
+        return nil, fmt.Errorf("parse application Compose: %w", err)
+    }
+    services := make(map[string]string, len(app.Services))
+    for name := range app.Services { services[name] = "application" }
+    if infrastructure == nil { return services, nil }
+    var infra struct {
+        Services map[string]struct {
+            Build yaml.Node `yaml:"build"`
+            Image string `yaml:"image"`
+        } `yaml:"services"`
+    }
+    if err := yaml.Unmarshal(infrastructure, &infra); err != nil {
+        return nil, fmt.Errorf("parse infrastructure Compose: %w", err)
+    }
+    if _, ok := infra.Services["caddy"]; ok {
+        return nil, errors.New("per-project Caddy is forbidden; use shared Edge")
+    }
+    names := make([]string, 0, len(infra.Services))
+    for name := range infra.Services { names = append(names, name) }
+    sort.Strings(names)
+    for _, name := range names {
+        service := infra.Services[name]
+        if service.Build.IsZero() || service.Build.Tag == "!!null" { continue }
+        if !slotImageReference(name, service.Image) {
+            if cfg.Version == historicalVersion { continue }
+            return nil, fmt.Errorf("infrastructure service %q declares a build, so its image must be ${%s_IMAGE}, supplied by the immutable release digest", name, strings.ToUpper(strings.ReplaceAll(name, "-", "_")))
+        }
+        if _, exists := services[name]; exists {
+            return nil, fmt.Errorf("infrastructure service %q has the same name as an application service; rename one of them", name)
+        }
+        services[name] = "infrastructure"
+    }
+    return services, nil
 }
 
 func validateSharedIngressNetwork(data []byte,project,service string)error{

@@ -149,7 +149,7 @@ func prepareImportFixture(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
 	prepareProject(t, root, "api")
-	cfg := config.Document{Version: 1, Project: "myapi"}
+	cfg := config.Document{Version: config.CurrentVersion, Project: "myapi"}
 	if err := testfixture.WriteDocument(root, cfg); err != nil { t.Fatal(err) }
 	return root
 }

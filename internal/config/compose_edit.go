@@ -48,7 +48,8 @@ func (e *ComposeEdit) Validate(cfg Document) error {
 	if err := cfg.validateApplicationServices(e.application, e.infrastructure); err != nil {
 		return err
 	}
-	return validateInfrastructureServices(e.infrastructure)
+	_, err := cfg.declaredReleaseServices(e.application, e.infrastructure)
+	return err
 }
 
 func (e *ComposeEdit) Updates() []FileUpdate {
@@ -81,6 +82,7 @@ func ReadProjectEdit(root string) (*ProjectEdit, error) {
 }
 
 func (e *ProjectEdit) Updates() ([]FileUpdate, error) {
+	if err := e.Document.RequireCurrentVersion(); err != nil { return nil, err }
 	if err := e.Document.Validate(false); err != nil { return nil, err }
 	data, err := yaml.Marshal(e.Document)
 	if err != nil { return nil, err }

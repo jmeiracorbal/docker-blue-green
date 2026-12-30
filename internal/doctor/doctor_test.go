@@ -12,7 +12,7 @@ import (
 
 const pin = "0123456789abcdef0123456789abcdef01234567"
 
-const manifest = `version: 1
+const manifest = `version: 2
 project: demo
 registry:
     host: ghcr.io
@@ -138,9 +138,9 @@ func TestDiagnosesKnownProblems(t *testing.T) {
 			"workflow-pins", Error, "bluegreen version"},
 		{"no workflows", fixture{".github/workflows/release.yml": ""},
 			"workflow-pins", Warning, "bluegreen init"},
-		{"manifest right after init", fixture{"deploy/bluegreen.yml": "version: 1\n"},
+		{"manifest right after init", fixture{"deploy/bluegreen.yml": "version: 2\n"},
 			"contract", Error, "--project"},
-		{"registry not configured", fixture{"deploy/bluegreen.yml": "version: 1\nproject: demo\n"},
+		{"registry not configured", fixture{"deploy/bluegreen.yml": "version: 2\nproject: demo\n"},
 			"contract", Error, "--registry-host"},
 		{"missing contract", fixture{"deploy/compose.yml": ""},
 			"contract", Error, "bluegreen init"},

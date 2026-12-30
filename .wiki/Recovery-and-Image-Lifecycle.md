@@ -15,7 +15,7 @@ stateDiagram-v2
 
 Each retained application release is identified by its immutable OCI references, bundle digest, lifecycle fingerprint and, when applicable, private secret snapshot. The engine verifies retained identity before using it. A route file that happens to match the desired content does not prove that the live Caddy configuration accepted it.
 
-The active and previous slot retain their own Compose bundles. An older installation without authenticated bundles must undergo explicit migration rather than reconstructing history from the current mutable files.
+The active and previous slot retain their own Compose bundles, including the version of the project contract covered by the bundle digest. Recovery and automatic secret reconciliation verify the committed release identity before interpreting a historical contract; an incoming local directory or archive cannot select historical validation. An older installation without authenticated bundles must undergo explicit migration rather than reconstructing history from the current mutable files.
 
 ## Two slots and rollback
 

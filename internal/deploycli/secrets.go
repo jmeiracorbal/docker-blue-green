@@ -82,6 +82,7 @@ func addSecretReference(args []string,out io.Writer) error {
     if flags.NArg()!=0{return errors.New("usage: bluegreen secrets add --service SERVICE --name NAME [--path PATH --field FIELD] [--dir PATH]")}
     edit,err:=config.ReadProjectEdit(*dir);if err!=nil{return err}
     cfg:=edit.Document
+    if err:=cfg.RequireCurrentVersion();err!=nil{return err}
     if err:=matchProject(cfg,*project);err!=nil{return err}
     if cfg.OpenBao==nil{return errors.New("connect to the server before adding references")}
     if (*path=="")!=(*field==""){return errors.New("provide both --path and --field or omit both to choose interactively")}
@@ -172,6 +173,7 @@ func planSecrets(args []string,out io.Writer)error{
     if err:=flags.Parse(args);err!=nil{return err}
     if flags.NArg()!=0{return errors.New("usage: bluegreen secrets plan [--dir PATH]")}
     cfg,err:=config.Load(*dir);if err!=nil{return err}
+    if err:=cfg.RequireCurrentVersion();err!=nil{return err}
     if err:=cfg.Validate(true);err!=nil{return err}
     if err:=cfg.ValidateApplicationServices(*dir);err!=nil{return err}
     if err:=cfg.ValidateInfrastructureServices(*dir);err!=nil{return err}

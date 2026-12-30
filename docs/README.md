@@ -102,6 +102,8 @@ The generated application Compose attaches the exposed service to the external `
 
 For SSH deployment, configure the verified host, user, port and SSH `known_hosts` **public** host key using `bluegreen configure --deploy-host ... --deploy-user ... --deploy-port ... --deploy-known-hosts ...`. Do not add private keys to the repository.
 
+New releases use contract `version: 2`. Run the updated client's `bluegreen configure` to explicitly update an existing project and reconcile its managed workflow pins. The edit is validated before persistence: built infrastructure services must declare their release image variable. A retained version 1 bundle is not rewritten or accepted as a new release. Local and remote deployments enforce the same current admission rule.
+
 ## 4. Prepare GitHub Actions and branch protection
 
 `bluegreen init` creates `.github/workflows/blue-green.yml` and `.github/workflows/release.yml` automatically. It also generates `.github/blue-green.env` with **synthetic, non-secret values** used to validate Compose in CI. Review and commit these generated files with the deployment contract.

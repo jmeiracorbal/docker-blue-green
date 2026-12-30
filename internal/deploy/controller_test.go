@@ -82,7 +82,7 @@ func testRoot(t *testing.T) string {
             t.Fatal(err)
         }
 	}
-    cfg := config.Document{Version:1,Project:"demo",Routes:[]config.Route{{Host:"api.example.com",Service:"api",Port:8000}}}
+    cfg := config.Document{Version:config.CurrentVersion,Project:"demo",Routes:[]config.Route{{Host:"api.example.com",Service:"api",Port:8000}}}
     if err := testfixture.WriteDocument(root,cfg); err != nil {t.Fatal(err)}
 	return root
 }
@@ -267,7 +267,7 @@ func TestTwoProjectsShareOneEdgeAndPreserveIndependentRoutes(t *testing.T){
     create:=func(project,host string)(Controller,Release){
         root:=filepath.Join(parent,project)
         if err:=os.MkdirAll(filepath.Join(root,"deploy"),0755);err!=nil{t.Fatal(err)}
-        cfg:=config.Document{Version:1,Project:project}
+        cfg:=config.Document{Version:config.CurrentVersion,Project:project}
         if err:=testfixture.WriteDocument(root,cfg);err!=nil{t.Fatal(err)}
         doc:="name: \"${PROJECT_NAME}-${DEPLOYMENT_SLOT}\"\nservices:\n  api:\n    image: ${API_IMAGE}\n    healthcheck:\n      test: [\"CMD\", \"true\"]\n    networks:\n      edge:\n        aliases: [\"${PROJECT_NAME}-${DEPLOYMENT_SLOT}-api\"]\nnetworks:\n  edge:\n    external: true\n    name: ${DEPLOY_NETWORK}\n"
         path:=filepath.Join(root,"deploy","compose.yml")

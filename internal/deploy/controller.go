@@ -338,19 +338,16 @@ func otherSlot(active string) string {
 	}
 	return "blue"
 }
-// validateReleaseContract is shared by deployment and explicit historical adoption.
-// A retained release (committed earlier, or re-read by automatic
-// reconciliation) is not judged by infrastructure rules introduced after it.
-func validateReleaseContract(sourceRoot string, r Release, retained bool) (config.Document, error) {
+// validateReleaseContract applies the invariants of the declared contract.
+// New deployment admission separately requires the current version; retained
+// and explicitly adopted releases first prove their immutable identity.
+func validateReleaseContract(sourceRoot string, r Release) (config.Document, error) {
     cfg, err := config.Load(sourceRoot)
     if err != nil { return config.Document{}, err }
     if err := cfg.Validate(true); err != nil { return config.Document{}, err }
     if err := cfg.ValidateApplicationServices(sourceRoot); err != nil { return config.Document{}, err }
-    infrastructure,images:=cfg.ValidateInfrastructureServices,cfg.ValidateReleaseImages
-    if retained{infrastructure,images=cfg.ValidateRetainedInfrastructureServices,cfg.ValidateRetainedReleaseImages}
-    if err := infrastructure(sourceRoot);err!=nil{return config.Document{}, err}
     if err := cfg.ValidateSlotIsolation(sourceRoot);err!=nil{return config.Document{}, err}
-    if err := images(sourceRoot,r.Images);err!=nil{return config.Document{}, err}
+    if err := cfg.ValidateReleaseImages(sourceRoot,r.Images);err!=nil{return config.Document{}, err}
     if err := cfg.ValidateLifecycleServices(r.Images);err!=nil{return config.Document{}, err}
     if cfg.Project != r.Project { return config.Document{}, errors.New("release project differs from deploy/bluegreen.yml") }
     if len(cfg.Routes) != len(r.Routes) { return config.Document{}, errors.New("release routes differ from deploy/bluegreen.yml") }
@@ -415,8 +412,12 @@ func (c Controller) deploy(ctx context.Context, r Release, incoming *archiveInpu
 		bundleID = incoming.digest
 		sourceRoot = prepared
 	case c.Automatic:
-		bundleID = s.ActiveBundle
-		sourceRoot, err = bundleDirectory(root, bundleID)
+		active := s.active(r.Project)
+		if active.Release.Version == "" || hash(r) != hash(active.Release) {
+			return errors.New("automatic reconciliation requires the exact committed release")
+		}
+		bundleID = active.Bundle
+		sourceRoot, err = retainedSlotRoot(root, active)
 		if err != nil { return err }
 	default:
 		prepared, bundleID, err = prepareDeploymentBundle(root, root, "")
@@ -430,7 +431,10 @@ func (c Controller) deploy(ctx context.Context, r Release, incoming *archiveInpu
 			}
 		}()
 	}
-	cfg, err := validateReleaseContract(sourceRoot, r, incoming == nil)
+	cfg, err := validateReleaseContract(sourceRoot, r)
+	if err == nil && !c.Automatic {
+		err = cfg.RequireCurrentVersion()
+	}
 	if err != nil {
 		if incoming != nil {
 			return safeFailure(ctx, "preflight", "release_contract", "configuration", "received project contract differs from the release manifest or is invalid", err)
