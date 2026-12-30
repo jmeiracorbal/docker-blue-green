@@ -124,7 +124,7 @@ To actually prevent merging when checks fail, configure a GitHub branch ruleset 
 
 ### Git submodules
 
-If a build context lives in a Git submodule, set `submodules: true` on the calls to `validate-consumer.yml`, `publish-images.yml` and `deploy-remote.yml`. Nested submodules are not checked out. For a private submodule, pass a `CHECKOUT_TOKEN` secret with read access to both the project and the submodule repository.
+If a build context lives in a Git submodule, set `submodules: true` on the calls to `validate-consumer.yml`, `publish-images.yml` and `deploy-remote.yml`. Nested submodules are not checked out. For a private submodule, pass a `GIT_SUBMODULE_PULL_TOKEN` secret with read access to both the project and the submodule repository.
 
 ### Optional OpenBao application secrets
 

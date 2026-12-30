@@ -124,7 +124,7 @@ Para bloquear una fusión por un error, el responsable del repositorio debe conf
 
 ### Submódulos de Git
 
-Si un contexto de build está en un submódulo de Git, define `submodules: true` en las llamadas a `validate-consumer.yml`, `publish-images.yml` y `deploy-remote.yml`. Los submódulos anidados no se descargan. Si el submódulo es privado, pasa un secret `CHECKOUT_TOKEN` con lectura sobre el proyecto y sobre el repositorio del submódulo.
+Si un contexto de build está en un submódulo de Git, define `submodules: true` en las llamadas a `validate-consumer.yml`, `publish-images.yml` y `deploy-remote.yml`. Los submódulos anidados no se descargan. Si el submódulo es privado, pasa un secret `GIT_SUBMODULE_PULL_TOKEN` con lectura sobre el proyecto y sobre el repositorio del submódulo.
 
 ### Secretos de aplicación opcionales mediante OpenBao
 

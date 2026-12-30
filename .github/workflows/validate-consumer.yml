@@ -22,7 +22,7 @@ on:
         type: string
         default: '["ubuntu-latest"]'
     secrets:
-      CHECKOUT_TOKEN:
+      GIT_SUBMODULE_PULL_TOKEN:
         description: Token with read access to the project and its private submodules
         required: false
 
@@ -37,7 +37,7 @@ jobs:
         with:
           persist-credentials: false
           submodules: ${{ inputs.submodules }}
-          token: ${{ secrets.CHECKOUT_TOKEN || github.token }}
+          token: ${{ secrets.GIT_SUBMODULE_PULL_TOKEN || github.token }}
 
       - uses: actions/setup-go@v5
         with:
