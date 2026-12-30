@@ -122,6 +122,10 @@ To actually prevent merging when checks fail, configure a GitHub branch ruleset 
 
 `OpenBao` is separate: PR validation checks the *declared references* but never reads or provisions real KV values. Live OpenBao availability is checked in the trusted deployment environment using `bluegreen secrets check`.
 
+### Git submodules
+
+If a build context lives in a Git submodule, set `submodules: true` on the calls to `validate-consumer.yml`, `publish-images.yml` and `deploy-remote.yml`. Nested submodules are not checked out. For a private submodule, pass a `CHECKOUT_TOKEN` secret with read access to both the project and the submodule repository.
+
 ### Optional OpenBao application secrets
 
 The server installer provisions managed OpenBao by default, or enrolls an external instance. Application secret consumption is opt-in. The server is provisioned first; the administrator invites the project, the developer connects and declares dotenv references before the PR, and seeds values locally after merge. See the [onboarding guide](getting-started.md) and [secrets lifecycle](secrets.md) for the complete flow, environment/file delivery, rotation and rollback. GitHub repository secrets are separate.
