@@ -6,7 +6,7 @@ on:
     paths:
       - '.wiki/**'
       - '.github/workflows/wiki.yml'
-      - 'scripts/wiki/**'
+      - '.github/workflows/wiki/**'
   push:
     branches: [main]
   workflow_dispatch:
@@ -25,9 +25,9 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - run: go test ./scripts/wiki
-      - run: go run ./scripts/wiki .wiki
-      - run: bash -n scripts/wiki/publish.sh
+      - run: go test ./.github/workflows/wiki/scripts
+      - run: go run ./.github/workflows/wiki/scripts .wiki
+      - run: bash -n .github/workflows/wiki/scripts/publish.sh
 
   publish:
     needs: validate
@@ -48,9 +48,9 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - run: go test ./scripts/wiki
-      - run: go run ./scripts/wiki .wiki
+      - run: go test ./.github/workflows/wiki/scripts
+      - run: go run ./.github/workflows/wiki/scripts .wiki
       - name: Publish reviewed wiki pages
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash scripts/wiki/publish.sh
+        run: bash .github/workflows/wiki/scripts/publish.sh
