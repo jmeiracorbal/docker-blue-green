@@ -11,7 +11,7 @@ func validatePullEvidence(inventory *imageInventory,p *transition)error{
     if p.Operation!=operationDeploy||inventory==nil{return errors.New("image pull evidence requires a managed deployment")}
     if err:=validateImageReferences(p.PullIntent);err!=nil{return err}
     if err:=validateImageReferences(p.AcquiredImages);err!=nil{return err}
-    refs,err:=releaseReferences(p.Target.Release)
+    refs,err:=releaseReferences(p.Target)
     if err!=nil{return err}
     declared:=map[string]bool{}
     for _,ref:=range refs{declared[ref]=true}
@@ -27,8 +27,8 @@ func validatePullEvidence(inventory *imageInventory,p *transition)error{
 // before invoking Compose. An abandoned release may own those references only
 // after their actual presence is observed. A pre-existing image is not owned
 // merely because it was named by an unsuccessful release.
-func (c Controller) pullReleaseImages(ctx context.Context,root,dir string,s *State,compose string,r Release,scope runtimeScope,services []string)error{
-    if s.Pending==nil||s.Pending.Operation!=operationDeploy||len(s.Pending.PullIntent)!=0||len(services)==0{
+func (c Controller) pullReleaseImages(ctx context.Context,root,dir string,s *State,compose string,r Release,scope runtimeScope,targets map[string]runtimeTarget)error{
+    if s.Pending==nil||s.Pending.Operation!=operationDeploy||len(s.Pending.PullIntent)!=0||len(targets)==0{
         return errors.New("invalid image pull transaction")
     }
     if err:=s.verifyImageDaemon(c.daemonID);err!=nil{return err}
@@ -36,8 +36,8 @@ func (c Controller) pullReleaseImages(ctx context.Context,root,dir string,s *Sta
     before,err:=c.listLocalImages(ctx,root,env)
     if err!=nil{return err}
     absent:=map[string]bool{}
-    for _,service:=range services{
-        key,_,err:=parseImageReference(r.Images[service])
+    for _,target:=range targets{
+        key,_,err:=parseImageReference(target.reference)
         if err!=nil{return err}
         if _,present:=before[key];!present{absent[key]=true}
     }
@@ -46,15 +46,15 @@ func (c Controller) pullReleaseImages(ctx context.Context,root,dir string,s *Sta
     if len(s.Pending.PullIntent)>0{
         if err:=saveState(dir,*s);err!=nil{return err}
     }
-    pullErr:=c.run(ctx,root,compose,r,scope.slot,append([]string{"pull"},services...)...)
+    pullErr:=c.run(ctx,root,compose,r,scope.slot,append([]string{"pull","--policy","missing"},sortedKeys(targets)...)...)
     // Also observe a partial pull. Cancellation or an unavailable daemon
     // leaves the durable intent intact for explicit recovery.
     if err:=errors.Join(pullErr,c.observePull(ctx,root,dir,s));err!=nil{return err}
     // A successful Compose command is not evidence that every declared image
     // is locally available. Fail before startup rather than implicitly pulling
     // a missing release image outside the acquisition transaction.
-    for _,service:=range services{
-        if _,err:=c.localImageID(ctx,root,r,scope,service,r.Images[service]);err!=nil{return err}
+    for _,service:=range sortedKeys(targets){
+        if _,err:=c.localImageID(ctx,root,r,scope,service,targets[service].reference);err!=nil{return err}
     }
     return nil
 }

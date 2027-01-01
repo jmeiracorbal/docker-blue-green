@@ -121,9 +121,11 @@ func (c Controller) preflightRemote(ctx context.Context, root, source string, r 
 	return c.checkResolvedCompose(ctx, root, source, app, r, slot, p, model, provided)
 }
 
-func (c Controller) resolveComposeModel(ctx context.Context, root, compose string, r Release, slot, phase string) (resolvedCompose, error) {
+func (c Controller) resolveComposeModel(ctx context.Context, root, compose string, r Release, slot, phase string,options ...string) (resolvedCompose, error) {
 	var model resolvedCompose
-	raw, err := c.Runner.Output(ctx, root, c.environment(r, slot), "docker", c.composeArgs(compose, "config", "--format", "json")...)
+	args:=append([]string{"config"},options...)
+	args=append(args,"--format","json")
+	raw, err := c.Runner.Output(ctx, root, c.environment(r, slot), "docker", c.composeArgs(compose,args...)...)
 	if err != nil {
 		return model, safeFailure(ctx, phase, "compose_config", "configuration", "Compose could not resolve the configuration", err)
 	}

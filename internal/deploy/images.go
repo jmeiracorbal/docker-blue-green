@@ -70,19 +70,21 @@ func (s *State) inventory(project,daemonID string)(*imageInventory,error){
     return s.ImageInventory,nil
 }
 
-func releaseReferences(r Release)([]string,error){
+func releaseReferences(record slotRecord)([]string,error){
     refs:=map[string]bool{}
-    for _,ref:=range r.Images{
-        key,_,err:=parseImageReference(ref)
-        if err!=nil{return nil,err}
-        refs[key]=true
+    for _,images:=range []map[string]string{record.Release.Images,record.ExternalImages}{
+        for _,ref:=range images{
+            key,_,err:=parseImageReference(ref)
+            if err!=nil{return nil,err}
+            refs[key]=true
+        }
     }
     return sortedKeys(refs),nil
 }
 
 // Secret revisions and slot changes do not create new image generations.
 func generationIdentity(record slotRecord)string{
-    return bundleReleaseHash(hash(record.Release),record.Bundle)
+    return deploymentIdentity(record.Release,"",record.Bundle,record.ExternalImages)
 }
 
 func (s *State) rememberEvictedGeneration(project,daemonID string)error{
@@ -90,7 +92,7 @@ func (s *State) rememberEvictedGeneration(project,daemonID string)error{
     if err!=nil{return err}
     previous:=s.previous(project)
     if previous.Release.Version==""{return nil}
-    refs,err:=releaseReferences(previous.Release)
+    refs,err:=releaseReferences(previous)
     if err!=nil{return err}
     generation:=imageGeneration{generationIdentity(previous),refs}
     history:=[]imageGeneration{generation}
@@ -120,7 +122,7 @@ func (s *State) applyImageRetention(project string,retain int)error{
     for _,record:=range []slotRecord{s.active(project),s.previous(project)}{
         if record.Release.Version!=""{
             slots[generationIdentity(record)]=true
-            refs,err:=releaseReferences(record.Release)
+            refs,err:=releaseReferences(record)
             if err!=nil{return err}
             for _,ref:=range refs{keep[ref]=true}
         }
@@ -235,20 +237,22 @@ func (p *imageProject) verifyAndTrim(daemonID string)error{
     return saveState(filepath.Join(p.root,".bluegreen"),*s)
 }
 
-func (p imageProject) protectedImages()[]string{
+func (p imageProject) protectedImages()([]string,error){
     set:=map[string]bool{}
     s:=p.state
     records:=[]slotRecord{s.active(p.project),s.previous(p.project)}
     if s.Pending!=nil{records=append(records,s.Pending.Target)}
     for _,record:=range records{
-        for _,ref:=range record.Release.Images{set[ref]=true}
+        refs,err:=releaseReferences(record)
+        if err!=nil{return nil,err}
+        for _,ref:=range refs{set[ref]=true}
     }
     if s.ImageInventory!=nil{
         for _,generation:=range s.ImageInventory.History{
             for _,ref:=range generation.Images{set[ref]=true}
         }
     }
-    return sortedKeys(set)
+    return sortedKeys(set),nil
 }
 
 func (c Controller) listLocalImages(ctx context.Context,root string,env []string)(map[string]string,error){
@@ -296,7 +300,9 @@ func (c Controller) reconcileImages(ctx context.Context,root string,s State,proj
     protected:=map[string]bool{}
     candidates:=map[string]bool{}
     for _,p:=range projects{
-        for _,ref:=range p.protectedImages(){protected[ref]=true}
+        refs,err:=p.protectedImages()
+        if err!=nil{return err}
+        for _,ref:=range refs{protected[ref]=true}
         if p.state.Pending==nil&&p.state.ImageInventory!=nil{
             for _,ref:=range p.state.ImageInventory.Candidates{candidates[ref]=true}
         }

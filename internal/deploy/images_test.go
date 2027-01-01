@@ -2,6 +2,7 @@ package deploy
 
 import (
     "context"
+    "encoding/json"
     "errors"
     "fmt"
     "os"
@@ -57,8 +58,15 @@ func (r *imageRunner) Run(ctx context.Context,dir string,env []string,bin string
             if arg!="pull"{continue}
             values:=map[string]string{}
             for _,entry:=range env{key,value,ok:=strings.Cut(entry,"=");if ok{values[key]=value}}
-            for _,service:=range args[i+1:]{
-                if ref:=values[strings.ToUpper(strings.ReplaceAll(service,"-","_"))+"_IMAGE"];ref!=""{r.add(ref)}
+            if i+2>=len(args)||args[i+1]!="--policy"||args[i+2]!="missing"{return errors.New("pull must use explicit missing policy")}
+            raw,err:=fakeResolvedCompose(args,values)
+            if err!=nil{return err}
+            var model resolvedCompose
+            if err:=json.Unmarshal([]byte(raw),&model);err!=nil{return err}
+            for _,service:=range args[i+3:]{
+                ref:=model.Services[service].Image
+                if ref==""{return errors.New("service has no acquired image")}
+                r.add(ref)
             }
             break
         }
@@ -310,7 +318,7 @@ func TestAbandonedReleaseDoesNotOwnPreexistingOrUnpulledImages(t *testing.T){
             failed:=releaseWithDigest("v2","2")
             if preexisting{runner.add(failed.Images["api"])}
             // Fail the pull itself, so no reference was acquired by this release.
-            runner.failOn="deploy/compose.yml pull api"
+            runner.failOn="deploy/compose.yml pull --policy missing api"
             if err:=c.Deploy(context.Background(),failed);err==nil{t.Fatal("expected failure")}
             pending:=readTestState(t,root).Pending
             if len(pending.AcquiredImages)!=0||len(pending.PullIntent)!=0{t.Fatal("unobserved acquisition was recorded")}
@@ -329,7 +337,7 @@ func TestInterruptedPullRequiresObservedExactReference(t *testing.T){
     c:=Controller{Root:root,Runner:runner}
     deployImageVersion(t,c,runner,"v1","1")
     failed:=releaseWithDigest("v2","2")
-    runner.failOn="deploy/compose.yml pull api"
+    runner.failOn="deploy/compose.yml pull --policy missing api"
     if err:=c.Deploy(context.Background(),failed);err==nil{t.Fatal("expected failure")}
     state:=readTestState(t,root)
     // Model an interruption after the durable intent and before observation.
@@ -372,4 +380,97 @@ func TestInventoryCannotMoveToAnotherDaemon(t *testing.T){
     runner.calls=nil
     if err:=c.Deploy(context.Background(),releaseWithDigest("v2","2"));err==nil{t.Fatal("accepted foreign inventory")}
     if len(runner.calls)!=0{t.Fatal("foreign daemon inventory reached deployment")}
+}
+
+
+func TestExternalInfrastructureSharesReleaseGenerationRetention(t *testing.T){
+    for _,retain:=range []int{0,1,2}{
+        t.Run(fmt.Sprint(retain),func(t *testing.T){
+            root:=testRoot(t)
+            if retain!=0{setImageRetention(t,root,retain)}
+            runner:=newImageRunner()
+            c:=Controller{Root:root,Runner:runner}
+            var external []string
+            for n:=1;n<=4;n++{
+                image:=fmt.Sprintf("postgres:%d-alpine",15+n)
+                compose:="name: \"${PROJECT_NAME}-infrastructure\"\nservices:\n  database:\n    image: "+image+"\n"
+                if err:=os.WriteFile(filepath.Join(root,"deploy","infrastructure","compose.yml"),[]byte(compose),0644);err!=nil{t.Fatal(err)}
+                r:=deployImageVersion(t,c,runner,fmt.Sprintf("v%d",n),fmt.Sprint(n))
+                state:=readTestState(t,root)
+                expected,err:=fakeRegistryImage(image)
+                if err!=nil{t.Fatal(err)}
+                if state.ActiveExternalImages["database"]!=expected{t.Fatalf("external image missing from committed identity: %+v",state.ActiveExternalImages)}
+                if _,ok:=runner.local[expected];!ok{t.Fatal("external image was not acquired")}
+                if _,err:=retainedSlotRoot(root,state.active(r.Project));err!=nil{t.Fatal(err)}
+                if _,err:=os.Stat(filepath.Join(root,".bluegreen",infrastructureImageLockName));!os.IsNotExist(err){t.Fatal("native image lock survived committed cleanup")}
+                external=append(external,expected)
+            }
+            if len(runner.local)!=2*(2+retain){t.Fatalf("incorrect combined image retention: %v",runner.local)}
+            for i,ref:=range external{
+                _,ok:=runner.local[ref]
+                if ok!=(i>=2-retain){t.Fatalf("incorrect external generation retention: %s",ref)}
+            }
+            state:=readTestState(t,root)
+            if len(state.ImageInventory.History)!=retain{t.Fatal("external images created separate historical generations")}
+            if err:=c.Rollback(context.Background(),"demo");err!=nil{t.Fatal(err)}
+            if len(runner.local)!=2*(2+retain){t.Fatal("rollback changed combined image retention")}
+        })
+    }
+}
+
+func TestExternalImageEvidenceIsBoundToCommittedIdentity(t *testing.T){
+    root:=testRoot(t)
+    compose:="name: \"${PROJECT_NAME}-infrastructure\"\nservices:\n  database:\n    image: postgres:17-alpine\n"
+    if err:=os.WriteFile(filepath.Join(root,"deploy","infrastructure","compose.yml"),[]byte(compose),0644);err!=nil{t.Fatal(err)}
+    runner:=newImageRunner()
+    c:=Controller{Root:root,Runner:runner}
+    release:=deployImageVersion(t,c,runner,"v1","1")
+    state:=readTestState(t,root)
+    runner.calls=nil
+    if err:=c.Deploy(context.Background(),release);err!=nil{t.Fatal(err)}
+    if callIndex(runner.calls,"--resolve-image-digests")>=0||callIndex(runner.calls," pull --policy missing ")>=0{t.Fatal("same-release retry resolved or acquired images again")}
+    state.ActiveExternalImages["database"]="docker.io/library/postgres@sha256:"+strings.Repeat("f",64)
+    if err:=saveState(filepath.Join(root,".bluegreen"),state);err!=nil{t.Fatal(err)}
+    runner.calls=nil
+    if err:=c.Recover(context.Background(),"demo");err==nil{t.Fatal("tampered external identity was accepted")}
+    if len(removals(runner.calls))!=0{t.Fatal("removed images using tampered identity")}
+}
+
+
+func TestExternalResolutionFailureNeverFallsBackToTagPull(t *testing.T){
+    root:=testRoot(t)
+    compose:="name: \"${PROJECT_NAME}-infrastructure\"\nservices:\n  database:\n    image: postgres:17-alpine\n"
+    if err:=os.WriteFile(filepath.Join(root,"deploy","infrastructure","compose.yml"),[]byte(compose),0644);err!=nil{t.Fatal(err)}
+    runner:=&fakeRunner{failOn:"config --resolve-image-digests"}
+    c:=Controller{Root:root,Runner:runner}
+    if err:=c.Deploy(context.Background(),release("v1"));err==nil{t.Fatal("unresolved external tag was accepted")}
+    if callIndex(runner.calls," pull --policy missing ")>=0||callIndex(runner.calls,"infrastructure/compose.yml"," up ")>=0{
+        t.Fatal("unresolved external image reached acquisition or startup")
+    }
+    state:=readTestState(t,root)
+    if state.Pending!=nil||state.ActiveVersion!=""{t.Fatal("failed resolution changed committed state")}
+    if _,err:=os.Stat(filepath.Join(root,".bluegreen",infrastructureImageLockName));!os.IsNotExist(err){t.Fatal("failed resolution left an image lock")}
+}
+
+func TestInterruptedExternalAcquisitionReusesResolvedDigest(t *testing.T){
+    root:=testRoot(t)
+    compose:="name: \"${PROJECT_NAME}-infrastructure\"\nservices:\n  database:\n    image: postgres:17-alpine\n"
+    if err:=os.WriteFile(filepath.Join(root,"deploy","infrastructure","compose.yml"),[]byte(compose),0644);err!=nil{t.Fatal(err)}
+    runner:=newImageRunner()
+    c:=Controller{Root:root,Runner:runner}
+    r:=releaseWithDigest("v1","1")
+    // Fail the acquisition, rather than resolution, after the journal
+    // records its exact digest. The same release must not resolve again.
+    runner.failOn="pull --policy missing database"
+    if err:=c.Deploy(context.Background(),r);err==nil{t.Fatal("expected interrupted acquisition")}
+    state:=readTestState(t,root)
+    if state.Pending==nil{t.Fatal("missing durable acquisition intent")}
+    digest:=state.Pending.Target.ExternalImages["database"]
+    if digest==""{t.Fatal("missing resolved digest")}
+    runner.failOn="config --resolve-image-digests"
+    runner.calls=nil
+    if err:=c.Deploy(context.Background(),r);err!=nil{t.Fatal(err)}
+    if callIndex(runner.calls,"--resolve-image-digests")>=0{t.Fatal("retry re-resolved external tag")}
+    if readTestState(t,root).ActiveExternalImages["database"]!=digest{t.Fatal("retry changed the journaled digest")}
+    if _,err:=os.Stat(filepath.Join(root,".bluegreen",infrastructureImageLockName));!os.IsNotExist(err){t.Fatal("recovery left an image lock")}
 }

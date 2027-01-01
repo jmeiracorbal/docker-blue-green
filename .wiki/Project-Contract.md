@@ -52,7 +52,7 @@ retention:
   images: 0
 ```
 
-The optional nonnegative integer (explicit null is invalid) counts extra committed image generations beyond the two slots. Zero means one generation for blue and one for green when both exist, with no additional history. A positive value keeps additional committed generations, not additional rollback slots. See [Recovery and image lifecycle](Recovery-and-Image-Lifecycle). Release images must be valid digest-qualified Docker references. The engine canonicalizes them using Docker's reference parser, preserving registry identity.
+The optional nonnegative integer (explicit null is invalid) counts extra committed image generations beyond the two slots. Zero means one generation for blue and one for green when both exist, with no additional history. A positive value keeps additional committed generations, not additional rollback slots. See [Recovery and image lifecycle](Recovery-and-Image-Lifecycle). Release images must be valid digest-qualified Docker references. The engine canonicalizes them using Docker's reference parser, preserving registry identity. Each generation includes application and all project infrastructure images, including external image references resolved to immutable OCI digests before acquisition. Shared server services such as Edge are outside the project release.
 
 ## Lifecycle
 

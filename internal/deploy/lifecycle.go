@@ -49,7 +49,7 @@ func (c Controller) runLifecycleStep(
         if infra=="" { return fmt.Errorf("infrastructure Compose is missing")}
         compose,scope=infra,infrastructureScope(release)
     }
-    targets,err:=c.resolvedRuntimeTargets(ctx,root,compose,release,scope,[]string{step.Service})
+    targets,err:=c.resolvedRuntimeTargets(ctx,root,compose,release,scope,map[string]string{step.Service:release.Images[step.Service]},false)
     if err!=nil{return err}
     target:=targets[step.Service]
     before,err:=c.localImageID(ctx,root,release,scope,step.Service,target.reference)

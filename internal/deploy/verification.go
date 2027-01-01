@@ -99,16 +99,19 @@ type runtimeTarget struct {
 // resolvedRuntimeTargets verifies the effective Compose model before an
 // operation. Never use a tag, a different image, or a different project even
 // if Compose itself considers the configuration valid.
-func (c Controller) resolvedRuntimeTargets(ctx context.Context, root, compose string, release Release, scope runtimeScope, services []string) (map[string]runtimeTarget,error) {
-    targets:=make(map[string]runtimeTarget,len(services))
-    if len(services)==0{return targets,nil}
+func (c Controller) resolvedRuntimeTargets(ctx context.Context, root, compose string, release Release, scope runtimeScope, references map[string]string, complete bool) (map[string]runtimeTarget,error) {
+    targets:=make(map[string]runtimeTarget,len(references))
+    if len(references)==0{return targets,nil}
     model,err:=c.resolveComposeModel(ctx,root,compose,release,scope.slot,scope.phase)
     if err!=nil{return nil,err}
     if model.Name!=scope.project{
         return nil,fmt.Errorf("%s Compose project differs from the expected project identity",scope.phase)
     }
-    for _,service:=range services{
-        reference:=release.Images[service]
+    if complete&&len(model.Services)!=len(references){
+        return nil,fmt.Errorf("%s Compose service set differs from the declared image set",scope.phase)
+    }
+    for _,service:=range sortedKeys(references){
+        reference:=references[service]
         declared,ok:=model.Services[service]
         expected,_,referenceErr:=parseImageReference(reference)
         effective,_,effectiveErr:=parseImageReference(declared.Image)

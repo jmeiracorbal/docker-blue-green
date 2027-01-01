@@ -33,6 +33,7 @@ type historicalSlot struct {
 	revision  string
 	overlay   string
 	bundle    string
+	externalImages map[string]string
 	evidence  HistoricalBundle
 }
 
@@ -71,18 +72,18 @@ func (c Controller) Migrate(ctx context.Context, m Migration) (result error) {
 	active := historicalSlot{
 		release: Release{Project: m.Project, Version: state.ActiveVersion, Images: state.ActiveImages, Routes: state.ActiveRoutes},
 		slot: state.ActiveSlot, hash: state.ActiveHash, lifecycle: state.ActiveLifecycleHash,
-		revision: state.ActiveSecretRevision, overlay: state.ActiveSecretOverlay, bundle: state.ActiveBundle, evidence: m.Active,
+		revision: state.ActiveSecretRevision, overlay: state.ActiveSecretOverlay, bundle: state.ActiveBundle, externalImages:state.ActiveExternalImages,evidence: m.Active,
 	}
 	previous := historicalSlot{
 		release: Release{Project: m.Project, Version: state.PreviousVersion, Images: state.PreviousImages, Routes: state.PreviousRoutes},
 		slot: state.PreviousSlot, hash: state.PreviousHash, lifecycle: state.PreviousLifecycleHash,
-		revision: state.PreviousSecretRevision, overlay: state.PreviousSecretOverlay, bundle: state.PreviousBundle, evidence: m.Previous,
+		revision: state.PreviousSecretRevision, overlay: state.PreviousSecretOverlay, bundle: state.PreviousBundle, externalImages:state.PreviousExternalImages,evidence: m.Previous,
 	}
 	hasPrevious := previous.release.Version != ""
 	if !hasPrevious {
 		if previous.slot != "" || previous.hash != "" || previous.lifecycle != "" || previous.revision != "" ||
 			previous.overlay != "" || previous.bundle != "" || len(previous.release.Images) != 0 ||
-			len(previous.release.Routes) != 0 || m.Previous != (HistoricalBundle{}) {
+			len(previous.release.Routes) != 0 || len(previous.externalImages)!=0 || m.Previous != (HistoricalBundle{}) {
 			return errors.New("previous release state or evidence is incomplete")
 		}
 	} else if previous.slot == active.slot {
@@ -163,9 +164,9 @@ func (c Controller) prepareHistoricalSlot(ctx context.Context, root string, slot
 		return p, errors.New("invalid persisted secret revision")
 	}
 	oldHash := releaseHashForRevision(slot.release, slot.revision)
-	newHash := bundleReleaseHash(oldHash, e.SHA256)
+	newHash := deploymentIdentity(slot.release,slot.revision,e.SHA256,slot.externalImages)
 	if slot.bundle == "" {
-		if slot.hash != oldHash {
+		if len(slot.externalImages)!=0||slot.hash != oldHash {
 			return p, errors.New("persisted legacy release hash does not match its manifest")
 		}
 	} else {
@@ -190,6 +191,7 @@ func (c Controller) prepareHistoricalSlot(ctx context.Context, root string, slot
 	if err != nil {
 		return p, err
 	}
+	if err:=validateRetainedExternalImages(temp,cfg,slot.externalImages);err!=nil{return p,err}
 	fingerprint, err := lifecycleFingerprint(cfg.Lifecycle)
 	if err != nil {
 		return p, err

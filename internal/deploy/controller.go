@@ -52,6 +52,8 @@ type State struct {
 	PreviousRoutes  []Route           `json:"previous_routes,omitempty"`
 	ActiveImages    map[string]string `json:"active_images,omitempty"`
 	PreviousImages  map[string]string `json:"previous_images,omitempty"`
+	ActiveExternalImages map[string]string `json:"active_external_images,omitempty"`
+	PreviousExternalImages map[string]string `json:"previous_external_images,omitempty"`
 	ActiveSecretRevision string `json:"active_secret_revision,omitempty"`
 	PreviousSecretRevision string `json:"previous_secret_revision,omitempty"`
 	ActiveSecretOverlay string `json:"active_secret_overlay,omitempty"`
@@ -99,6 +101,7 @@ type Controller struct {
 	WaitTimeout time.Duration
 	SecretResolver SecretResolver
 	SecretOverlay string
+	infrastructureImageLock string
 	Automatic bool
 	ExpectedActiveHash string
 	daemonID string
@@ -221,6 +224,9 @@ func (c Controller) composeArgs(path string, args ...string) []string {
 		case "infrastructure":
 			opts=append(opts,"-f",filepath.Join(filepath.Dir(c.SecretOverlay),"infrastructure.json"))
 		}
+	}
+	if c.infrastructureImageLock!=""&&filepath.Base(filepath.Dir(path))=="infrastructure"&&filepath.Base(path)=="compose.yml"{
+		opts=append(opts,"-f",c.infrastructureImageLock)
 	}
 	return append(opts, args...)
 }
@@ -476,6 +482,12 @@ func (c Controller) deploy(ctx context.Context, r Release, incoming *archiveInpu
 	// checking the provisioned daemon and making any Docker mutation.
 	if err:=validateTransition(s,r.Project);err!=nil{return err}
 	if err:=c.verifyHost(ctx,root,s);err!=nil{return err}
+	// Reuse the authenticated pending resolution on an exact retry. Never
+	// resolve a moving tag again within an existing transaction.
+	var retryExternalImages map[string]string
+	if s.Pending!=nil&&s.Pending.Operation==operationDeploy&&s.Pending.Target.Bundle==bundleID&&hash(s.Pending.Target.Release)==hash(r){
+		retryExternalImages=s.Pending.Target.ExternalImages
+	}
 	if err := c.recoverTransition(ctx, root, dir, r.Project, &s, prepared); err != nil { return err }
 	if s.ActiveVersion != "" {
 		if _, err := retainedSlotRoot(root, s.active(r.Project)); err != nil { return err }
@@ -514,9 +526,20 @@ func (c Controller) deploy(ctx context.Context, r Release, incoming *archiveInpu
 			return errors.New("active release Compose changed; publish a new version before deployment")
 		}
 	}
+	var externalImages map[string]string
+	if s.ActiveVersion==r.Version {
+		externalImages=s.ActiveExternalImages
+	}else if len(plan.ExternalInfrastructureImages)>0 {
+		if len(retryExternalImages)>0{
+			externalImages=retryExternalImages
+		}else{
+			externalImages,err=c.resolveExternalImages(ctx,root,infra,r,plan)
+			if err!=nil{return err}
+		}
+	}
 	revision := ""
 	if snapshot != nil { revision = snapshot.revision }
-	currentHash := bundleReleaseHash(releaseHashForRevision(r,revision), bundleID)
+	currentHash := deploymentIdentity(r,revision,bundleID,externalImages)
 	if err := c.edge(root).Ensure(ctx); err != nil {
 		return fmt.Errorf("reconcile shared Edge: %w",err)
 	}
@@ -534,6 +557,10 @@ func (c Controller) deploy(ctx context.Context, r Release, incoming *archiveInpu
 		return c.reconcileImages(ctx,root,s,r.Project)
 	}
 
+	if err:=requireExternalImages(plan,externalImages);err!=nil{return err}
+	// Reconcile the single native lock artifact from a previously committed
+	// operation before preparing another one. The journal owns its contents.
+	if err:=removeInfrastructureImageLock(root);err!=nil{return err}
 	slot := otherSlot(s.ActiveSlot)
 	overlay, err := stageSecretOverlay(root, slot, snapshot)
 	if err != nil { return fmt.Errorf("stage OpenBao secrets: %w", err) }
@@ -542,38 +569,37 @@ func (c Controller) deploy(ctx context.Context, r Release, incoming *archiveInpu
 	}
 	c.SecretOverlay = overlay
 	infraScope:=infrastructureScope(r)
+	infraReferences:=selectImageReferences(r.Images,plan.InfrastructureImages)
+	for service,ref:=range externalImages{infraReferences[service]=ref}
 	persistentTargets:=map[string]runtimeTarget{}
-	if !c.Automatic && len(plan.InfrastructureImages)>0 {
-		targets,err:=c.resolvedRuntimeTargets(ctx,root,infra,r,infraScope,plan.InfrastructureImages)
-		if err!=nil{return err}
-		for _,service:=range plan.PersistentInfrastructure {
-			if target,ok:=targets[service];ok{persistentTargets[service]=target}
+	target := slotRecord{Release:r, Slot:slot, Hash:currentHash, LifecycleHash:lifecycleHash, Bundle:bundleID, SecretOverlay:overlay,ExternalImages:externalImages}
+	target.SecretRevision = revision
+	// Validate the full effective image set before invalidating the rollback
+	// slot. The native image lock is a journal-owned execution artifact.
+	var infraTargets map[string]runtimeTarget
+	if !c.Automatic {
+		if len(externalImages)>0 {
+			c.infrastructureImageLock,err=stageInfrastructureImageLock(root,externalImages)
+			if err!=nil{return err}
 		}
+		infraTargets,err=c.resolvedRuntimeTargets(ctx,root,infra,r,infraScope,infraReferences,true)
+		if err!=nil{return err}
+	}
+	if err := beginDeployment(dir, &s, target,c.daemonID); err != nil { return err }
+	for _,service:=range plan.PersistentInfrastructure {
+		if target,ok:=infraTargets[service];ok{persistentTargets[service]=target}
 	}
 	verifyInfrastructure:=func()error{
 		return c.verifyRunningContainers(ctx,root,infra,r,infraScope,persistentTargets)
 	}
-	target := slotRecord{Release:r, Slot:slot, Hash:currentHash, LifecycleHash:lifecycleHash, Bundle:bundleID, SecretOverlay:overlay}
-	target.SecretRevision = revision
-	if err := beginDeployment(dir, &s, target,c.daemonID); err != nil { return err }
 
 	// Shared infrastructure is outside application rollback; its changes
-	// are not reverted by recovery. No inactive application mutation
-	// precedes the durable transaction and previous-slot invalidation.
+	// are not reverted by recovery. All images use the same acquisition
+	// transaction and startup never pulls or builds.
 	if infra!="" && !c.Automatic {
-		// Acquire immutable release images through the durable pull transaction.
-		if len(plan.InfrastructureImages)>0 {
-			if err = c.pullReleaseImages(ctx,root,dir,&s,infra,r,infraScope,plan.InfrastructureImages); err != nil {
+		if len(infraTargets)>0 {
+			if err = c.pullReleaseImages(ctx,root,dir,&s,infra,r,infraScope,infraTargets); err != nil {
 				return fmt.Errorf("pull infrastructure images: %w", err)
-			}
-		}
-		// External infrastructure has its own declared images, not release
-		// generations. Pull only missing images explicitly, outside the
-		// release inventory. Startup must never acquire either category.
-		if len(plan.ExternalInfrastructureImages)>0 {
-			args:=append([]string{"pull","--policy","missing"},plan.ExternalInfrastructureImages...)
-			if err:=c.run(ctx,root,infra,r,"blue",args...);err!=nil{
-				return fmt.Errorf("pull external infrastructure images: %w",err)
 			}
 		}
 		// A service explicitly reclassified as one-off must not retain an
@@ -594,7 +620,10 @@ func (c Controller) deploy(ctx context.Context, r Release, incoming *archiveInpu
 	}
 	secretOnly := s.ActiveVersion == r.Version && maps.Equal(s.ActiveImages, r.Images) && s.ActiveBundle==bundleID
 	if !secretOnly {
-		if err = c.pullReleaseImages(ctx,root,dir,&s,app,r,applicationScope(r,slot),plan.ApplicationImages); err != nil {
+		scope:=applicationScope(r,slot)
+		targets,err:=c.resolvedRuntimeTargets(ctx,root,app,r,scope,selectImageReferences(r.Images,plan.ApplicationImages),true)
+		if err!=nil{return err}
+		if err = c.pullReleaseImages(ctx,root,dir,&s,app,r,scope,targets); err != nil {
 			return fmt.Errorf("pull release images: %w", err)
 		}
 	}

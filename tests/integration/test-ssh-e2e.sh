@@ -151,9 +151,6 @@ if ssh "${SSH_ARGS[@]}" "$SSH_TARGET" "$ENGINE version --require-revision 000000
   echo "Mismatched installed revision was accepted" >&2
   exit 1
 fi
-bundle_id=$("$TMP/bluegreen" bundle pack --dir "$FIXTURE" --output "$TMP/deploy.tgz")
-[[ "$bundle_id" =~ ^[0-9a-f]{64}$ ]]
-
 ssh "${SSH_ARGS[@]}" "$SSH_TARGET" "install -d -m 700 '$REMOTE_REL/.incoming'"
 # A registered project's environment names its private ingress network.
 sed 's/^DEPLOY_NETWORK=\(.*\)$/DEPLOY_NETWORK=\1-ingress-bge2e/' "$FIXTURE/.env.example" > "$TMP/project.env"
@@ -161,10 +158,24 @@ chmod 600 "$TMP/project.env"
 scp "${SCP_ARGS[@]}" "$TMP/project.env" "$SSH_TARGET:$REMOTE_REL/.env"
 # Provision through the same native server worker as a real installation.
 ssh "${SSH_ARGS[@]}" "$SSH_TARGET" "$ENGINE --internal-server-worker edge e2e@example.invalid 127.0.0.1:18080 127.0.0.1:18443"
-scp "${SCP_ARGS[@]}" "$TMP/deploy.tgz" "$SSH_TARGET:$REMOTE_REL/.incoming/"
-
 deploy_release() {
-  local version="$1" image="$2"
+  local version="$1" image="$2" external_tag bundle_id source_dir
+  # Each release carries a different external infrastructure declaration.
+  # The engine must resolve it, pull by digest and retain it with the slot.
+  case "$version" in
+    v1) external_tag=1.36.1 ;;
+    v2) external_tag=1.37.0 ;;
+    v3) external_tag=1.36.0 ;;
+    *) echo "Unexpected fixture release: $version" >&2; return 1 ;;
+  esac
+  source_dir="$TMP/bundle-$version"
+  if [[ ! -d "$source_dir" ]]; then
+    cp -a "$FIXTURE" "$source_dir"
+    sed -i "s|image: busybox:1.36.1|image: busybox:$external_tag|" "$source_dir/deploy/infrastructure/compose.yml"
+  fi
+  bundle_id=$("$TMP/bluegreen" bundle pack --dir "$source_dir" --output "$TMP/deploy-$version.tgz")
+  [[ "$bundle_id" =~ ^[0-9a-f]{64}$ ]] || return 1
+  scp "${SCP_ARGS[@]}" "$TMP/deploy-$version.tgz" "$SSH_TARGET:$REMOTE_REL/.incoming/deploy.tgz"
   jq -n --arg version "$version" --arg image "$image" --arg reader "$FILE_READER_IMAGE" --arg task "$FILE_CHECK_IMAGE" \
     '{project:"bge2e", version:$version, images:{app:$image, "file-reader":$reader, "file-check":$task}, routes:[{host:"e2e.localhost",service:"app",port:8080}]}' \
     > "$TMP/release.json"
@@ -222,10 +233,17 @@ test -n "$reader_id"
 test "$(docker inspect --format '{{.Image}}' "$reader_id")" = "$(docker image inspect --format '{{.Id}}' "$FILE_READER_IMAGE")"
 test "$(docker inspect --format '{{.State.Running}}' "$reader_id")" = true
 test -z "$(docker ps -aq --filter label=com.docker.compose.project=bge2e-infrastructure --filter label=com.docker.compose.service=file-check)"
-# External infrastructure is acquired separately and starts with pulling disabled.
+# The external OCI digest is part of the same committed generation.
+external_reference() {
+  ssh "${SSH_ARGS[@]}" "$SSH_TARGET" "cat '$REMOTE_REL/.bluegreen/state.json'" | jq -er '.active_external_images["external-cache"]'
+}
+external_v1="$(external_reference)"
+[[ "$external_v1" =~ ^docker\.io/library/busybox@sha256:[a-f0-9]{64}$ ]]
 external_id="$(docker ps -q --filter label=com.docker.compose.project=bge2e-infrastructure --filter label=com.docker.compose.service=external-cache)"
 test -n "$external_id"
-test "$(docker inspect --format '{{.Image}}' "$external_id")" = "$(docker image inspect --format '{{.Id}}' busybox:1.36.1)"
+test "$(docker inspect --format '{{.Image}}' "$external_id")" = "$(docker image inspect --format '{{.Id}}' "$external_v1")"
+bundle_id=$(ssh "${SSH_ARGS[@]}" "$SSH_TARGET" "cat '$REMOTE_REL/.bluegreen/state.json'" | jq -er .active_bundle)
+[[ "$bundle_id" =~ ^[a-f0-9]{64}$ ]]
 ssh "${SSH_ARGS[@]}" "$SSH_TARGET" \
   "cd '$REMOTE_REL' && test ! -e deploy && test \$(stat -c %a .bluegreen/bundles/$bundle_id/deploy/bundle-readable.txt) = 644 && test \$(stat -c %a .bluegreen/bundles/$bundle_id/deploy/infrastructure/copy-readable.txt) = 644"
 
@@ -235,6 +253,9 @@ assert_route v1 blue
 set_failure E2E_FAIL_BEFORE_START 0
 deploy_release v2 "$V2_IMAGE"
 assert_route v2 green
+external_v2="$(external_reference)"
+[[ "$external_v2" != "$external_v1" ]]
+docker image inspect "$external_v1" "$external_v2" >/dev/null
 
 set_failure E2E_FAIL_BEFORE_SWITCH 1
 expect_failed_hook before_switch v3 "$V3_IMAGE"
@@ -247,7 +268,14 @@ if docker image inspect "$V1_IMAGE" >/dev/null 2>&1; then
   echo "Evicted v1 digest remains after committed cleanup" >&2
   exit 1
 fi
-docker image inspect "$V2_IMAGE" "$V3_IMAGE" busybox:1.36.1 >/dev/null
+external_v3="$(external_reference)"
+[[ "$external_v3" != "$external_v1" && "$external_v3" != "$external_v2" ]]
+if docker image inspect "$external_v1" >/dev/null 2>&1; then
+  echo "Evicted external infrastructure digest remains after committed cleanup" >&2
+  exit 1
+fi
+docker image inspect "$V2_IMAGE" "$V3_IMAGE" "$external_v2" "$external_v3" >/dev/null
+ssh "${SSH_ARGS[@]}" "$SSH_TARGET" "test ! -e '$REMOTE_REL/.bluegreen/infrastructure-images.json'"
 
 ssh "${SSH_ARGS[@]}" "$SSH_TARGET" \
   "cd '$REMOTE_REL' && $ENGINE rollback --dir . --project bge2e --env-file .env"
