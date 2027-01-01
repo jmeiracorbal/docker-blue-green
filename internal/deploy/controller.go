@@ -561,10 +561,19 @@ func (c Controller) deploy(ctx context.Context, r Release, incoming *archiveInpu
 	// are not reverted by recovery. No inactive application mutation
 	// precedes the durable transaction and previous-slot invalidation.
 	if infra!="" && !c.Automatic {
-		// A service with a build is not pulled by `up`, which never builds here.
+		// Acquire immutable release images through the durable pull transaction.
 		if len(plan.InfrastructureImages)>0 {
 			if err = c.pullReleaseImages(ctx,root,dir,&s,infra,r,infraScope,plan.InfrastructureImages); err != nil {
 				return fmt.Errorf("pull infrastructure images: %w", err)
+			}
+		}
+		// External infrastructure has its own declared images, not release
+		// generations. Pull only missing images explicitly, outside the
+		// release inventory. Startup must never acquire either category.
+		if len(plan.ExternalInfrastructureImages)>0 {
+			args:=append([]string{"pull","--policy","missing"},plan.ExternalInfrastructureImages...)
+			if err:=c.run(ctx,root,infra,r,"blue",args...);err!=nil{
+				return fmt.Errorf("pull external infrastructure images: %w",err)
 			}
 		}
 		// A service explicitly reclassified as one-off must not retain an
@@ -576,7 +585,7 @@ func (c Controller) deploy(ctx context.Context, r Release, incoming *archiveInpu
 			}
 		}
 		if len(plan.PersistentInfrastructure)>0 {
-			upArgs:=append([]string{"up","-d","--no-build","--wait","--wait-timeout",strconv.Itoa(int(c.WaitTimeout.Seconds()))},plan.PersistentInfrastructure...)
+			upArgs:=append([]string{"up","-d","--no-build","--wait","--wait-timeout",strconv.Itoa(int(c.WaitTimeout.Seconds())),"--pull","never"},plan.PersistentInfrastructure...)
 			if err = c.run(ctx, root, infra, r, "blue", upArgs...); err != nil {
 				return fmt.Errorf("start project infrastructure: %w", err)
 			}

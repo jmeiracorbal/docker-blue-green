@@ -213,10 +213,11 @@ func TestInfrastructureImageRunsOnceBeforeTheNewSlotStarts(t *testing.T) {
     runner:=&fakeRunner{}
     if err:=(Controller{Root:root,Runner:runner}).Deploy(context.Background(),r);err!=nil{t.Fatal(err)}
     pull:=callIndex(runner.calls,"infrastructure/compose.yml pull migrate")
-    infra:=callIndex(runner.calls,"infrastructure/compose.yml up -d --no-build --wait --wait-timeout 120 postgres")
+    external:=callIndex(runner.calls,"infrastructure/compose.yml pull --policy missing postgres")
+    infra:=callIndex(runner.calls,"infrastructure/compose.yml up -d --no-build --wait --wait-timeout 120 --pull never postgres")
     run:=callIndex(runner.calls,"infrastructure/compose.yml run --rm --no-deps -T --pull never --entrypoint alembic migrate upgrade head")
     up:=callIndex(runner.calls,"deploy/compose.yml up -d --no-build")
-    if infra<0||pull<0||run<0||up<0||!(pull<infra&&infra<run&&run<up) {
+    if infra<0||pull<0||external<0||run<0||up<0||!(pull<external&&external<infra&&infra<run&&run<up) {
         t.Fatalf("infrastructure image must be pulled, the infrastructure started, then the step run, all before the slot: %v",runner.calls)
     }
 }
@@ -270,7 +271,9 @@ func TestInfrastructureWithoutLifecycleStartsEveryService(t *testing.T) {
     if err:=os.WriteFile(infra,[]byte("services:\n  db:\n    image: postgres:17-alpine\n  cache:\n    image: redis:7-alpine\n"),0644);err!=nil{t.Fatal(err)}
     runner:=&fakeRunner{}
     if err:=(Controller{Root:root,Runner:runner}).Deploy(context.Background(),release("v1"));err!=nil{t.Fatal(err)}
-    if callIndex(runner.calls,"infrastructure/compose.yml up -d --no-build --wait --wait-timeout 120 cache db")<0 {
+    pull:=callIndex(runner.calls,"infrastructure/compose.yml pull --policy missing cache db")
+    up:=callIndex(runner.calls,"infrastructure/compose.yml up -d --no-build --wait --wait-timeout 120 --pull never cache db")
+    if pull<0||up<=pull {
         t.Fatalf("every persistent service must start: %v",runner.calls)
     }
 }
@@ -284,7 +287,7 @@ func TestPersistentBuiltInfrastructureWithHookStillStarts(t *testing.T) {
     if err:=testfixture.WriteDocument(root,cfg);err!=nil{t.Fatal(err)}
     runner:=&fakeRunner{}
     if err:=(Controller{Root:root,Runner:runner}).Deploy(context.Background(),r);err!=nil{t.Fatal(err)}
-    up:=callIndex(runner.calls,"infrastructure/compose.yml up -d --no-build --wait --wait-timeout 120 migrate postgres")
+    up:=callIndex(runner.calls,"infrastructure/compose.yml up -d --no-build --wait --wait-timeout 120 --pull never migrate postgres")
     hook:=callIndex(runner.calls,"infrastructure/compose.yml run --rm --no-deps")
     if up<0||hook<=up||callIndex(runner.calls,"infrastructure/compose.yml rm --stop --force")>=0 {
         t.Fatalf("a hook changed the persistent mode: %v",runner.calls)
@@ -458,4 +461,21 @@ func TestAutomaticReconciliationRejectsDifferentRelease(t *testing.T) {
     runner.calls=nil
     if err:=c.Deploy(context.Background(),release("v2"));err==nil{t.Fatal("automatic reconciliation accepted an uncommitted release")}
     if len(runner.calls)!=0{t.Fatalf("uncommitted release reached Docker: %v",runner.calls)}
+}
+
+
+func TestExternalInfrastructurePullFailureBlocksStartupAndCutover(t *testing.T){
+    root:=testRoot(t)
+    r:=infrastructureMigrationFixture(t,root)
+    runner:=&fakeRunner{failOn:"pull --policy missing postgres"}
+    err:=(Controller{Root:root,Runner:runner}).Deploy(context.Background(),r)
+    if err==nil||!strings.Contains(err.Error(),"pull external infrastructure images"){t.Fatalf("expected external pull failure: %v",err)}
+    for _,command:=range []string{"infrastructure/compose.yml up ","--entrypoint alembic","deploy/compose.yml up "} {
+        if callIndex(runner.calls,command)>=0{t.Fatalf("operation executed after failed external pull: %s",command)}
+    }
+    s:=readTestState(t,root)
+    if s.ActiveVersion!=""||s.Pending==nil{t.Fatalf("failed pull lost deployment intent or committed traffic: %+v",s)}
+    for _,ref:=range append(append([]string(nil),s.Pending.PullIntent...),s.Pending.AcquiredImages...){
+        if strings.Contains(ref,"postgres"){t.Fatalf("external image entered release inventory: %s",ref)}
+    }
 }

@@ -332,6 +332,10 @@ services:
 - A changed image is a new digest and is deployed with the next release; an
   unchanged one is not recreated. The service name cannot also name an
   application service.
+- Release-managed infrastructure images are acquired through the durable release
+  pull transaction; external infrastructure images are pulled separately with
+  `--policy missing` and do not enter release retention through that operation.
+  Infrastructure starts with `--no-build --pull never`.
 - Infrastructure is started from published images only; nothing is built on the
   deployment host.
 - Infrastructure services are persistent by default, even when they have a

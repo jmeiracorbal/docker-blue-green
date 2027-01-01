@@ -222,6 +222,10 @@ test -n "$reader_id"
 test "$(docker inspect --format '{{.Image}}' "$reader_id")" = "$(docker image inspect --format '{{.Id}}' "$FILE_READER_IMAGE")"
 test "$(docker inspect --format '{{.State.Running}}' "$reader_id")" = true
 test -z "$(docker ps -aq --filter label=com.docker.compose.project=bge2e-infrastructure --filter label=com.docker.compose.service=file-check)"
+# External infrastructure is acquired separately and starts with pulling disabled.
+external_id="$(docker ps -q --filter label=com.docker.compose.project=bge2e-infrastructure --filter label=com.docker.compose.service=external-cache)"
+test -n "$external_id"
+test "$(docker inspect --format '{{.Image}}' "$external_id")" = "$(docker image inspect --format '{{.Id}}' busybox:1.36.1)"
 ssh "${SSH_ARGS[@]}" "$SSH_TARGET" \
   "cd '$REMOTE_REL' && test ! -e deploy && test \$(stat -c %a .bluegreen/bundles/$bundle_id/deploy/bundle-readable.txt) = 644 && test \$(stat -c %a .bluegreen/bundles/$bundle_id/deploy/infrastructure/copy-readable.txt) = 644"
 
@@ -243,7 +247,7 @@ if docker image inspect "$V1_IMAGE" >/dev/null 2>&1; then
   echo "Evicted v1 digest remains after committed cleanup" >&2
   exit 1
 fi
-docker image inspect "$V2_IMAGE" "$V3_IMAGE" >/dev/null
+docker image inspect "$V2_IMAGE" "$V3_IMAGE" busybox:1.36.1 >/dev/null
 
 ssh "${SSH_ARGS[@]}" "$SSH_TARGET" \
   "cd '$REMOTE_REL' && $ENGINE rollback --dir . --project bge2e --env-file .env"

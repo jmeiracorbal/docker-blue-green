@@ -16,6 +16,7 @@ import (
 type ExecutionPlan struct {
     ApplicationImages []string
     InfrastructureImages []string
+    ExternalInfrastructureImages []string
     PersistentInfrastructure []string
     OneOffInfrastructure []string
     InfrastructureHooks map[string]bool
@@ -75,8 +76,12 @@ func (cfg Document) executionPlan(app, infra []byte) (ExecutionPlan, error) {
             plan.OneOffInfrastructure = append(plan.OneOffInfrastructure,name)
         } else {
             plan.PersistentInfrastructure = append(plan.PersistentInfrastructure,name)
+            if !plan.InfrastructureHooks[name] {
+                plan.ExternalInfrastructureImages = append(plan.ExternalInfrastructureImages,name)
+            }
         }
     }
+    sort.Strings(plan.ExternalInfrastructureImages)
     sort.Strings(plan.OneOffInfrastructure)
     sort.Strings(plan.PersistentInfrastructure)
     return plan,nil

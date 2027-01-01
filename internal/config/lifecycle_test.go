@@ -105,3 +105,22 @@ func TestHistoricalLifecycleCannotDeclareNewExecutionModes(t *testing.T) {
     cfg:=Document{Version:historicalVersion,Lifecycle:&Lifecycle{OneOffServices:[]string{"task"}}}
     if err:=cfg.Validate(false);err==nil{t.Fatal("accepted new declaration in historical contract")}
 }
+
+
+func TestExecutionPlanSeparatesExternalInfrastructureImages(t *testing.T) {
+    app:=[]byte("services:\n  api:\n    image: ${API_IMAGE}\n")
+    infra:=[]byte("services:\n  db:\n    image: postgres:17-alpine\n  cache:\n    image: redis:7-alpine\n  worker:\n    build: ../..\n    image: ${WORKER_IMAGE}\n  task:\n    build: ../..\n    image: ${TASK_IMAGE}\n")
+    cfg:=Document{Version:CurrentVersion,Lifecycle:&Lifecycle{
+        OneOffServices:[]string{"task"},
+        BeforeStart:[]LifecycleStep{{Service:"task",Entrypoint:"/task",TimeoutSeconds:30}},
+    }}
+    plan,err:=cfg.executionPlan(app,infra)
+    if err!=nil{t.Fatal(err)}
+    if strings.Join(plan.ApplicationImages,",")!="api"||
+        strings.Join(plan.InfrastructureImages,",")!="task,worker"||
+        strings.Join(plan.ExternalInfrastructureImages,",")!="cache,db"||
+        strings.Join(plan.PersistentInfrastructure,",")!="cache,db,worker"||
+        strings.Join(plan.OneOffInfrastructure,",")!="task"{
+        t.Fatalf("incorrect image acquisition partition: %+v",plan)
+    }
+}
