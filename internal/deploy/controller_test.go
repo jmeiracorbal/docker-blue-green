@@ -2,11 +2,14 @@ package deploy
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 
     "github.com/jmeiracorbal/docker-blue-green/internal/config"
     "github.com/jmeiracorbal/docker-blue-green/internal/testfixture"
@@ -40,8 +43,13 @@ func (f *fakeRunner) Output(_ context.Context, _ string, env []string, bin strin
 		key, value, ok := strings.Cut(entry, "=")
 		if ok { values[key] = value }
 	}
+	if strings.HasSuffix(c,"config --format json") {
+		return fakeResolvedCompose(args,values)
+	}
 	if strings.Contains(c, "ps -q ") {
-		return "fake-container-"+args[len(args)-1], nil
+		prefix:="fake-container-"
+		if strings.Contains(c,"/infrastructure/compose.yml"){prefix="fake-infrastructure-"}
+		return prefix+args[len(args)-1], nil
 	}
 	if len(args) >= 2 && args[0] == "image" && args[1] == "ls" {
 		return f.images, nil
@@ -53,15 +61,65 @@ func (f *fakeRunner) Output(_ context.Context, _ string, env []string, bin strin
 	}
 	if strings.Contains(c, "inspect --format") {
 		service := strings.TrimPrefix(args[len(args)-1], "fake-container-")
+		project:=values["PROJECT_NAME"]+"-"+values["DEPLOYMENT_SLOT"]
+		if strings.HasPrefix(service,"fake-infrastructure-"){
+			service=strings.TrimPrefix(service,"fake-infrastructure-")
+			project=values["PROJECT_NAME"]+"-infrastructure"
+		}
 		_, id, ok := strings.Cut(values[strings.ToUpper(strings.ReplaceAll(service, "-", "_"))+"_IMAGE"], "@")
 		if !ok { return "", errors.New("missing image environment") }
 		if f.badIdentity { id = "sha256:"+strings.Repeat("f",64) }
 		health := "healthy"
 		if f.unhealthy { health = "unhealthy" }
-		return strings.Join([]string{id,values["PROJECT_NAME"]+"-"+values["DEPLOYMENT_SLOT"],service,"true",health},"\t"),nil
+		return strings.Join([]string{id,project,service,"true",health},"\t"),nil
 	}
 	return "", nil
 }
+// fakeResolvedCompose models the image and project fields returned by
+// Compose in unit tests. Real normalization is exercised by Docker CI.
+func fakeResolvedCompose(args []string,values map[string]string)(string,error){
+    var path string
+    for i,arg:=range args {
+        if arg=="-f"&&i+1<len(args){path=args[i+1];break}
+    }
+    raw,err:=os.ReadFile(path)
+    if err!=nil{return "",err}
+    var declared struct{
+        Name string `yaml:"name"`
+        Services map[string]struct{
+            Image string `yaml:"image"`
+            Healthcheck *struct{
+                Disable bool `yaml:"disable"`
+                Test yaml.Node `yaml:"test"`
+            } `yaml:"healthcheck"`
+        } `yaml:"services"`
+    }
+    if err:=yaml.Unmarshal(raw,&declared);err!=nil{return "",err}
+    expand:=func(value string)string{
+        return os.Expand(value,func(key string)string{
+            name,_,_:=strings.Cut(key,":")
+            return values[name]
+        })
+    }
+    model:=resolvedCompose{Name:expand(declared.Name),Services:map[string]resolvedService{}}
+    for name,svc:=range declared.Services{
+        resolved:=resolvedService{Image:expand(svc.Image)}
+        if svc.Healthcheck!=nil{
+            h:=&resolvedHealthcheck{Disable:svc.Healthcheck.Disable}
+            switch svc.Healthcheck.Test.Kind{
+            case yaml.SequenceNode:
+                if err:=svc.Healthcheck.Test.Decode(&h.Test);err!=nil{return "",err}
+            case yaml.ScalarNode:
+                h.Test=[]string{svc.Healthcheck.Test.Value}
+            }
+            resolved.Healthcheck=h
+        }
+        model.Services[name]=resolved
+    }
+    out,err:=json.Marshal(model)
+    return string(out),err
+}
+
 func testRoot(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()

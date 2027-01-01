@@ -516,11 +516,23 @@ func (c Controller) deploy(ctx context.Context, r Release, incoming *archiveInpu
 	if c.Automatic && snapshot!=nil && snapshot.hasInfrastructureEnvironment() {
 		if err:=checkAutomaticInfrastructureEnvironment(s.ActiveSecretOverlay,overlay);err!=nil{return err}
 	}
+	c.SecretOverlay = overlay
+	infraScope:=infrastructureScope(r)
+	persistentTargets:=map[string]runtimeTarget{}
+	if !c.Automatic && len(plan.InfrastructureImages)>0 {
+		targets,err:=c.resolvedRuntimeTargets(ctx,root,infra,r,infraScope,plan.InfrastructureImages)
+		if err!=nil{return err}
+		for _,service:=range plan.PersistentInfrastructure {
+			if target,ok:=targets[service];ok{persistentTargets[service]=target}
+		}
+	}
+	verifyInfrastructure:=func()error{
+		return c.verifyRunningContainers(ctx,root,infra,r,infraScope,persistentTargets)
+	}
 	target := slotRecord{Release:r, Slot:slot, Hash:currentHash, LifecycleHash:lifecycleHash, Bundle:bundleID, SecretOverlay:overlay}
 	target.SecretRevision = revision
 	if err := beginDeployment(dir, &s, target); err != nil { return err }
 
-	c.SecretOverlay = overlay
 	// Shared infrastructure is outside application rollback; its changes
 	// are not reverted by recovery. No inactive application mutation
 	// precedes the durable transaction and previous-slot invalidation.
@@ -545,6 +557,7 @@ func (c Controller) deploy(ctx context.Context, r Release, incoming *archiveInpu
 				return fmt.Errorf("start project infrastructure: %w", err)
 			}
 		}
+		if err:=verifyInfrastructure();err!=nil{return fmt.Errorf("validate shared infrastructure: %w",err)}
 	}
 	secretOnly := s.ActiveVersion == r.Version && maps.Equal(s.ActiveImages, r.Images) && s.ActiveBundle==bundleID
 	if !secretOnly {
@@ -554,20 +567,27 @@ func (c Controller) deploy(ctx context.Context, r Release, incoming *archiveInpu
 	}
 	if cfg.Lifecycle!=nil && !c.Automatic && !secretOnly {
 		if err=c.runLifecycle(ctx,root,app,infra,plan.InfrastructureHooks,r,slot,"before_start",cfg.Lifecycle.BeforeStart);err!=nil{return err}
+		if len(cfg.Lifecycle.BeforeStart)>0 {
+			if err:=verifyInfrastructure();err!=nil{return fmt.Errorf("validate shared infrastructure after before_start: %w",err)}
+		}
 	}
 	upArgs := []string{"up", "-d", "--no-build", "--wait", "--wait-timeout", strconv.Itoa(int(c.WaitTimeout.Seconds())), "--remove-orphans"}
 	if secretOnly { upArgs = append(upArgs, "--pull", "never", "--force-recreate") }
 	if err = c.run(ctx, root, app, r, slot, upArgs...); err != nil {
 		return fmt.Errorf("start inactive slot: %w", err)
 	}
-	if err = c.verifyReleaseContainers(ctx, root, app, r, slot, overlay); err != nil {
+	if err = c.verifyApplicationContainers(ctx, root, app, r, slot, overlay); err != nil {
 		return fmt.Errorf("validate inactive slot: %w", err)
 	}
+	if err:=verifyInfrastructure();err!=nil{return fmt.Errorf("validate shared infrastructure before cutover: %w",err)}
 	if cfg.Lifecycle!=nil && !c.Automatic {
 		if err=c.runLifecycle(ctx,root,app,infra,plan.InfrastructureHooks,r,slot,"before_switch",cfg.Lifecycle.BeforeSwitch);err!=nil{return err}
 		// Recheck after the last lifecycle hook, before switching.
-		if err = c.verifyReleaseContainers(ctx, root, app, r, slot, overlay); err != nil {
-			return fmt.Errorf("validate inactive slot: %w", err)
+		if len(cfg.Lifecycle.BeforeSwitch)>0 {
+			if err = c.verifyApplicationContainers(ctx, root, app, r, slot, overlay); err != nil {
+				return fmt.Errorf("validate inactive slot: %w", err)
+			}
+			if err:=verifyInfrastructure();err!=nil{return fmt.Errorf("validate shared infrastructure after before_switch: %w",err)}
 		}
 	}
 	return c.switchTransition(ctx, root, dir, s, r.Project)
@@ -596,7 +616,7 @@ func (c Controller) Rollback(ctx context.Context, project string) error {
 	}
 	source, err := retainedSlotRoot(root, previous)
 	if err != nil { return err }
-	if err := c.verifyReleaseContainers(ctx, root, filepath.Join(source,"deploy","compose.yml"), previous.Release, previous.Slot, previous.SecretOverlay); err != nil {
+	if err := c.verifyApplicationContainers(ctx, root, filepath.Join(source,"deploy","compose.yml"), previous.Release, previous.Slot, previous.SecretOverlay); err != nil {
 		return fmt.Errorf("previous release cannot safely receive traffic: %w", err)
 	}
 	if err = c.edge(root).Ensure(ctx); err != nil { return err }

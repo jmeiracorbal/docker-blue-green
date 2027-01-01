@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -78,55 +77,112 @@ func retainedEnvironment(path string)(map[string]retainedService,error){
 	return doc.Services,nil
 }
 
-// Only read-only Compose ps and Docker inspect calls are permitted here.
-// Every transition and migration verifies the expected slot, service identity,
-// local immutable OCI image ID, running state and health.
-func (c Controller) verifyReleaseContainers(ctx context.Context, root, compose string, release Release, slot, overlay string) error {
-	c.SecretOverlay = overlay
-	// Built infrastructure services are in the release but not in this Compose.
-	declared, err := composeServices(compose)
-	if err != nil {
-		return err
-	}
-	services := make([]string, 0, len(release.Images))
-	for service := range release.Images {
-		if declared[service] {
-			services = append(services, service)
-		}
-	}
-	sort.Strings(services)
-	const inspection = "{{.Image}}\t{{index .Config.Labels \"com.docker.compose.project\"}}\t{{index .Config.Labels \"com.docker.compose.service\"}}\t{{.State.Running}}\t{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}"
-	for _, service := range services {
-		ids, err := c.output(ctx, root, compose, release, slot, "ps", "-q", service)
-		if err != nil {
-			return err
-		}
-		if strings.TrimSpace(ids) == "" {
-			return fmt.Errorf("service %s is not running", service)
-		}
-		imageID, err := c.Runner.Output(ctx, root, c.environment(release, slot), "docker", "image", "inspect", "--format", "{{.Id}}", release.Images[service])
-		if err != nil {
-			failure := safeFailure(ctx, "application", "inspect_image", "indeterminate", "cannot verify the local immutable image", err)
-			failure.Service = service
-			return failure
-		}
-		if !strings.HasPrefix(imageID, "sha256:") || !bundleIDPattern.MatchString(strings.TrimPrefix(imageID, "sha256:")) {
-			return errors.New("OCI digest did not resolve to a local immutable image ID")
-		}
-		want := strings.Join([]string{imageID, release.Project + "-" + slot, service, "true", "healthy"}, "\t")
-		for _, id := range strings.Fields(ids) {
-			actual, err := c.Runner.Output(ctx, root, c.environment(release, slot), "docker", "inspect", "--format", inspection, id)
-			if err != nil {
-				failure := safeFailure(ctx, "application", "inspect_container", "indeterminate", "cannot verify the service container", err)
-				failure.Service = service
-				return failure
-			}
-			if strings.TrimSpace(actual) != want {
-				return fmt.Errorf("service %s has a different image or slot identity, or is not healthy", service)
-			}
-		}
-	}
-	return nil
+// runtimeScope identifies the Compose project and the release environment
+// used to verify it. Infrastructure is shared, not a third application slot.
+type runtimeScope struct {
+    phase, project, slot string
+}
+
+func applicationScope(release Release, slot string) runtimeScope {
+    return runtimeScope{"application",release.Project+"-"+slot,slot}
+}
+
+func infrastructureScope(release Release) runtimeScope {
+    return runtimeScope{"infrastructure",release.Project+"-infrastructure","blue"}
+}
+
+type runtimeTarget struct {
+    reference string
+    requireHealth bool
+}
+
+// resolvedRuntimeTargets verifies the effective Compose model before an
+// operation. Never use a tag, a different image, or a different project even
+// if Compose itself considers the configuration valid.
+func (c Controller) resolvedRuntimeTargets(ctx context.Context, root, compose string, release Release, scope runtimeScope, services []string) (map[string]runtimeTarget,error) {
+    targets:=make(map[string]runtimeTarget,len(services))
+    if len(services)==0{return targets,nil}
+    model,err:=c.resolveComposeModel(ctx,root,compose,release,scope.slot,scope.phase)
+    if err!=nil{return nil,err}
+    if model.Name!=scope.project{
+        return nil,fmt.Errorf("%s Compose project differs from the expected project identity",scope.phase)
+    }
+    for _,service:=range services{
+        reference:=release.Images[service]
+        declared,ok:=model.Services[service]
+        if !ok||!digestPattern.MatchString(reference)||declared.Image!=reference{
+            return nil,fmt.Errorf("%s service %s resolved image differs from the immutable release reference",scope.phase,service)
+        }
+        requireHealth:=scope.phase=="application"
+        if h:=declared.Healthcheck;h!=nil&&!h.Disable&&(len(h.Test)==0||h.Test[0]!="NONE"){
+            requireHealth=true
+        }
+        targets[service]=runtimeTarget{reference,requireHealth}
+    }
+    return targets,nil
+}
+
+// localImageID resolves the authorized OCI reference to its local image ID.
+// It is used by running container verification and by one-off execution.
+func (c Controller) localImageID(ctx context.Context,root string,release Release,scope runtimeScope,service,reference string)(string,error){
+    if !digestPattern.MatchString(reference){return "",fmt.Errorf("service %s has no immutable release image",service)}
+    imageID,err:=c.Runner.Output(ctx,root,c.environment(release,scope.slot),"docker","image","inspect","--format","{{.Id}}",reference)
+    if err!=nil{
+        failure:=safeFailure(ctx,scope.phase,"inspect_image","indeterminate","cannot verify the local immutable image",err)
+        failure.Service=service
+        return "",failure
+    }
+    imageID=strings.TrimSpace(imageID)
+    if !strings.HasPrefix(imageID,"sha256:")||!bundleIDPattern.MatchString(strings.TrimPrefix(imageID,"sha256:")){
+        return "",fmt.Errorf("service %s OCI digest did not resolve to a local immutable image ID",service)
+    }
+    return imageID,nil
+}
+
+// verifyApplicationContainers is used also by historical adoption, rollback
+// and recovery. Their scope is the retained application slot, not the
+// infrastructure shared by subsequent releases.
+func (c Controller) verifyApplicationContainers(ctx context.Context, root, compose string, release Release, slot, overlay string) error {
+    c.SecretOverlay=overlay
+    declared,err:=composeServices(compose)
+    if err!=nil{return err}
+    targets:=make(map[string]runtimeTarget,len(declared))
+    for service:=range declared{
+        targets[service]=runtimeTarget{release.Images[service],true}
+    }
+    return c.verifyRunningContainers(ctx,root,compose,release,applicationScope(release,slot),targets)
+}
+
+// verifyRunningContainers shares the same identity and state checks for every
+// release-managed running service. A declared probe must report healthy.
+// Infrastructure with no declared probe may report none or healthy, never
+// unhealthy, starting, or an unknown state.
+func (c Controller) verifyRunningContainers(ctx context.Context,root,compose string,release Release,scope runtimeScope,targets map[string]runtimeTarget)error{
+    const inspection="{{.Image}}\t{{index .Config.Labels \"com.docker.compose.project\"}}\t{{index .Config.Labels \"com.docker.compose.service\"}}\t{{.State.Running}}\t{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}"
+    for _,service:=range sortedKeys(targets){
+        target:=targets[service]
+        imageID,err:=c.localImageID(ctx,root,release,scope,service,target.reference)
+        if err!=nil{return err}
+        ids,err:=c.output(ctx,root,compose,release,scope.slot,"ps","-q",service)
+        if err!=nil{return err}
+        if strings.TrimSpace(ids)==""{return fmt.Errorf("%s service %s is not running",scope.phase,service)}
+        for _,id:=range strings.Fields(ids){
+            actual,err:=c.Runner.Output(ctx,root,c.environment(release,scope.slot),"docker","inspect","--format",inspection,id)
+            if err!=nil{
+                failure:=safeFailure(ctx,scope.phase,"inspect_container","indeterminate","cannot verify the service container",err)
+                failure.Service=service
+                return failure
+            }
+            fields:=strings.Split(strings.TrimSpace(actual),"\t")
+            if len(fields)!=5||fields[0]!=imageID||fields[1]!=scope.project||fields[2]!=service||fields[3]!="true"{
+                return fmt.Errorf("%s service %s has a different image or slot identity, or is not running",scope.phase,service)
+            }
+            if fields[4]!="healthy"&&(target.requireHealth||fields[4]!="none"){
+                return fmt.Errorf("%s service %s is not healthy",scope.phase,service)
+            }
+        }
+    }
+    return nil
 }
 
 // composeServices names the services declared by one Compose file.

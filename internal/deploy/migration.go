@@ -199,7 +199,7 @@ func (c Controller) prepareHistoricalSlot(ctx context.Context, root string, slot
 	if err := validateRetainedSecrets(root, temp, cfg, slot.release, slot.slot, slot.revision, slot.overlay); err != nil {
 		return p, err
 	}
-	if err := c.verifyReleaseContainers(ctx, root, filepath.Join(temp, "deploy", "compose.yml"), slot.release, slot.slot, slot.overlay); err != nil {
+	if err := c.verifyApplicationContainers(ctx, root, filepath.Join(temp, "deploy", "compose.yml"), slot.release, slot.slot, slot.overlay); err != nil {
 		return p, err
 	}
 	complete = true
