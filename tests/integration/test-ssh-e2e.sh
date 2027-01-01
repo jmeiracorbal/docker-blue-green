@@ -51,6 +51,16 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# This disposable runner already has home directories created by the runner
+# image. Prepare their permissions before invoking native server provisioning;
+# never relax the production directory checks.
+for path in "$HOME" "$HOME/.local" "$HOME/.local/share" "$HOME/.local/share/docker-blue-green"; do
+  [[ ! -L "$path" ]] || { echo "Unexpected symlink in fixture path: $path" >&2; exit 1; }
+  if [[ ! -e "$path" ]]; then install -d -m 700 "$path"; fi
+  [[ -d "$path" && -O "$path" ]] || { echo "Unexpected fixture directory owner: $path" >&2; exit 1; }
+  chmod go-w "$path"
+done
+
 ssh-keygen -q -t ed25519 -N "" -f "$TMP/client"
 ssh-keygen -q -t ed25519 -N "" -f "$TMP/host"
 cp "$TMP/client.pub" "$TMP/authorized_keys"
@@ -126,6 +136,10 @@ FILE_CHECK_IMAGE="$(build_infrastructure_image "$TASK_REPO")"
 V1_IMAGE="$(build_release v1)"
 V2_IMAGE="$(build_release v2)"
 V3_IMAGE="$(build_release v3)"
+# The publisher and deployment host share this disposable Docker daemon.
+# Remove the publisher's local tags so deployment acquires images from the
+# registry, and retention measures deployed references, not build artifacts.
+docker image rm "$APP_REPO:v1" "$APP_REPO:v2" "$APP_REPO:v3" "$INFRA_REPO:v1" "$TASK_REPO:v1" >/dev/null
 
 revision=$(git -C "$ROOT" rev-parse HEAD)
 (cd "$ROOT" && CGO_ENABLED=0 go build -ldflags "-X github.com/jmeiracorbal/docker-blue-green/internal/buildinfo.revision=$revision" -o "$TMP/bluegreen" ./cmd/bluegreen)
