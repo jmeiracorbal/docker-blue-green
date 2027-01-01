@@ -51,6 +51,9 @@ func (c Controller) Migrate(ctx context.Context, m Migration) (result error) {
 	if err != nil {
 		return err
 	}
+	hostUnlock,err:=lockImageHost(root)
+	if err!=nil{return err}
+	defer hostUnlock()
 	unlock, err := c.lock(dir)
 	if err != nil {
 		return err

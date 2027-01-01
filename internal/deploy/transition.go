@@ -63,6 +63,7 @@ func (s State) committed(project string) State {
 		ActiveLifecycleHash: target.LifecycleHash, ActiveBundle: target.Bundle,
 		ActiveSecretRevision: target.SecretRevision, ActiveSecretOverlay: target.SecretOverlay,
 		AutoReconcilePaused: s.Pending.Operation == operationRollback,
+		ImageInventory:s.ImageInventory,
 	}
 	next.setPrevious(s.active(project))
 	return next
@@ -105,6 +106,7 @@ func retainedSlotRoot(root string, record slotRecord) (string, error) {
 }
 
 func validateTransition(s State, project string) error {
+    if err:=validateImageInventory(s.ImageInventory,project);err!=nil{return err}
     active, previous := s.active(project), s.previous(project)
     empty := (State{}).active(project)
     for _, record := range []slotRecord{active, previous} {
@@ -153,6 +155,7 @@ func validateTransition(s State, project string) error {
 // beginDeployment persists intent and invalidates the previous slot before
 // any command can mutate that slot. Two slots cannot retain three releases.
 func beginDeployment(dir string, s *State, target slotRecord) error {
+	if err:=s.rememberEvictedGeneration(target.Release.Project);err!=nil{return err}
 	s.setPrevious(slotRecord{})
 	s.Pending = &transition{Operation: operationDeploy, Target: target}
 	s.Phase = phasePreparing
@@ -180,7 +183,7 @@ func (c Controller) switchTransition(ctx context.Context, root, dir string, s St
 	if err := pruneRetainedState(root, next, ""); err != nil {
 		return err
 	}
-	if err := c.pruneImages(ctx, root, next, project); err != nil {
+	if err := c.reconcileImages(ctx, root, next, project); err != nil {
 		return fmt.Errorf("traffic switched; prune old images: %w", err)
 	}
 	return nil
@@ -226,6 +229,9 @@ func (c Controller) recoverTransition(ctx context.Context, root, dir, project st
 			return fmt.Errorf("remove abandoned inactive slot: %w", err)
 		}
 	}
+	if p.Operation==operationDeploy {
+		if err:=s.rememberAbandonedImages(project,p.Target.Release);err!=nil{return err}
+	}
 	s.Phase, s.Pending = "", nil
 	if err := saveState(dir, *s); err != nil {
 		return err
@@ -244,6 +250,9 @@ func (c Controller) Recover(ctx context.Context, project string) error {
 	if err != nil {
 		return err
 	}
+	hostUnlock,err:=lockImageHost(root)
+	if err!=nil{return err}
+	defer hostUnlock()
 	unlock, err := c.lock(dir)
 	if err != nil {
 		return err
@@ -255,14 +264,15 @@ func (c Controller) Recover(ctx context.Context, project string) error {
 	}
 	if err := validateTransition(s, project); err != nil { return err }
     if s.Pending != nil {
-        return c.recoverTransition(ctx, root, dir, project, &s, "")
+        if err:=c.recoverTransition(ctx,root,dir,project,&s,"");err!=nil{return err}
     }
 	for _, record := range []slotRecord{s.active(project),s.previous(project)} {
         if record.Release.Version != "" {
             if _, err := retainedSlotRoot(root,record); err != nil { return err }
         }
     }
-	return pruneRetainedState(root, s, "")
+	if err:=pruneRetainedState(root,s,"");err!=nil{return err}
+    return c.reconcileImages(ctx,root,s,project)
 }
 
 // Only stable state is eligible for pruning. Callers must hold the state lock.

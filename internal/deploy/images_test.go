@@ -1,92 +1,289 @@
 package deploy
 
 import (
-	"context"
-	"strings"
-	"testing"
+    "context"
+    "errors"
+    "fmt"
+    "os"
+    "path/filepath"
+    "reflect"
+    "strings"
+    "testing"
+
+    "github.com/jmeiracorbal/docker-blue-green/internal/config"
+    "github.com/jmeiracorbal/docker-blue-green/internal/testfixture"
 )
 
-func releaseWithDigest(version, digit string) Release {
-	r := release(version)
-	r.Images["api"] = "ghcr.io/example/api@sha256:" + strings.Repeat(digit, 64)
-	return r
+func releaseWithDigest(version,digit string)Release{
+    r:=release(version)
+    r.Images["api"]="ghcr.io/example/api@sha256:"+strings.Repeat(digit,64)
+    return r
 }
 
-func removals(calls []string) []string {
-	var out []string
-	for _, call := range calls {
-		if strings.HasPrefix(call, "docker image rm ") {
-			out = append(out, strings.TrimPrefix(call, "docker image rm "))
-		}
-	}
-	return out
+func removals(calls []string)[]string{
+    var out []string
+    for _,call:=range calls{
+        if strings.HasPrefix(call,"docker image rm --no-prune "){
+            out=append(out,strings.TrimPrefix(call,"docker image rm --no-prune "))
+        }
+    }
+    return out
 }
 
-func TestDeployRemovesImagesNoRetainedReleaseReferences(t *testing.T) {
-	root := testRoot(t)
-	runner := &fakeRunner{}
-	c := Controller{Root: root, Runner: runner}
-	ctx := context.Background()
-	for _, r := range []Release{releaseWithDigest("v1", "1"), releaseWithDigest("v2", "2")} {
-		if err := c.Deploy(ctx, r); err != nil {
-			t.Fatal(err)
-		}
-	}
-	old := "ghcr.io/example/api@sha256:" + strings.Repeat("0", 64)
-	v1 := "ghcr.io/example/api@sha256:" + strings.Repeat("1", 64)
-	v2 := "ghcr.io/example/api@sha256:" + strings.Repeat("2", 64)
-	other := "ghcr.io/example/apiextra@sha256:" + strings.Repeat("9", 64)
-	runner.images = strings.Join([]string{v2, v1, old, old, other, "ghcr.io/example/api@<none>"}, "\n")
-	runner.calls = nil
-	if err := c.Deploy(ctx, releaseWithDigest("v3", "3")); err != nil {
-		t.Fatal(err)
-	}
-	// After v3: active v3, previous v2. v1 and the older digest are stale; a
-	// repository that merely shares a prefix and untagged builds are left alone.
-	got := removals(runner.calls)
-	want := old + " " + v1
-	if len(got) != 1 || !(got[0] == want || got[0] == v1+" "+old) {
-		t.Fatalf("expected one removal of the stale digests, got %v", got)
-	}
-	if strings.Contains(got[0], v2) || strings.Contains(got[0], other) || strings.Contains(got[0], "<none>") {
-		t.Fatalf("a retained or unrelated image was removed: %v", got)
-	}
+// Model the Docker image inventory and exact reference removal, independent
+// of the releases submitted to the controller. No repository discovery.
+type imageRunner struct{
+    fakeRunner
+    local map[string]string
+    runtime map[string]string
+    failRemoval string
+    inspectFailure bool
+    listingFailure bool
 }
 
-func TestDeployKeepsTheActiveAndPreviousImagesForRollback(t *testing.T) {
-	root := testRoot(t)
-	runner := &fakeRunner{}
-	c := Controller{Root: root, Runner: runner}
-	ctx := context.Background()
-	if err := c.Deploy(ctx, releaseWithDigest("v1", "1")); err != nil {
-		t.Fatal(err)
-	}
-	runner.images = "ghcr.io/example/api@sha256:" + strings.Repeat("1", 64)
-	runner.calls = nil
-	if err := c.Deploy(ctx, releaseWithDigest("v2", "2")); err != nil {
-		t.Fatal(err)
-	}
-	if got := removals(runner.calls); len(got) != 0 {
-		t.Fatalf("the previous release image must stay for rollback: %v", got)
-	}
+func newImageRunner()*imageRunner{
+    return &imageRunner{local:map[string]string{},runtime:map[string]string{}}
+}
+func (r *imageRunner) add(ref string){
+    _,digest,_:=strings.Cut(ref,"@")
+    r.local[ref]=digest
+}
+func (r *imageRunner) Run(ctx context.Context,dir string,env []string,bin string,args ...string)error{
+    if err:=r.fakeRunner.Run(ctx,dir,env,bin,args...);err!=nil{return err}
+    if len(args)==4&&args[0]=="image"&&args[1]=="rm"&&args[2]=="--no-prune"{
+        if r.failRemoval==args[3]{return errors.New("synthetic removal failure")}
+        delete(r.local,args[3])
+    }
+    return nil
+}
+func (r *imageRunner) Output(ctx context.Context,dir string,env []string,bin string,args ...string)(string,error){
+    if len(args)>=2&&args[0]=="image"&&args[1]=="ls"{
+        r.calls=append(r.calls,bin+" "+strings.Join(args," "))
+        if r.listingFailure{return "",errors.New("synthetic listing failure")}
+        var lines []string
+        for _,ref:=range sortedKeys(r.local){lines=append(lines,ref+"\t"+r.local[ref])}
+        return strings.Join(lines,"\n"),nil
+    }
+    if strings.Join(args," ")=="ps -aq --no-trunc"{
+        r.calls=append(r.calls,bin+" "+strings.Join(args," "))
+        return strings.Join(sortedKeys(r.runtime),"\n"),nil
+    }
+    if len(args)==6&&args[0]=="inspect"&&args[1]=="--type"&&args[2]=="container"{
+        if r.inspectFailure{return "",errors.New("synthetic inspection failure")}
+        return r.runtime[args[5]],nil
+    }
+    return r.fakeRunner.Output(ctx,dir,env,bin,args...)
 }
 
-func TestImageCleanupFailureIsReportedAfterTheSwitch(t *testing.T) {
-	root := testRoot(t)
-	runner := &fakeRunner{}
-	c := Controller{Root: root, Runner: runner}
-	ctx := context.Background()
-	if err := c.Deploy(ctx, releaseWithDigest("v1", "1")); err != nil {
-		t.Fatal(err)
-	}
-	runner.images = "ghcr.io/example/api@sha256:" + strings.Repeat("0", 64)
-	runner.failOn = "docker image rm"
-	err := c.Deploy(ctx, releaseWithDigest("v2", "2"))
-	if err == nil || !strings.Contains(err.Error(), "prune old images") {
-		t.Fatalf("a cleanup failure must be reported, not hidden: %v", err)
-	}
-	state, serr := readState(root + "/.bluegreen")
-	if serr != nil || state.ActiveVersion != "v2" || state.Pending != nil {
-		t.Fatalf("the release must stay committed: %+v %v", state, serr)
-	}
+func setImageRetention(t *testing.T,root string,n int){
+    t.Helper()
+    cfg,err:=config.Load(root)
+    if err!=nil{t.Fatal(err)}
+    cfg.Retention=&config.Retention{Images:n}
+    if err:=testfixture.WriteDocument(root,cfg);err!=nil{t.Fatal(err)}
+}
+
+func deployImageVersion(t *testing.T,c Controller,runner *imageRunner,version,digit string)Release{
+    t.Helper()
+    r:=releaseWithDigest(version,digit)
+    runner.add(r.Images["api"])
+    if err:=c.Deploy(context.Background(),r);err!=nil{t.Fatal(err)}
+    return r
+}
+
+func TestImageRetentionKeepsBothSlotsAndAdditionalGenerations(t *testing.T){
+    for n:=0;n<=2;n++{
+        t.Run(fmt.Sprint(n),func(t *testing.T){
+            root:=testRoot(t)
+            if n>0{setImageRetention(t,root,n)}
+            runner:=newImageRunner()
+            c:=Controller{Root:root,Runner:runner}
+            unrelated:=releaseWithDigest("unrelated","9").Images["api"]
+            runner.add(unrelated)
+            for i:=1;i<=4;i++{deployImageVersion(t,c,runner,fmt.Sprintf("v%d",i),fmt.Sprint(i))}
+            if len(runner.local)!=3+n{t.Fatalf("incorrect retained inventory: %v",runner.local)}
+            for i:=1;i<=4;i++{
+                ref:=releaseWithDigest("",fmt.Sprint(i)).Images["api"]
+                if _,ok:=runner.local[ref];ok!=(i>=3-n){t.Fatalf("incorrect retention of %s",ref)}
+            }
+            if _,ok:=runner.local[unrelated];!ok{t.Fatal("removed unrelated repository digest")}
+            state:=readTestState(t,root)
+            if state.ActiveVersion!="v4"||state.PreviousVersion!="v3"||len(state.ImageInventory.History)!=n||len(state.ImageInventory.Candidates)!=0{
+                t.Fatalf("incorrect committed history: %+v",state.ImageInventory)
+            }
+            if err:=c.Rollback(context.Background(),"demo");err!=nil{t.Fatal(err)}
+            if len(runner.local)!=3+n{t.Fatal("rollback advanced image history")}
+        })
+    }
+}
+
+func TestRetentionReducesHistoryAndDoesNotCountRepeatedDigestAsMoreImages(t *testing.T){
+    root:=testRoot(t)
+    setImageRetention(t,root,2)
+    runner:=newImageRunner()
+    c:=Controller{Root:root,Runner:runner}
+    deployImageVersion(t,c,runner,"v1","1")
+    deployImageVersion(t,c,runner,"v2","1")
+    deployImageVersion(t,c,runner,"v3","2")
+    setImageRetention(t,root,0)
+    deployImageVersion(t,c,runner,"v4","2")
+    if len(runner.local)!=1{t.Fatalf("duplicate or expired image retained: %v",runner.local)}
+    if got:=removals(runner.calls);len(got)!=1||got[0]!=releaseWithDigest("","1").Images["api"]{t.Fatalf("incorrect removal: %v",got)}
+    setImageRetention(t,root,3)
+    deployImageVersion(t,c,runner,"v5","3")
+    if len(readTestState(t,root).ImageInventory.History)!=1{t.Fatal("increasing retention invented deleted history")}
+}
+
+func TestImageCleanupFailureIsReportedAfterCommitAndRetried(t *testing.T){
+    for _,recover:=range []bool{false,true}{
+        t.Run(fmt.Sprint(recover),func(t *testing.T){
+            root:=testRoot(t)
+            runner:=newImageRunner()
+            c:=Controller{Root:root,Runner:runner}
+            first:=deployImageVersion(t,c,runner,"v1","1")
+            deployImageVersion(t,c,runner,"v2","2")
+            third:=releaseWithDigest("v3","3")
+            runner.add(third.Images["api"])
+            runner.failRemoval=first.Images["api"]
+            err:=c.Deploy(context.Background(),third)
+            if err==nil||!strings.Contains(err.Error(),"traffic switched; prune old images"){t.Fatalf("missing committed cleanup error: %v",err)}
+            state:=readTestState(t,root)
+            if state.ActiveVersion!="v3"||state.Pending!=nil||!reflect.DeepEqual(state.ImageInventory.Candidates,[]string{first.Images["api"]}){t.Fatalf("lost durable cleanup work: %+v",state)}
+            runner.failRemoval=""
+            runner.calls=nil
+            if recover{err=c.Recover(context.Background(),"demo")}else{err=c.Deploy(context.Background(),third)}
+            if err!=nil{t.Fatal(err)}
+            if _,ok:=runner.local[first.Images["api"]];ok{t.Fatal("retry left old image")}
+            if callIndex(runner.calls,"up -d --no-build")>=0||callIndex(runner.calls,"--entrypoint")>=0{t.Fatal("cleanup retry redeployed application")}
+            if len(readTestState(t,root).ImageInventory.Candidates)!=0{t.Fatal("retry left deletion metadata")}
+        })
+    }
+}
+
+func TestAbandonedImagesAreReconciledWithoutConsumingGeneration(t *testing.T){
+    root:=testRoot(t)
+    setImageRetention(t,root,1)
+    runner:=newImageRunner()
+    c:=Controller{Root:root,Runner:runner}
+    deployImageVersion(t,c,runner,"v1","1")
+    deployImageVersion(t,c,runner,"v2","2")
+    failed:=releaseWithDigest("v3","3")
+    runner.add(failed.Images["api"])
+    runner.failOn="up -d --no-build"
+    if err:=c.Deploy(context.Background(),failed);err==nil{t.Fatal("expected failure")}
+    runner.failOn=""
+    if err:=c.Recover(context.Background(),"demo");err!=nil{t.Fatal(err)}
+    state:=readTestState(t,root)
+    if state.ActiveVersion!="v2"||state.PreviousVersion!=""||len(state.ImageInventory.History)!=1{t.Fatalf("failed deployment counted as committed: %+v",state)}
+    if _,ok:=runner.local[failed.Images["api"]];ok{t.Fatal("abandoned image retained")}
+}
+
+func TestRuntimeReferencesBlockDeletionAndUnknownEvidenceFailsClosed(t *testing.T){
+    root:=testRoot(t)
+    runner:=newImageRunner()
+    c:=Controller{Root:root,Runner:runner}
+    first:=deployImageVersion(t,c,runner,"v1","1")
+    deployImageVersion(t,c,runner,"v2","2")
+    id:=strings.Repeat("a",64)
+    runner.runtime[id]=runner.local[first.Images["api"]]
+    third:=releaseWithDigest("v3","3")
+    runner.add(third.Images["api"])
+    runner.inspectFailure=true
+    if err:=c.Deploy(context.Background(),third);err==nil{t.Fatal("accepted unavailable container evidence")}
+    if len(removals(runner.calls))!=0{t.Fatal("deleted without evidence")}
+    runner.inspectFailure=false
+    if err:=c.Recover(context.Background(),"demo");err!=nil{t.Fatal(err)}
+    if _,ok:=runner.local[first.Images["api"]];!ok{t.Fatal("removed runtime-referenced image")}
+    delete(runner.runtime,id)
+    if err:=c.Recover(context.Background(),"demo");err!=nil{t.Fatal(err)}
+    if _,ok:=runner.local[first.Images["api"]];ok{t.Fatal("did not reconcile released runtime reference")}
+}
+
+func imageSibling(t *testing.T,root,name string,runner *imageRunner)(Controller,Release){
+    t.Helper()
+    sibling:=filepath.Join(filepath.Dir(root),name)
+    if err:=os.MkdirAll(filepath.Join(sibling,"deploy"),0755);err!=nil{t.Fatal(err)}
+    app,err:=os.ReadFile(filepath.Join(root,"deploy","compose.yml"))
+    if err!=nil{t.Fatal(err)}
+    if err:=os.WriteFile(filepath.Join(sibling,"deploy","compose.yml"),app,0644);err!=nil{t.Fatal(err)}
+    cfg:=config.Document{Version:config.CurrentVersion,Project:name,Routes:[]config.Route{{Host:name+".example.com",Service:"api",Port:8000}}}
+    if err:=testfixture.WriteDocument(sibling,cfg);err!=nil{t.Fatal(err)}
+    if err:=testfixture.SetIngress(sibling,cfg.Routes);err!=nil{t.Fatal(err)}
+    r:=releaseWithDigest("v1","1")
+    r.Project=name
+    r.Routes=[]Route{{Host:name+".example.com",Service:"api",Port:8000}}
+    return Controller{Root:sibling,Runner:runner},r
+}
+
+func TestSharedDigestProtectedAcrossProjectsAndReconciledGlobally(t *testing.T){
+    root:=testRoot(t)
+    runner:=newImageRunner()
+    first:=Controller{Root:root,Runner:runner}
+    second,r:=imageSibling(t,root,"other",runner)
+    old:=deployImageVersion(t,first,runner,"v1","1").Images["api"]
+    // An alias in another repository is also protected by digest and image ID.
+    alias:="ghcr.io/example/other@sha256:"+strings.Repeat("1",64)
+    r.Images["api"]=alias
+    runner.add(alias)
+    if err:=second.Deploy(context.Background(),r);err!=nil{t.Fatal(err)}
+    deployImageVersion(t,first,runner,"v2","2")
+    deployImageVersion(t,first,runner,"v3","3")
+    if _,ok:=runner.local[old];!ok{t.Fatal("deleted digest protected by another project")}
+    for i:=4;i<=5;i++{
+        r.Version=fmt.Sprintf("v%d",i)
+        r.Images["api"]="ghcr.io/example/other@sha256:"+strings.Repeat(fmt.Sprint(i),64)
+        runner.add(r.Images["api"])
+        if err:=second.Deploy(context.Background(),r);err!=nil{t.Fatal(err)}
+    }
+    if _,ok:=runner.local[old];ok{t.Fatal("global cleanup did not reconcile first project's pending work")}
+    if _,ok:=runner.local[alias];ok{t.Fatal("released alias not reconciled")}
+}
+
+func TestManagedServerLockPreventsConcurrentProjectMutation(t *testing.T){
+    root:=testRoot(t)
+    runner:=newImageRunner()
+    other,r:=imageSibling(t,root,"other",runner)
+    unlock,err:=lockImageHost(root)
+    if err!=nil{t.Fatal(err)}
+    defer unlock()
+    if err:=other.Deploy(context.Background(),r);err==nil||!strings.Contains(err.Error(),"another managed server operation"){t.Fatalf("concurrent operation accepted: %v",err)}
+    if len(runner.calls)!=0{t.Fatal("Docker mutation under another project lock")}
+}
+
+func TestRemovedInfrastructureServiceRemainsOwnedUntilItsGenerationExpires(t *testing.T){
+    root:=testRoot(t)
+    runner:=newImageRunner()
+    c:=Controller{Root:root,Runner:runner}
+    first:=infrastructureMigrationFixture(t,root)
+    for _,ref:=range first.Images{runner.add(ref)}
+    if err:=c.Deploy(context.Background(),first);err!=nil{t.Fatal(err)}
+    old:=first.Images["migrate"]
+    cfg,err:=config.Load(root)
+    if err!=nil{t.Fatal(err)}
+    cfg.Lifecycle=nil
+    if err:=testfixture.WriteDocument(root,cfg);err!=nil{t.Fatal(err)}
+    if err:=os.WriteFile(filepath.Join(root,"deploy","infrastructure","compose.yml"),[]byte("services: {}\n"),0644);err!=nil{t.Fatal(err)}
+    deployImageVersion(t,c,runner,"v2","2")
+    if _,ok:=runner.local[old];!ok{t.Fatal("removed image still referenced by rollback slot")}
+    deployImageVersion(t,c,runner,"v3","3")
+    if _,ok:=runner.local[old];ok{t.Fatal("removed service image was forgotten")}
+}
+
+func TestUnknownSiblingStateBlocksDeletion(t *testing.T){
+    root:=testRoot(t)
+    runner:=newImageRunner()
+    c:=Controller{Root:root,Runner:runner}
+    old:=deployImageVersion(t,c,runner,"v1","1").Images["api"]
+    deployImageVersion(t,c,runner,"v2","2")
+    sibling:=filepath.Join(filepath.Dir(root),"unknown",".bluegreen")
+    if err:=os.MkdirAll(sibling,0700);err!=nil{t.Fatal(err)}
+    if err:=os.WriteFile(filepath.Join(sibling,"state.json"),[]byte("{bad state"),0600);err!=nil{t.Fatal(err)}
+    third:=releaseWithDigest("v3","3")
+    runner.add(third.Images["api"])
+    if err:=c.Deploy(context.Background(),third);err==nil{t.Fatal("unverified sibling state accepted")}
+    if len(removals(runner.calls))!=0{t.Fatal("deleted images without verifying other projects")}
+    if readTestState(t,root).ActiveVersion!="v3"{t.Fatal("maintenance failure reversed traffic")}
+    if err:=os.Remove(filepath.Join(sibling,"state.json"));err!=nil{t.Fatal(err)}
+    if err:=c.Recover(context.Background(),"demo");err!=nil{t.Fatal(err)}
+    if _,ok:=runner.local[old];ok{t.Fatal("verified retry left old image")}
 }

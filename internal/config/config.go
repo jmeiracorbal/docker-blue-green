@@ -37,6 +37,35 @@ type Document struct {
     Deployment *Deployment `yaml:"deployment,omitempty"`
     OpenBao *OpenBao `yaml:"openbao,omitempty"`
     Lifecycle *Lifecycle `yaml:"lifecycle,omitempty"`
+    Retention *Retention `yaml:"retention,omitempty"`
+}
+
+// Retention counts committed release generations beyond the two slots.
+// Zero is the declared default, not an alternate cleanup implementation.
+type Retention struct {
+    Images int `yaml:"images"`
+}
+
+// UnmarshalYAML requires an actual nonnegative integer (not a quoted
+// number, fractional value, boolean or null).
+func (r *Retention) UnmarshalYAML(node *yaml.Node) error {
+    if node.Kind!=yaml.MappingNode{return errors.New("retention must be a mapping")}
+    for i:=0;i<len(node.Content);i+=2{
+        if node.Content[i].Value!="images"{return errors.New("unknown retention field")}
+        value:=node.Content[i+1]
+        if value.Kind!=yaml.ScalarNode||value.Tag!="!!int"{return errors.New("retention.images must be a non-negative integer")}
+    }
+    type plain Retention
+    var value plain
+    if err:=node.Decode(&value);err!=nil{return err}
+    if value.Images<0{return errors.New("retention.images must be a non-negative integer")}
+    *r=Retention(value)
+    return nil
+}
+
+func (cfg Document) ImageRetention() int {
+    if cfg.Retention==nil{return 0}
+    return cfg.Retention.Images
 }
 
 type Route struct {
@@ -222,6 +251,9 @@ func withIngress(b []byte,routes []Route)([]byte,error){
 func (cfg Document) Validate(complete bool) error {
     if cfg.Version != historicalVersion && cfg.Version != CurrentVersion {
         return fmt.Errorf("unsupported bluegreen configuration version %d", cfg.Version)
+    }
+    if cfg.Retention!=nil&&(cfg.Retention.Images<0||cfg.Version==historicalVersion){
+        return errors.New("retention.images requires the current contract and a non-negative integer")
     }
     if cfg.Project == "" {
         if complete { return errors.New("configure the project with 'bluegreen configure'") }

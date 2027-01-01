@@ -32,8 +32,32 @@ Rollback is an application routing operation, not a database restore. It does no
 
 ## Images and cleanup
 
-The current engine preserves the active and previous release image references and attempts to remove older digests from their repositories after a successful committed switch. This is local Docker image maintenance, not deletion from the OCI registry. A cleanup error is reported after commit; the release remains committed.
+Configure extra committed image generations in the project contract:
 
-The current policy is fixed. It is not a configurable historical retention policy and must not be interpreted as a server-wide ownership guarantee for repositories shared across projects. Recovery and same-release retries should be evaluated separately from image cleanup. Never use global forced Docker pruning as a substitute for verified retention.
+```yaml
+retention:
+  images: 0
+```
+
+Zero (also the default when omitted) keeps one generation for blue and one for green, if both slots exist. A positive integer retains that many additional committed generations. For example, with v4 active and v3 available for rollback, 0 retains v4 and v3, 1 also retains v2, and 2 also retains v1. Shared digests are deduplicated. A failed deployment, rollback, or secret-only reconciliation does not create an additional image generation. Historical image retention does not create extra rollback slots or preserve old deployment bundles.
+
+```mermaid
+flowchart TD
+    Commit[Commit or recover release] --> Journal[Persist evicted generations and abandoned references]
+    Journal --> Policy[Apply active contract retention]
+    Policy --> Scope[Verify all project journals under managed server lock]
+    Scope --> Runtime[Inspect local images and all containers]
+    Runtime --> Safe{Exact candidate no longer protected?}
+    Safe -->|No| Retry[Keep candidate for reconciliation]
+    Safe -->|Yes| Remove[Remove digest without force]
+    Remove --> Confirm[Confirm absence and clear candidate]
+    Remove -->|Failure| Retry
+```
+
+The journal records exact evicted release images and abandoned deployment references, never images merely sharing a repository. The active contract determines retention. Older installations contribute their authenticated retained slots, not invented history. Decreasing retention can release images; increasing it does not restore previously removed images.
+
+All projects in the managed server's shared Edge directory participate in one directory lock, also used by server provisioning. Cleanup verifies retained and pending state from every project in that scope and protects digests and local image IDs used by any container on the Docker daemon, including stopped containers. BlueGreen's managed server model uses one shared Edge and deployment account; independent installations sharing a daemon are not a supported coordination scope.
+
+Only recorded, unreferenced digest references are removed locally, without force or ancestor pruning. A failure is reported as maintenance after commit and does not undo traffic. The same committed release or `bluegreen recover` retries durable cleanup without redeploying the application. No registry, volume, container, or unrelated tag is deleted by image maintenance.
 
 See [Deployment lifecycle](Deployment-Lifecycle) and the [operational guide](https://github.com/jmeiracorbal/docker-blue-green/blob/main/docs/README.md#7-rollback-and-operational-limits).

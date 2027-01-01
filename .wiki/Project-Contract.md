@@ -45,6 +45,15 @@ This illustrates only an infrastructure service declaration, not a complete Comp
 
 When a build context lives in a Git submodule, set `submodules: true` in the calls to the reusable validation, image publication and remote deployment workflows. Only direct submodules are checked out. For private submodules, provide `GIT_SUBMODULE_PULL_TOKEN` as a workflow secret with read access to the project and the submodule repository. Checkout does not persist Git credentials. See the [integration guide](https://github.com/jmeiracorbal/docker-blue-green/blob/main/docs/README.md#git-submodules).
 
+## Image retention
+
+```yaml
+retention:
+  images: 0
+```
+
+The optional nonnegative integer counts extra committed image generations beyond the two slots. Zero means one generation for blue and one for green when both exist, with no additional history. A positive value keeps additional committed generations, not additional rollback slots. See [Recovery and image lifecycle](Recovery-and-Image-Lifecycle).
+
 ## Lifecycle
 
 Lifecycle hooks are declared as service, entrypoint, argv and a bounded timeout. They run through Compose rather than through an application-specific host script. Operations can execute before application startup or before traffic switching. They must be idempotent and safe to retry; database and external effects are not reverted by slot rollback.

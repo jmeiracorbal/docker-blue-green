@@ -60,6 +60,7 @@ type State struct {
 	AutoReconcilePaused bool `json:"auto_reconcile_paused,omitempty"`
 	Phase           string            `json:"phase,omitempty"`
 	Pending *transition `json:"pending,omitempty"`
+	ImageInventory *imageInventory `json:"image_inventory,omitempty"`
 }
 
 type Runner interface {
@@ -386,6 +387,9 @@ func (c Controller) deploy(ctx context.Context, r Release, incoming *archiveInpu
 	}
 	root, dir, err := c.rootAndState()
 	if err != nil { return err }
+	hostUnlock,err:=lockImageHost(root)
+	if err!=nil{return err}
+	defer hostUnlock()
 	unlock, err := c.lock(dir)
 	if err != nil { return err }
 	defer unlock()
@@ -507,7 +511,8 @@ func (c Controller) deploy(ctx context.Context, r Release, incoming *archiveInpu
 			s.AutoReconcilePaused = false
 			if err := saveState(dir,s); err != nil { return err }
 		}
-		return pruneRetainedState(root,s, "")
+		if err:=pruneRetainedState(root,s,"");err!=nil{return err}
+		return c.reconcileImages(ctx,root,s,r.Project)
 	}
 
 	slot := otherSlot(s.ActiveSlot)
@@ -600,6 +605,9 @@ func (c Controller) Rollback(ctx context.Context, project string) error {
 	}
 	root, dir, err := c.rootAndState()
 	if err != nil { return err }
+	hostUnlock,err:=lockImageHost(root)
+	if err!=nil{return err}
+	defer hostUnlock()
 	unlock, err := c.lock(dir)
 	if err != nil { return err }
 	defer unlock()
