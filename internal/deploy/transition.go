@@ -30,6 +30,8 @@ type slotRecord struct {
 type transition struct {
 	Operation string `json:"operation"`
 	Target slotRecord `json:"target"`
+	PullIntent []string `json:"pull_intent,omitempty"`
+	AcquiredImages []string `json:"acquired_images,omitempty"`
 }
 
 func (s State) active(project string) slotRecord {
@@ -131,6 +133,7 @@ func validateTransition(s State, project string) error {
 		return nil
 	}
 	p := s.Pending
+	if err:=validatePullEvidence(s.ImageInventory,p);err!=nil{return err}
 	if p.Target.Release.Project != project || p.Target.Slot != otherSlot(s.ActiveSlot) {
 		return errors.New("transaction target differs from the requested project or inactive slot")
 	}
@@ -154,8 +157,8 @@ func validateTransition(s State, project string) error {
 
 // beginDeployment persists intent and invalidates the previous slot before
 // any command can mutate that slot. Two slots cannot retain three releases.
-func beginDeployment(dir string, s *State, target slotRecord) error {
-	if err:=s.rememberEvictedGeneration(target.Release.Project);err!=nil{return err}
+func beginDeployment(dir string, s *State, target slotRecord,daemonID string) error {
+	if err:=s.rememberEvictedGeneration(target.Release.Project,daemonID);err!=nil{return err}
 	s.setPrevious(slotRecord{})
 	s.Pending = &transition{Operation: operationDeploy, Target: target}
 	s.Phase = phasePreparing
@@ -166,6 +169,7 @@ func beginDeployment(dir string, s *State, target slotRecord) error {
 // The stable state is never replaced before Caddy has acknowledged the reload.
 func (c Controller) switchTransition(ctx context.Context, root, dir string, s State, project string) error {
 	s.Phase = phaseSwitching
+	if s.Pending!=nil&&len(s.Pending.PullIntent)!=0{return errors.New("unresolved image pull evidence before cutover")}
 	if err := validateTransition(s, project); err != nil {
 		return err
 	}
@@ -214,6 +218,10 @@ func (c Controller) recoverTransition(ctx context.Context, root, dir, project st
 			return fmt.Errorf("committed release cannot safely receive traffic: %w", err)
 		}
 	}
+	if p.Operation==operationDeploy {
+		// Complete a durable acquisition observation after an interrupted pull.
+		if err:=c.observePull(ctx,root,dir,s);err!=nil{return err}
+	}
 	if err := c.edge(root).Ensure(ctx); err != nil {
 		return err
 	}
@@ -228,9 +236,11 @@ func (c Controller) recoverTransition(ctx context.Context, root, dir, project st
 		if err := c.run(ctx, root, filepath.Join(targetRoot, "deploy", "compose.yml"), p.Target.Release, p.Target.Slot, "down", "--remove-orphans"); err != nil {
 			return fmt.Errorf("remove abandoned inactive slot: %w", err)
 		}
-	}
-	if p.Operation==operationDeploy {
-		if err:=s.rememberAbandonedImages(project,p.Target.Release);err!=nil{return err}
+		if len(p.AcquiredImages)>0 {
+			// Only images absent before a recorded pull and observed afterwards
+			// can be owned by an abandoned deployment.
+			s.ImageInventory.queue(p.AcquiredImages)
+		}
 	}
 	s.Phase, s.Pending = "", nil
 	if err := saveState(dir, *s); err != nil {
@@ -250,10 +260,7 @@ func (c Controller) Recover(ctx context.Context, project string) error {
 	if err != nil {
 		return err
 	}
-	hostUnlock,err:=lockImageHost(root)
-	if err!=nil{return err}
-	defer hostUnlock()
-	unlock, err := c.lock(dir)
+	unlock, err := c.lockDeployment(root,dir)
 	if err != nil {
 		return err
 	}
@@ -263,6 +270,7 @@ func (c Controller) Recover(ctx context.Context, project string) error {
 		return err
 	}
 	if err := validateTransition(s, project); err != nil { return err }
+	if err:=c.verifyHost(ctx,root,s);err!=nil{return err}
     if s.Pending != nil {
         if err:=c.recoverTransition(ctx,root,dir,project,&s,"");err!=nil{return err}
     }

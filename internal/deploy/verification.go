@@ -110,7 +110,9 @@ func (c Controller) resolvedRuntimeTargets(ctx context.Context, root, compose st
     for _,service:=range services{
         reference:=release.Images[service]
         declared,ok:=model.Services[service]
-        if !ok||!digestPattern.MatchString(reference)||declared.Image!=reference{
+        expected,_,referenceErr:=parseImageReference(reference)
+        effective,_,effectiveErr:=parseImageReference(declared.Image)
+        if !ok||referenceErr!=nil||effectiveErr!=nil||effective!=expected{
             return nil,fmt.Errorf("%s service %s resolved image differs from the immutable release reference",scope.phase,service)
         }
         requireHealth:=scope.phase=="application"
@@ -125,7 +127,7 @@ func (c Controller) resolvedRuntimeTargets(ctx context.Context, root, compose st
 // localImageID resolves the authorized OCI reference to its local image ID.
 // It is used by running container verification and by one-off execution.
 func (c Controller) localImageID(ctx context.Context,root string,release Release,scope runtimeScope,service,reference string)(string,error){
-    if !digestPattern.MatchString(reference){return "",fmt.Errorf("service %s has no immutable release image",service)}
+    if _,_,err:=parseImageReference(reference);err!=nil{return "",fmt.Errorf("service %s has no immutable release image",service)}
     imageID,err:=c.Runner.Output(ctx,root,c.environment(release,scope.slot),"docker","image","inspect","--format","{{.Id}}",reference)
     if err!=nil{
         failure:=safeFailure(ctx,scope.phase,"inspect_image","indeterminate","cannot verify the local immutable image",err)
@@ -133,7 +135,7 @@ func (c Controller) localImageID(ctx context.Context,root string,release Release
         return "",failure
     }
     imageID=strings.TrimSpace(imageID)
-    if !strings.HasPrefix(imageID,"sha256:")||!bundleIDPattern.MatchString(strings.TrimPrefix(imageID,"sha256:")){
+    if !validLocalImageID(imageID){
         return "",fmt.Errorf("service %s OCI digest did not resolve to a local immutable image ID",service)
     }
     return imageID,nil

@@ -10,6 +10,7 @@ import (
 
     "github.com/jmeiracorbal/docker-blue-green/internal/deploy"
     "github.com/jmeiracorbal/docker-blue-green/internal/edge"
+    "github.com/jmeiracorbal/docker-blue-green/internal/hostscope"
 )
 
 // RunWorker is the private unprivileged subprocess entry point used by
@@ -28,7 +29,7 @@ func RunWorker(ctx context.Context,args []string,input io.Reader)error{
     case "edge":
         if len(args)!=4{return errors.New("invalid Edge worker arguments")}
         runner:=deploy.ExecRunner{}
-        if err:=checkDocker(ctx,runner);err!=nil{return err}
+        if err:=runner.Run(ctx,"",nil,"docker","compose","version");err!=nil{return err}
         settings:=map[string]string{}
         if args[1]!=""{settings["CADDY_ACME_EMAIL"]=args[1]}
         if args[2]!=""{settings["HTTP_PORT"]=args[2]}
@@ -42,8 +43,13 @@ func RunWorker(ctx context.Context,args []string,input io.Reader)error{
         if len(args)!=2||args[1]==""{return errors.New("invalid ingress worker arguments")}
         ca,err:=io.ReadAll(io.LimitReader(input,(64<<10)+1))
         if err!=nil||len(ca)>64<<10{return errors.New("invalid managed ingress certificate")}
-        root:=filepath.Join(home,".local","share","docker-blue-green","edge")
-        return (edge.Manager{Root:root,Runner:deploy.ExecRunner{}}).PublishOpenBao(ctx,args[1],ca)
+        base:=filepath.Join(home,".local","share","docker-blue-green")
+        unlock,err:=hostscope.LockDirectory(base,true)
+        if err!=nil{return err}
+        defer unlock()
+        runner:=deploy.ExecRunner{}
+        if _,err:=hostscope.Verify(ctx,base,runner);err!=nil{return err}
+        return (edge.Manager{Root:filepath.Join(base,"edge"),Runner:runner}).PublishOpenBao(ctx,args[1],ca)
     default:return fmt.Errorf("unknown internal server operation %q",args[0])
     }
 }

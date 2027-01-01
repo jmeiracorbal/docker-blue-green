@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/jmeiracorbal/docker-blue-green/internal/hostscope"
 )
 
 // PrepareProject copies the existing host contract without provisioning Edge.
@@ -95,14 +97,20 @@ func (m Manager) PrepareHost(ctx context.Context,requested map[string]string)err
     if err!=nil{return err}
     desired,err:=provisioningSettings(values,requested)
     if err!=nil{return err}
+    var projections []environmentProjection
     if !exists{
         entries,err:=os.ReadDir(m.Root)
         if err!=nil{return err}
         for _,entry:=range entries{if entry.Name()!="lock"{return errors.New("refusing to adopt an unmanaged Edge installation")}}
+    }else{
+        projections,err=m.projectProjections(desired)
+        if err!=nil{return err}
+    }
+    // Validate the complete administrative intent before claiming the daemon.
+    if _,err:=hostscope.Bind(ctx,filepath.Dir(m.Root),m.Runner);err!=nil{return err}
+    if !exists{
         if err:=writeAtomic(path,encodeEnv(desired),0600);err!=nil{return err}
     }else{
-        projections,err:=m.projectProjections(desired)
-        if err!=nil{return err}
         for _,file:=range projections{
             if !bytes.Equal(file.before,file.after){
                 if err:=writeAtomic(file.path,file.after,0600);err!=nil{return err}

@@ -17,10 +17,9 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"syscall"
 
 	"github.com/jmeiracorbal/docker-blue-green/internal/config"
-	"github.com/jmeiracorbal/docker-blue-green/internal/deploy"
+	"github.com/jmeiracorbal/docker-blue-green/internal/hostscope"
 	"github.com/jmeiracorbal/docker-blue-green/internal/edge"
 )
 
@@ -131,30 +130,6 @@ func systemCommand(ctx context.Context, input io.Reader, binary string, args ...
 	return fmt.Errorf("required system command %s is missing", binary)
 }
 
-func checkDocker(ctx context.Context, runner deploy.ExecRunner) error {
-	if os.Getenv("DOCKER_HOST") != "" || os.Getenv("DOCKER_CONTEXT") != "" {
-		return errors.New("server provisioning requires the local default Docker context")
-	}
-	name, err := runner.Output(ctx, "", os.Environ(), "docker", "context", "show")
-	if err != nil {
-		return err
-	}
-	if name != "default" {
-		return errors.New("server provisioning requires the default Docker context")
-	}
-	endpoint, err := runner.Output(ctx, "", os.Environ(), "docker", "context", "inspect", "default", "--format", "{{.Endpoints.docker.Host}}")
-	if err != nil {
-		return err
-	}
-	if endpoint != "unix:///var/run/docker.sock" {
-		return errors.New("server provisioning requires the local Docker socket")
-	}
-	if err := runner.Run(ctx, "", os.Environ(), "docker", "info"); err != nil {
-		return err
-	}
-	return runner.Run(ctx, "", os.Environ(), "docker", "compose", "version")
-}
-
 // readPublicKey accepts a single unrestricted Ed25519 public key, not a
 // private key, authorized_keys option, certificate or multiline input.
 func readPublicKey(r io.Reader) (string, error) {
@@ -187,7 +162,7 @@ func authorize(home, key string) error {
 	if err := directory(ssh, true); err != nil {
 		return err
 	}
-	unlock, err := lockDirectory(ssh)
+	unlock, err := hostscope.LockDirectory(ssh,true)
 	if err != nil {
 		return err
 	}
@@ -226,7 +201,7 @@ func authorize(home, key string) error {
 func prepareHostEdge(ctx context.Context,home string,settings map[string]string,runner edge.Runner)error{
     base,err:=prepareBase(home,true)
     if err!=nil{return err}
-    unlock,err:=lockDirectory(base)
+    unlock,err:=hostscope.LockDirectory(base,true)
     if err!=nil{return err}
     defer unlock()
     root:=filepath.Join(base,"edge")
@@ -241,7 +216,7 @@ func prepareProject(home,name string)(string,error){
     if err:=(config.Document{Version:1,Project:name}).Validate(false);err!=nil{return "",err}
     base,err:=prepareBase(home,false)
     if err!=nil{return "",fmt.Errorf("shared Edge is not configured: %w",err)}
-    unlock,err:=lockDirectory(base)
+    unlock,err:=hostscope.LockDirectory(base,true)
     if err!=nil{return "",err}
     defer unlock()
     edgeRoot:=filepath.Join(base,"edge")
@@ -268,18 +243,6 @@ func directory(path string, create bool) error {
 		return fmt.Errorf("unsafe directory %s", path)
 	}
 	return nil
-}
-
-func lockDirectory(path string) (func(), error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
-		f.Close()
-		return nil, err
-	}
-	return func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN); _ = f.Close() }, nil
 }
 
 func readPrivateFile(path string) ([]byte, error) {

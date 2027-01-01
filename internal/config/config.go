@@ -158,6 +158,15 @@ func Parse(data []byte) (Document, error) {
     if err := d.Decode(&trailing); err != io.EOF {
         return Document{}, errors.New("deploy/bluegreen.yml must contain exactly one YAML document")
     }
+    // yaml.v3 does not invoke a pointer's UnmarshalYAML for null. Check
+    // declaration presence explicitly before accepting the typed contract.
+    var declaration struct {
+        Retention yaml.Node `yaml:"retention"`
+    }
+    if err:=yaml.Unmarshal(data,&declaration);err!=nil{return Document{},err}
+    if !declaration.Retention.IsZero()&&declaration.Retention.Kind!=yaml.MappingNode{
+        return Document{},errors.New("retention must be a mapping")
+    }
     if err := cfg.Validate(false); err != nil {
         return Document{}, err
     }

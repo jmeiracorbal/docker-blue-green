@@ -14,6 +14,7 @@ import (
 // Build ownership selects immutable images; only explicit declarations select
 // one-off execution. A lifecycle hook never changes a service's startup mode.
 type ExecutionPlan struct {
+    ApplicationImages []string
     InfrastructureImages []string
     PersistentInfrastructure []string
     OneOffInfrastructure []string
@@ -39,8 +40,11 @@ func (cfg Document) executionPlan(app, infra []byte) (ExecutionPlan, error) {
         if kind == "infrastructure" {
             plan.InfrastructureImages = append(plan.InfrastructureImages, name)
             plan.InfrastructureHooks[name] = true
+        } else {
+            plan.ApplicationImages=append(plan.ApplicationImages,name)
         }
     }
+    sort.Strings(plan.ApplicationImages)
     sort.Strings(plan.InfrastructureImages)
     once := map[string]bool{}
     hooks := map[string]bool{}

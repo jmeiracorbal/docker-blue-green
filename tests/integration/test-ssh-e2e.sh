@@ -40,6 +40,7 @@ cleanup() {
       rm -rf "$HOME/.local/share/docker-blue-green/edge"
     fi
   fi
+  docker volume rm bluegreen-host-scope >/dev/null 2>&1
   docker rm -f "$REGISTRY_CONTAINER" >/dev/null 2>&1
   if [[ -f "$TMP/sshd.pid" ]]; then
     sudo kill "$(cat "$TMP/sshd.pid")" >/dev/null 2>&1
@@ -144,13 +145,8 @@ ssh "${SSH_ARGS[@]}" "$SSH_TARGET" "install -d -m 700 '$REMOTE_REL/.incoming'"
 sed 's/^DEPLOY_NETWORK=\(.*\)$/DEPLOY_NETWORK=\1-ingress-bge2e/' "$FIXTURE/.env.example" > "$TMP/project.env"
 chmod 600 "$TMP/project.env"
 scp "${SCP_ARGS[@]}" "$TMP/project.env" "$SSH_TARGET:$REMOTE_REL/.env"
-# Explicitly provision the isolated host fixture before application deployment.
-edge_root="$HOME/.local/share/docker-blue-green/edge"
-install -d -m 700 "$edge_root" "$edge_root/apps"
-install -m 644 "$ROOT/templates/edge/Caddyfile" "$edge_root/Caddyfile"
-install -m 644 "$ROOT/templates/edge/compose.yml" "$edge_root/compose.yml"
-(umask 077; grep -E '^(DEPLOY_NETWORK|CADDY_IMAGE|CADDY_ACME_EMAIL|HTTP_PORT|HTTPS_PORT)=' "$FIXTURE/.env.example" | sort > "$edge_root/.env")
-docker compose --env-file "$edge_root/.env" -f "$edge_root/compose.yml" up -d --wait
+# Provision through the same native server worker as a real installation.
+ssh "${SSH_ARGS[@]}" "$SSH_TARGET" "$ENGINE --internal-server-worker edge e2e@example.invalid 127.0.0.1:18080 127.0.0.1:18443"
 scp "${SCP_ARGS[@]}" "$TMP/deploy.tgz" "$SSH_TARGET:$REMOTE_REL/.incoming/"
 
 deploy_release() {
@@ -228,6 +224,12 @@ assert_route v2 green
 set_failure E2E_FAIL_BEFORE_SWITCH 0
 deploy_release v3 "$V3_IMAGE"
 assert_route v3 blue
+# Default retention protects exactly blue and green, not the evicted v1.
+if docker image inspect "$V1_IMAGE" >/dev/null 2>&1; then
+  echo "Evicted v1 digest remains after committed cleanup" >&2
+  exit 1
+fi
+docker image inspect "$V2_IMAGE" "$V3_IMAGE" >/dev/null
 
 ssh "${SSH_ARGS[@]}" "$SSH_TARGET" \
   "cd '$REMOTE_REL' && $ENGINE rollback --dir . --project bge2e --env-file .env"

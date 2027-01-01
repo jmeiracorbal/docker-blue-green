@@ -11,6 +11,7 @@ import (
     "testing"
 
     "github.com/jmeiracorbal/docker-blue-green/internal/config"
+    "github.com/jmeiracorbal/docker-blue-green/internal/hostscope"
     "github.com/jmeiracorbal/docker-blue-green/internal/testfixture"
 )
 
@@ -45,11 +46,23 @@ func newImageRunner()*imageRunner{
     return &imageRunner{local:map[string]string{},runtime:map[string]string{}}
 }
 func (r *imageRunner) add(ref string){
-    _,digest,_:=strings.Cut(ref,"@")
-    r.local[ref]=digest
+    key,digest,err:=parseImageReference(ref)
+    if err!=nil{panic(err)}
+    r.local[key]=digest
 }
 func (r *imageRunner) Run(ctx context.Context,dir string,env []string,bin string,args ...string)error{
     if err:=r.fakeRunner.Run(ctx,dir,env,bin,args...);err!=nil{return err}
+    if len(args)>0&&args[0]=="compose"{
+        for i,arg:=range args{
+            if arg!="pull"{continue}
+            values:=map[string]string{}
+            for _,entry:=range env{key,value,ok:=strings.Cut(entry,"=");if ok{values[key]=value}}
+            for _,service:=range args[i+1:]{
+                if ref:=values[strings.ToUpper(strings.ReplaceAll(service,"-","_"))+"_IMAGE"];ref!=""{r.add(ref)}
+            }
+            break
+        }
+    }
     if len(args)==4&&args[0]=="image"&&args[1]=="rm"&&args[2]=="--no-prune"{
         if r.failRemoval==args[3]{return errors.New("synthetic removal failure")}
         delete(r.local,args[3])
@@ -168,7 +181,6 @@ func TestAbandonedImagesAreReconciledWithoutConsumingGeneration(t *testing.T){
     deployImageVersion(t,c,runner,"v1","1")
     deployImageVersion(t,c,runner,"v2","2")
     failed:=releaseWithDigest("v3","3")
-    runner.add(failed.Images["api"])
     runner.failOn="up -d --no-build"
     if err:=c.Deploy(context.Background(),failed);err==nil{t.Fatal("expected failure")}
     runner.failOn=""
@@ -243,7 +255,7 @@ func TestManagedServerLockPreventsConcurrentProjectMutation(t *testing.T){
     root:=testRoot(t)
     runner:=newImageRunner()
     other,r:=imageSibling(t,root,"other",runner)
-    unlock,err:=lockImageHost(root)
+    unlock,err:=hostscope.LockDirectory(filepath.Dir(root),false)
     if err!=nil{t.Fatal(err)}
     defer unlock()
     if err:=other.Deploy(context.Background(),r);err==nil||!strings.Contains(err.Error(),"another managed server operation"){t.Fatalf("concurrent operation accepted: %v",err)}
@@ -286,4 +298,78 @@ func TestUnknownSiblingStateBlocksDeletion(t *testing.T){
     if err:=os.Remove(filepath.Join(sibling,"state.json"));err!=nil{t.Fatal(err)}
     if err:=c.Recover(context.Background(),"demo");err!=nil{t.Fatal(err)}
     if _,ok:=runner.local[old];ok{t.Fatal("verified retry left old image")}
+}
+
+func TestAbandonedReleaseDoesNotOwnPreexistingOrUnpulledImages(t *testing.T){
+    for _,preexisting:=range []bool{false,true}{
+        t.Run(fmt.Sprint(preexisting),func(t *testing.T){
+            root:=testRoot(t)
+            runner:=newImageRunner()
+            c:=Controller{Root:root,Runner:runner}
+            deployImageVersion(t,c,runner,"v1","1")
+            failed:=releaseWithDigest("v2","2")
+            if preexisting{runner.add(failed.Images["api"])}
+            // Fail the pull itself, so no reference was acquired by this release.
+            runner.failOn="deploy/compose.yml pull api"
+            if err:=c.Deploy(context.Background(),failed);err==nil{t.Fatal("expected failure")}
+            pending:=readTestState(t,root).Pending
+            if len(pending.AcquiredImages)!=0||len(pending.PullIntent)!=0{t.Fatal("unobserved acquisition was recorded")}
+            runner.failOn=""
+            runner.calls=nil
+            if err:=c.Recover(context.Background(),"demo");err!=nil{t.Fatal(err)}
+            if _,present:=runner.local[failed.Images["api"]];present!=preexisting{t.Fatal("preexisting image ownership changed")}
+            if len(removals(runner.calls))!=0{t.Fatal("unowned image deletion attempted")}
+        })
+    }
+}
+
+func TestInterruptedPullRequiresObservedExactReference(t *testing.T){
+    root:=testRoot(t)
+    runner:=newImageRunner()
+    c:=Controller{Root:root,Runner:runner}
+    deployImageVersion(t,c,runner,"v1","1")
+    failed:=releaseWithDigest("v2","2")
+    runner.failOn="deploy/compose.yml pull api"
+    if err:=c.Deploy(context.Background(),failed);err==nil{t.Fatal("expected failure")}
+    state:=readTestState(t,root)
+    // Model an interruption after the durable intent and before observation.
+    state.Pending.PullIntent=[]string{failed.Images["api"]}
+    if err:=saveState(filepath.Join(root,".bluegreen"),state);err!=nil{t.Fatal(err)}
+    runner.add(failed.Images["api"])
+    runner.failOn=""
+    if err:=c.Recover(context.Background(),"demo");err!=nil{t.Fatal(err)}
+    if _,present:=runner.local[failed.Images["api"]];present{t.Fatal("observed acquisition not reconciled")}
+}
+
+func TestImageReferenceCanonicalizationSeparatesRegistries(t *testing.T){
+    digest:="@sha256:"+strings.Repeat("a",64)
+    key:=func(value string)string{
+        t.Helper()
+        k,_,err:=parseImageReference(value+digest)
+        if err!=nil{t.Fatal(err)}
+        return k
+    }
+    if key("busybox")!=key("docker.io/library/busybox")||key("index.docker.io/library/busybox")!=key("busybox"){
+        t.Fatal("equivalent Docker Hub reference did not normalize")
+    }
+    if key("docker.io/localhost/app")==key("localhost/app")||key("docker.io/library/app")==key("registry.example.com/library/app"){
+        t.Fatal("distinct registries collided")
+    }
+    if key("localhost:5000/app:latest")!=key("localhost:5000/app"){t.Fatal("digest-qualified tag changed image identity")}
+    for _,raw:=range []string{"@sha256:"+strings.Repeat("a",64),"bad reference"+digest,"nginx:latest"}{
+        if _,_,err:=parseImageReference(raw);err==nil{t.Fatalf("invalid immutable reference accepted: %s",raw)}
+    }
+}
+
+func TestInventoryCannotMoveToAnotherDaemon(t *testing.T){
+    root:=testRoot(t)
+    runner:=newImageRunner()
+    c:=Controller{Root:root,Runner:runner}
+    deployImageVersion(t,c,runner,"v1","1")
+    state:=readTestState(t,root)
+    state.ImageInventory.DaemonID="different-daemon"
+    if err:=saveState(filepath.Join(root,".bluegreen"),state);err!=nil{t.Fatal(err)}
+    runner.calls=nil
+    if err:=c.Deploy(context.Background(),releaseWithDigest("v2","2"));err==nil{t.Fatal("accepted foreign inventory")}
+    if len(runner.calls)!=0{t.Fatal("foreign daemon inventory reached deployment")}
 }

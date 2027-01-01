@@ -16,6 +16,7 @@ import (
     "testing"
     "time"
 
+    "github.com/jmeiracorbal/docker-blue-green/internal/hostscope"
     "github.com/jmeiracorbal/docker-blue-green/internal/openbao"
     "github.com/jmeiracorbal/docker-blue-green/internal/config"
     "github.com/jmeiracorbal/docker-blue-green/internal/testfixture"
@@ -259,6 +260,8 @@ services:
 
     cleanupController:=Controller{Root:projectRoot,EnvFile:envFile}
     t.Cleanup(func(){
+        if _,err:=hostscope.Verify(context.Background(),filepath.Dir(projectRoot),ExecRunner{});err!=nil{return}
+        defer removeTestHostBinding(t,projectRoot)
         for _,slot:=range []string{"blue","green"}{
             env:=cleanupController.environment(release,slot)
             _=ExecRunner{}.Run(context.Background(),projectRoot,env,"docker","compose","--env-file",envFile,

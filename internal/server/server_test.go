@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/jmeiracorbal/docker-blue-green/internal/testfixture"
 )
 
 func testKey(t *testing.T) string {
@@ -97,6 +99,11 @@ func (r *edgeRunner) Run(_ context.Context, _ string, _ []string, name string, a
 		return errors.New("simulated Docker failure")
 	}
 	return nil
+}
+
+func (r *edgeRunner) Output(_ context.Context,dir string,_ []string,_ string,args ...string)(string,error){
+    if value,err,handled:=testfixture.HostScopeOutput(dir,args);handled{return value,err}
+    return "",errors.New("unexpected host scope query")
 }
 
 func TestPrepareProjectRequiresConfiguredHost(t *testing.T){

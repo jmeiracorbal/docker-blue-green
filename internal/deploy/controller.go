@@ -22,6 +22,7 @@ import (
 
     "github.com/jmeiracorbal/docker-blue-green/internal/config"
     "github.com/jmeiracorbal/docker-blue-green/internal/edge"
+    "github.com/jmeiracorbal/docker-blue-green/internal/hostscope"
 )
 
 type Route struct {
@@ -100,13 +101,13 @@ type Controller struct {
 	SecretOverlay string
 	Automatic bool
 	ExpectedActiveHash string
+	daemonID string
 }
 
 var projectPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,62}$`)
 var versionPattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$`)
 var servicePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]*$`)
 var hostPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]*$`)
-var digestPattern = regexp.MustCompile(`@sha256:[a-f0-9]{64}$`)
 
 func ParseRelease(path string) (Release, error) {
 	b, err := os.ReadFile(path)
@@ -139,7 +140,7 @@ func Validate(r Release) error {
 		if !servicePattern.MatchString(s) {
 			return fmt.Errorf("invalid service %q", s)
 		}
-		if !digestPattern.MatchString(img) {
+		if _,_,err:=parseImageReference(img);err!=nil {
 			return fmt.Errorf("image for %s must be pinned to a sha256 digest", s)
 		}
 	}
@@ -252,6 +253,25 @@ func (c Controller) lock(stateDir string) (func(), error) {
 	}
 	return func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN); _ = f.Close() }, nil
 }
+// lockDeployment acquires the shared host lock before the project lock.
+func (c Controller) lockDeployment(root,dir string)(func(),error){
+    hostUnlock,err:=hostscope.LockDirectory(filepath.Dir(root),false)
+    if err!=nil{return nil,err}
+    projectUnlock,err:=c.lock(dir)
+    if err!=nil{hostUnlock();return nil,err}
+    return func(){projectUnlock();hostUnlock()},nil
+}
+
+// verifyHost binds the operation to the explicitly provisioned daemon
+// scope, not merely to a directory selected by the caller.
+func (c *Controller) verifyHost(ctx context.Context,root string,s State)error{
+    scope,err:=hostscope.Verify(ctx,filepath.Dir(root),c.Runner)
+    if err!=nil{return err}
+    if err:=s.verifyImageDaemon(scope.DaemonID);err!=nil{return err}
+    c.daemonID=scope.DaemonID
+    return nil
+}
+
 func readState(dir string) (State, error) {
 	b, err := os.ReadFile(filepath.Join(dir, "state.json"))
 	if errors.Is(err, os.ErrNotExist) {
@@ -387,10 +407,7 @@ func (c Controller) deploy(ctx context.Context, r Release, incoming *archiveInpu
 	}
 	root, dir, err := c.rootAndState()
 	if err != nil { return err }
-	hostUnlock,err:=lockImageHost(root)
-	if err!=nil{return err}
-	defer hostUnlock()
-	unlock, err := c.lock(dir)
+	unlock, err := c.lockDeployment(root,dir)
 	if err != nil { return err }
 	defer unlock()
 	s, err := readState(dir)
@@ -455,8 +472,10 @@ func (c Controller) deploy(ctx context.Context, r Release, incoming *archiveInpu
 		}
 		return fmt.Errorf("resolve OpenBao secrets: %w", err)
 	}
-	// Explicit recovery remains independent of the incoming release.
-	// Every deployment validates its immutable source before recovery.
+	// Every deployment validates its immutable source and journal before
+	// checking the provisioned daemon and making any Docker mutation.
+	if err:=validateTransition(s,r.Project);err!=nil{return err}
+	if err:=c.verifyHost(ctx,root,s);err!=nil{return err}
 	if err := c.recoverTransition(ctx, root, dir, r.Project, &s, prepared); err != nil { return err }
 	if s.ActiveVersion != "" {
 		if _, err := retainedSlotRoot(root, s.active(r.Project)); err != nil { return err }
@@ -536,7 +555,7 @@ func (c Controller) deploy(ctx context.Context, r Release, incoming *archiveInpu
 	}
 	target := slotRecord{Release:r, Slot:slot, Hash:currentHash, LifecycleHash:lifecycleHash, Bundle:bundleID, SecretOverlay:overlay}
 	target.SecretRevision = revision
-	if err := beginDeployment(dir, &s, target); err != nil { return err }
+	if err := beginDeployment(dir, &s, target,c.daemonID); err != nil { return err }
 
 	// Shared infrastructure is outside application rollback; its changes
 	// are not reverted by recovery. No inactive application mutation
@@ -544,7 +563,7 @@ func (c Controller) deploy(ctx context.Context, r Release, incoming *archiveInpu
 	if infra!="" && !c.Automatic {
 		// A service with a build is not pulled by `up`, which never builds here.
 		if len(plan.InfrastructureImages)>0 {
-			if err = c.run(ctx, root, infra, r, "blue", append([]string{"pull"},plan.InfrastructureImages...)...); err != nil {
+			if err = c.pullReleaseImages(ctx,root,dir,&s,infra,r,infraScope,plan.InfrastructureImages); err != nil {
 				return fmt.Errorf("pull infrastructure images: %w", err)
 			}
 		}
@@ -566,7 +585,7 @@ func (c Controller) deploy(ctx context.Context, r Release, incoming *archiveInpu
 	}
 	secretOnly := s.ActiveVersion == r.Version && maps.Equal(s.ActiveImages, r.Images) && s.ActiveBundle==bundleID
 	if !secretOnly {
-		if err = c.run(ctx, root, app, r, slot, "pull"); err != nil {
+		if err = c.pullReleaseImages(ctx,root,dir,&s,app,r,applicationScope(r,slot),plan.ApplicationImages); err != nil {
 			return fmt.Errorf("pull release images: %w", err)
 		}
 	}
@@ -576,8 +595,8 @@ func (c Controller) deploy(ctx context.Context, r Release, incoming *archiveInpu
 			if err:=verifyInfrastructure();err!=nil{return fmt.Errorf("validate shared infrastructure after before_start: %w",err)}
 		}
 	}
-	upArgs := []string{"up", "-d", "--no-build", "--wait", "--wait-timeout", strconv.Itoa(int(c.WaitTimeout.Seconds())), "--remove-orphans"}
-	if secretOnly { upArgs = append(upArgs, "--pull", "never", "--force-recreate") }
+	upArgs := []string{"up", "-d", "--no-build", "--wait", "--wait-timeout", strconv.Itoa(int(c.WaitTimeout.Seconds())), "--remove-orphans", "--pull", "never"}
+	if secretOnly { upArgs = append(upArgs, "--force-recreate") }
 	if err = c.run(ctx, root, app, r, slot, upArgs...); err != nil {
 		return fmt.Errorf("start inactive slot: %w", err)
 	}
@@ -605,14 +624,13 @@ func (c Controller) Rollback(ctx context.Context, project string) error {
 	}
 	root, dir, err := c.rootAndState()
 	if err != nil { return err }
-	hostUnlock,err:=lockImageHost(root)
-	if err!=nil{return err}
-	defer hostUnlock()
-	unlock, err := c.lock(dir)
+	unlock, err := c.lockDeployment(root,dir)
 	if err != nil { return err }
 	defer unlock()
 	s, err := readState(dir)
 	if err != nil { return err }
+	if err:=validateTransition(s,project);err!=nil{return err}
+	if err:=c.verifyHost(ctx,root,s);err!=nil{return err}
 	if err := c.recoverTransition(ctx, root, dir, project, &s, ""); err != nil { return err }
 	if s.PreviousVersion == "" {
 		return errors.New("no previous release available for rollback")

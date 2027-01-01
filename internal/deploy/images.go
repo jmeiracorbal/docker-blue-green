@@ -8,29 +8,9 @@ import (
     "path/filepath"
     "reflect"
     "strings"
-    "syscall"
 
     "github.com/jmeiracorbal/docker-blue-green/internal/config"
 )
-
-// The shared Edge root defines one managed server. Use the same directory
-// lock as server provisioning and enrollment, before taking any project lock.
-// Every deployment, recovery, rollback and historical adoption participates.
-func lockImageHost(root string) (func(),error) {
-    base:=filepath.Dir(root)
-    info,err:=os.Lstat(base)
-    if err!=nil{return nil,err}
-    if !info.IsDir(){return nil,errors.New("invalid managed server directory")}
-    file,err:=os.Open(base)
-    if err!=nil{return nil,err}
-    opened,err:=file.Stat()
-    if err!=nil||!os.SameFile(info,opened){file.Close();return nil,errors.New("managed server directory changed")}
-    if err:=syscall.Flock(int(file.Fd()),syscall.LOCK_EX|syscall.LOCK_NB);err!=nil{
-        file.Close()
-        return nil,fmt.Errorf("another managed server operation is running: %w",err)
-    }
-    return func(){_ = syscall.Flock(int(file.Fd()),syscall.LOCK_UN);_ = file.Close()},nil
-}
 
 // imageInventory is persisted in the existing transition journal. Only
 // generations actually displaced from committed slots and references from
@@ -38,6 +18,7 @@ func lockImageHost(root string) (func(),error) {
 // repository discovery or invented pre-upgrade history.
 type imageInventory struct {
     Project string `json:"project"`
+    DaemonID string `json:"daemon_id"`
     History []imageGeneration `json:"history,omitempty"`
     Candidates []string `json:"candidates,omitempty"`
 }
@@ -47,27 +28,20 @@ type imageGeneration struct {
     Images []string `json:"images"`
 }
 
-func imageDigest(ref string) (string,error) {
-    repository,digest,ok:=strings.Cut(ref,"@")
-    if !ok||repository==""||strings.ContainsAny(repository," \t\r\n")||!digestPattern.MatchString(ref)||strings.Contains(digest,"@"){
-        return "",errors.New("invalid immutable image reference")
-    }
-    return digest,nil
-}
-
 func validateImageReferences(refs []string)error{
     seen:=map[string]bool{}
     for _,ref:=range refs{
-        if _,err:=imageDigest(ref);err!=nil{return err}
-        if seen[ref]{return errors.New("duplicate image inventory reference")}
-        seen[ref]=true
+        key,_,err:=parseImageReference(ref)
+        if err!=nil{return err}
+        if key!=ref||seen[key]{return errors.New("noncanonical or duplicate image inventory reference")}
+        seen[key]=true
     }
     return nil
 }
 
 func validateImageInventory(inventory *imageInventory,project string)error{
     if inventory==nil{return nil}
-    if inventory.Project!=project||!projectPattern.MatchString(project){
+    if inventory.Project!=project||!projectPattern.MatchString(project)||inventory.DaemonID==""||strings.ContainsAny(inventory.DaemonID," \t\r\n"){
         return errors.New("image inventory differs from project identity")
     }
     seen:=map[string]bool{}
@@ -81,16 +55,29 @@ func validateImageInventory(inventory *imageInventory,project string)error{
     return validateImageReferences(inventory.Candidates)
 }
 
-func (s *State) inventory(project string)(*imageInventory,error){
+func (s State) verifyImageDaemon(daemonID string)error{
+    if s.ImageInventory!=nil&&s.ImageInventory.DaemonID!=daemonID{
+        return errors.New("persisted image inventory belongs to a different Docker daemon")
+    }
+    return nil
+}
+
+func (s *State) inventory(project,daemonID string)(*imageInventory,error){
     if err:=validateImageInventory(s.ImageInventory,project);err!=nil{return nil,err}
-    if s.ImageInventory==nil{s.ImageInventory=&imageInventory{Project:project}}
+    if err:=s.verifyImageDaemon(daemonID);err!=nil{return nil,err}
+    if daemonID==""{return nil,errors.New("Docker daemon identity is required")}
+    if s.ImageInventory==nil{s.ImageInventory=&imageInventory{Project:project,DaemonID:daemonID}}
     return s.ImageInventory,nil
 }
 
-func releaseReferences(r Release)[]string{
+func releaseReferences(r Release)([]string,error){
     refs:=map[string]bool{}
-    for _,ref:=range r.Images{refs[ref]=true}
-    return sortedKeys(refs)
+    for _,ref:=range r.Images{
+        key,_,err:=parseImageReference(ref)
+        if err!=nil{return nil,err}
+        refs[key]=true
+    }
+    return sortedKeys(refs),nil
 }
 
 // Secret revisions and slot changes do not create new image generations.
@@ -98,24 +85,19 @@ func generationIdentity(record slotRecord)string{
     return bundleReleaseHash(hash(record.Release),record.Bundle)
 }
 
-func (s *State) rememberEvictedGeneration(project string)error{
-    inventory,err:=s.inventory(project)
+func (s *State) rememberEvictedGeneration(project,daemonID string)error{
+    inventory,err:=s.inventory(project,daemonID)
     if err!=nil{return err}
     previous:=s.previous(project)
     if previous.Release.Version==""{return nil}
-    generation:=imageGeneration{generationIdentity(previous),releaseReferences(previous.Release)}
+    refs,err:=releaseReferences(previous.Release)
+    if err!=nil{return err}
+    generation:=imageGeneration{generationIdentity(previous),refs}
     history:=[]imageGeneration{generation}
     for _,old:=range inventory.History{
         if old.Identity!=generation.Identity{history=append(history,old)}
     }
     inventory.History=history
-    return nil
-}
-
-func (s *State) rememberAbandonedImages(project string,release Release)error{
-    inventory,err:=s.inventory(project)
-    if err!=nil{return err}
-    inventory.queue(releaseReferences(release))
     return nil
 }
 
@@ -131,14 +113,16 @@ func (i *imageInventory) queue(refs []string){
 // commit or recovery. A failed deployment cannot advance the generation list.
 func (s *State) applyImageRetention(project string,retain int)error{
     if s.ImageInventory==nil{return nil}
-    inventory,err:=s.inventory(project)
-    if err!=nil{return err}
+    inventory:=s.ImageInventory
+    if err:=validateImageInventory(inventory,project);err!=nil{return err}
     slots:=map[string]bool{}
     keep:=map[string]bool{}
     for _,record:=range []slotRecord{s.active(project),s.previous(project)}{
         if record.Release.Version!=""{
             slots[generationIdentity(record)]=true
-            for _,ref:=range record.Release.Images{keep[ref]=true}
+            refs,err:=releaseReferences(record.Release)
+            if err!=nil{return err}
+            for _,ref:=range refs{keep[ref]=true}
         }
     }
     var history []imageGeneration
@@ -221,12 +205,13 @@ func imageProjects(root,project string,s State)([]imageProject,error){
 // Verify every recorded reference before any Docker deletion. Pending
 // transactions protect their targets and their untrimmed history. An unknown
 // or incomplete retained contract blocks cleanup rather than guessing.
-func (p *imageProject) verifyAndTrim()error{
+func (p *imageProject) verifyAndTrim(daemonID string)error{
     s:=&p.state
     // A previous state write may have renamed the file but not synced the
     // directory. Confirm durability for every project before deletion.
     if err:=syncDirectory(filepath.Join(p.root,".bluegreen"));err!=nil{return err}
     if err:=validateTransition(*s,p.project);err!=nil{return err}
+    if err:=s.verifyImageDaemon(daemonID);err!=nil{return err}
     records:=[]slotRecord{s.active(p.project),s.previous(p.project)}
     if s.Pending!=nil{records=append(records,s.Pending.Target)}
     retain:=0
@@ -266,41 +251,19 @@ func (p imageProject) protectedImages()[]string{
     return sortedKeys(set)
 }
 
-// Docker Hub can display its canonical library references without the
-// registry or library prefix. Normalize only these equivalent names and
-// strip a tag from a digest-qualified reference; never match prefixes.
-func imageReferenceKey(ref string)string{
-    name,digest,_:=strings.Cut(ref,"@")
-    lastSlash:=strings.LastIndex(name,"/")
-    if colon:=strings.LastIndex(name,":");colon>lastSlash{name=name[:colon]}
-    name=strings.TrimPrefix(strings.TrimPrefix(name,"docker.io/"),"index.docker.io/")
-    first,_,slash:=strings.Cut(name,"/")
-    if !slash{name="library/"+name}
-    if !strings.ContainsAny(first,".:")&&first!="localhost"||strings.HasPrefix(name,"library/"){
-        name="docker.io/"+name
-    }
-    return name+"@"+digest
-}
-
-func validLocalImageID(id string)bool{
-    return strings.HasPrefix(id,"sha256:")&&bundleIDPattern.MatchString(strings.TrimPrefix(id,"sha256:"))
-}
-
-type localImage struct{reference,id string}
-
-func (c Controller) listLocalImages(ctx context.Context,root string,env []string)(map[string]localImage,error){
+func (c Controller) listLocalImages(ctx context.Context,root string,env []string)(map[string]string,error){
     raw,err:=c.Runner.Output(ctx,root,env,"docker","image","ls","--all","--no-trunc","--digests","--format","{{.Repository}}@{{.Digest}}\t{{.ID}}")
     if err!=nil{return nil,safeFailure(ctx,"maintenance","list_images","indeterminate","cannot verify local image inventory",err)}
-    images:=map[string]localImage{}
+    images:=map[string]string{}
     for _,line:=range strings.Split(strings.TrimSpace(raw),"\n"){
         if line==""{continue}
         ref,id,ok:=strings.Cut(line,"\t")
         if !ok||!validLocalImageID(id){return nil,errors.New("invalid local image inventory evidence")}
         if strings.HasSuffix(ref,"@<none>"){continue}
-        if _,err:=imageDigest(ref);err!=nil{return nil,err}
-        key:=imageReferenceKey(ref)
-        if existing,ok:=images[key];ok&&existing.id!=id{return nil,errors.New("ambiguous local image reference")}
-        images[key]=localImage{ref,id}
+        key,_,err:=parseImageReference(ref)
+        if err!=nil{return nil,err}
+        if existing,ok:=images[key];ok&&existing!=id{return nil,errors.New("ambiguous local image reference")}
+        images[key]=id
     }
     return images,nil
 }
@@ -328,7 +291,7 @@ func (c Controller) reconcileImages(ctx context.Context,root string,s State,proj
     projects,err:=imageProjects(root,project,s)
     if err!=nil{return err}
     for i:=range projects{
-        if err:=projects[i].verifyAndTrim();err!=nil{return fmt.Errorf("verify managed image references: %w",err)}
+        if err:=projects[i].verifyAndTrim(c.daemonID);err!=nil{return fmt.Errorf("verify managed image references: %w",err)}
     }
     protected:=map[string]bool{}
     candidates:=map[string]bool{}
@@ -344,20 +307,20 @@ func (c Controller) reconcileImages(ctx context.Context,root string,s State,proj
     if err!=nil{return err}
     protectedDigests,protectedIDs:=map[string]bool{},map[string]bool{}
     for ref:=range protected{
-        digest,err:=imageDigest(ref)
+        key,digest,err:=parseImageReference(ref)
         if err!=nil{return err}
         protectedDigests[digest]=true
-        if image,ok:=local[imageReferenceKey(ref)];ok{protectedIDs[image.id]=true}
+        if id,ok:=local[key];ok{protectedIDs[id]=true}
     }
-    eligible:=map[string]localImage{}
+    eligible:=map[string]string{}
     done:=map[string]bool{}
     for ref:=range candidates{
-        digest,err:=imageDigest(ref)
+        key,digest,err:=parseImageReference(ref)
         if err!=nil{return err}
-        image,ok:=local[imageReferenceKey(ref)]
+        id,ok:=local[key]
         if !ok{done[ref]=true;continue}
-        if protectedDigests[digest]||protectedIDs[image.id]{continue}
-        eligible[imageReferenceKey(ref)]=image
+        if protectedDigests[digest]||protectedIDs[id]{continue}
+        eligible[key]=id
     }
     var failures []error
     if len(eligible)>0{
@@ -365,9 +328,8 @@ func (c Controller) reconcileImages(ctx context.Context,root string,s State,proj
         if err!=nil{return err}
         attempted:=map[string]error{}
         for _,key:=range sortedKeys(eligible){
-            image:=eligible[key]
-            if runtime[image.id]{continue}
-            err:=c.Runner.Run(ctx,root,env,"docker","image","rm","--no-prune",image.reference)
+            if runtime[eligible[key]]{continue}
+            err:=c.Runner.Run(ctx,root,env,"docker","image","rm","--no-prune",key)
             if err!=nil{err=safeFailure(ctx,"maintenance","remove_image","indeterminate","cannot remove an unreferenced release image",err)}
             attempted[key]=err
         }
@@ -378,7 +340,7 @@ func (c Controller) reconcileImages(ctx context.Context,root string,s State,proj
                 return errors.Join(append(failures,err)...)
             }
             for ref:=range candidates{
-                if _,ok:=after[imageReferenceKey(ref)];!ok{done[ref]=true}
+                if _,ok:=after[ref];!ok{done[ref]=true}
             }
             // Confirm absence, even when Docker returned an error: another
             // exact alias removed earlier may already have removed the image.

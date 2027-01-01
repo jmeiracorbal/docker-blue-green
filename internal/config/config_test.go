@@ -260,3 +260,9 @@ func TestImageRetentionContract(t *testing.T) {
     }
     if _,err:=Parse([]byte("version: 1\nretention:\n  images: 2\n"));err==nil{t.Fatal("accepted retention in historical contract")}
 }
+
+func TestNullRetentionIsNotAnOmittedPolicy(t *testing.T){
+    for _,body:=range []string{"retention: null","retention: ~","retention:","retention: !!null null","retention: []","retention: false"}{
+        if _,err:=Parse([]byte("version: 2\n"+body+"\n"));err==nil{t.Fatalf("accepted invalid retention declaration %q",body)}
+    }
+}

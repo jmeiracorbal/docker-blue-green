@@ -45,7 +45,7 @@ Zero (also the default when omitted) keeps one generation for blue and one for g
 flowchart TD
     Commit[Commit or recover release] --> Journal[Persist evicted generations and abandoned references]
     Journal --> Policy[Apply active contract retention]
-    Policy --> Scope[Verify all project journals under managed server lock]
+    Policy --> Scope[Verify daemon binding and all project journals under the host lock]
     Scope --> Runtime[Inspect local images and all containers]
     Runtime --> Safe{Exact candidate no longer protected?}
     Safe -->|No| Retry[Keep candidate for reconciliation]
@@ -54,9 +54,9 @@ flowchart TD
     Remove -->|Failure| Retry
 ```
 
-The journal records exact evicted release images and abandoned deployment references, never images merely sharing a repository. The active contract determines retention. Older installations contribute their authenticated retained slots, not invented history. Decreasing retention can release images; increasing it does not restore previously removed images.
+The journal records exact evicted release images and verified acquisitions from abandoned deployments, never images merely sharing a repository. Before Compose pulls release-managed images, the engine persists the exact references that are absent locally. It observes their presence after the pull, including partial pulls or recovery of an interrupted acquisition. A failed release cannot claim a pre-existing image or an image that was never acquired. Successful pulls must resolve every declared immutable image locally before startup. The active contract determines retention. Older installations contribute their authenticated retained slots, not invented history. Decreasing retention can release images; increasing it does not restore previously removed images.
 
-All projects in the managed server's shared Edge directory participate in one directory lock, also used by server provisioning. Cleanup verifies retained and pending state from every project in that scope and protects digests and local image IDs used by any container on the Docker daemon, including stopped containers. BlueGreen's managed server model uses one shared Edge and deployment account; independent installations sharing a daemon are not a supported coordination scope.
+The managed server is bound to the local Docker daemon identity and the canonical shared Edge directory. Explicit server configuration creates the durable `bluegreen-host-scope` Docker volume containing scope labels, not application data. Existing installations must reconcile server configuration once before using this engine; deployment never creates or adopts a missing binding. Every deployment, recovery, rollback and migration verifies the binding and the existing Edge identity, then coordinates through the same directory lock used by server provisioning. The journal binds acquired references to that daemon. Another root, daemon, overridden context or unverified scope is rejected. Cleanup verifies retained and pending state from every project in that scope and protects digests and local image IDs used by any container on the daemon, including stopped containers. Do not remove the scope volume or independently manage release-image acquisition while BlueGreen is operating.
 
 Only recorded, unreferenced digest references are removed locally, without force or ancestor pruning. A failure is reported as maintenance after commit and does not undo traffic. The same committed release or `bluegreen recover` retries durable cleanup without redeploying the application. No registry, volume, container, or unrelated tag is deleted by image maintenance.
 

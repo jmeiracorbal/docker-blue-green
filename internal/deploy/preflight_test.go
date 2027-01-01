@@ -18,7 +18,7 @@ type remoteTestRunner struct {
 func (r *remoteTestRunner) Output(ctx context.Context, dir string, env []string, bin string, args ...string) (string,error) {
 	command := strings.Join(args," ")
 	switch {
-	case strings.HasPrefix(command,"info "):
+	case command=="info --format {{json .SecurityOptions}}":
 		return "[]",nil
 	case command == "compose version --short":
 		return "2.30.0",nil

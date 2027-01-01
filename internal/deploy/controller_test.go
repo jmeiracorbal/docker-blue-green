@@ -18,7 +18,6 @@ import (
 
 type fakeRunner struct {
 	calls     []string
-	images    string
 	failOn    string
 	unhealthy bool
 	badIdentity bool
@@ -32,7 +31,8 @@ func (f *fakeRunner) Run(_ context.Context, _ string, _ []string, bin string, ar
 	}
 	return nil
 }
-func (f *fakeRunner) Output(_ context.Context, _ string, env []string, bin string, args ...string) (string, error) {
+func (f *fakeRunner) Output(_ context.Context, dir string, env []string, bin string, args ...string) (string, error) {
+	if value,err,handled:=testfixture.HostScopeOutput(dir,args);handled{return value,err}
 	c := bin + " " + strings.Join(args, " ")
 	f.calls = append(f.calls, c)
 	if f.failOn != "" && strings.Contains(c, f.failOn) {
@@ -52,7 +52,7 @@ func (f *fakeRunner) Output(_ context.Context, _ string, env []string, bin strin
 		return prefix+args[len(args)-1], nil
 	}
 	if len(args) >= 2 && args[0] == "image" && args[1] == "ls" {
-		return f.images, nil
+		return "", nil
 	}
 	if len(args) >= 2 && args[0] == "image" && args[1] == "inspect" {
 		_, id, ok := strings.Cut(args[len(args)-1], "@")

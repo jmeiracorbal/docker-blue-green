@@ -51,7 +51,7 @@ func (r *runtimeFaultRunner) Output(ctx context.Context,dir string,env []string,
         encoded,err:=json.Marshal(model)
         return string(encoded),err
     }
-    if strings.HasPrefix(command,"image inspect ")&&strings.Contains(command,"/task@sha256:"){
+    if strings.HasPrefix(command,"image inspect ")&&strings.Contains(command,"/task@sha256:")&&r.infraModels>1{
         r.taskInspections++
         switch r.fault {
         case "missing task image":

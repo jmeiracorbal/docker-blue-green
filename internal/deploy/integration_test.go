@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+    "github.com/jmeiracorbal/docker-blue-green/internal/hostscope"
     "github.com/jmeiracorbal/docker-blue-green/internal/openbao"
 )
 
@@ -37,7 +38,7 @@ func TestLiveBlueGreen(t *testing.T) {
 		t.Fatal(err)
 	}
 	appImage := strings.TrimSpace(string(dig))
-	if !digestPattern.MatchString(appImage) {
+	if _,_,err:=parseImageReference(appImage);err!=nil {
 		t.Fatalf("expected a pinned image digest: %s", appImage)
 	}
 	root := t.TempDir()
@@ -116,6 +117,9 @@ x-bluegreen:
 	}
 	release := Release{Project: name, Version: "v1", Images: map[string]string{"app": appImage}, Routes: []Route{{Host: "app.localhost", Service: "app", Port: 80}}}
 	t.Cleanup(func() {
+        // Never tear down a foreign Edge if provisioning was rejected.
+        if _,err:=hostscope.Verify(context.Background(),filepath.Dir(root),ExecRunner{});err!=nil{return}
+        defer removeTestHostBinding(t,root)
 		for _, slot := range []string{"blue", "green"} {
 			env := c.environment(release, slot)
 			_ = ExecRunner{}.Run(context.Background(), root, env, "docker", "compose", "--env-file", c.EnvFile, "-f", filepath.Join(root, "deploy/compose.yml"), "down", "--remove-orphans")
@@ -271,4 +275,18 @@ x-bluegreen:
 	remaining,err:=exec.CommandContext(ctx,"docker","ps","-aq","--filter","label=com.docker.compose.project="+name+"-"+committed.PreviousSlot).Output()
 	if err!=nil || strings.TrimSpace(string(remaining))!="" {t.Fatalf("abandoned application containers remain: %s %v",remaining,err)}
 	if err:=c.Rollback(ctx,name);err==nil || !strings.Contains(err.Error(),"no previous release"){t.Fatalf("unsafe rollback after failed replacement: %v",err)}
+}
+
+// removeTestHostBinding removes only the verified disposable fixture's
+// daemon metadata, after its Compose resources have been removed.
+func removeTestHostBinding(t *testing.T,root string){
+    t.Helper()
+    runner:=ExecRunner{}
+    if _,err:=hostscope.Verify(context.Background(),filepath.Dir(root),runner);err!=nil{
+        t.Errorf("verify fixture scope before cleanup: %v",err)
+        return
+    }
+    if err:=runner.Run(context.Background(),root,os.Environ(),"docker","volume","rm",hostscope.VolumeName);err!=nil{
+        t.Errorf("remove fixture scope: %v",err)
+    }
 }
