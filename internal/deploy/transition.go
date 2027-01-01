@@ -207,7 +207,7 @@ func (c Controller) recoverTransition(ctx context.Context, root, dir, project st
 		if err != nil {
 			return fmt.Errorf("validate committed release: %w", err)
 		}
-		if err := c.verifyReleaseContainers(ctx, root, filepath.Join(activeRoot, "deploy", "compose.yml"), active.Release, active.Slot, active.SecretOverlay); err != nil {
+		if err := c.verifyApplicationContainers(ctx, root, filepath.Join(activeRoot, "deploy", "compose.yml"), active.Release, active.Slot, active.SecretOverlay); err != nil {
 			return fmt.Errorf("committed release cannot safely receive traffic: %w", err)
 		}
 	}

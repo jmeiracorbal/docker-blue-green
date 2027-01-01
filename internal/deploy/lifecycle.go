@@ -44,12 +44,25 @@ func (c Controller) runLifecycleStep(
     ctx context.Context, root, app, infra string, infrastructureHooks map[string]bool, release Release, slot string,
     step config.LifecycleStep,
 ) error {
-    compose:=app
+    compose,scope:=app,applicationScope(release,slot)
     if infrastructureHooks[step.Service] {
         if infra=="" { return fmt.Errorf("infrastructure Compose is missing")}
-        compose,slot=infra,"blue"
+        compose,scope=infra,infrastructureScope(release)
     }
+    targets,err:=c.resolvedRuntimeTargets(ctx,root,compose,release,scope,[]string{step.Service})
+    if err!=nil{return err}
+    target:=targets[step.Service]
+    before,err:=c.localImageID(ctx,root,release,scope,step.Service,target.reference)
+    if err!=nil{return err}
+    // The resolved service selects the exact immutable reference. With
+    // --pull never, no --build, and no dependency startup, Compose must use
+    // the already verified local image. Synchronous success proves exit 0;
+    // --rm leaves no task container behind.
     args:=[]string{"run","--rm","--no-deps","-T","--pull","never","--entrypoint",step.Entrypoint,step.Service}
     args=append(args,step.Args...)
-    return c.run(ctx,root,compose,release,slot,args...)
+    if err:=c.run(ctx,root,compose,release,scope.slot,args...);err!=nil{return err}
+    after,err:=c.localImageID(ctx,root,release,scope,step.Service,target.reference)
+    if err!=nil{return err}
+    if before!=after{return fmt.Errorf("lifecycle service %s local immutable image identity changed",step.Service)}
+    return nil
 }

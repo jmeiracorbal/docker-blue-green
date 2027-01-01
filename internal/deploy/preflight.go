@@ -69,12 +69,19 @@ type resolvedMount struct {
 		CreateHostPath bool `json:"create_host_path"`
 	} `json:"bind"`
 }
+type resolvedHealthcheck struct {
+    Disable bool `json:"disable"`
+    Test []string `json:"test"`
+}
 type resolvedService struct {
+    Image string `json:"image"`
+    Healthcheck *resolvedHealthcheck `json:"healthcheck"`
 	User       string          `json:"user"`
 	UserNSMode string          `json:"userns_mode"`
 	Volumes    []resolvedMount `json:"volumes"`
 }
 type resolvedCompose struct {
+    Name string `json:"name"`
 	Services map[string]resolvedService  `json:"services"`
 	Networks map[string]resolvedResource `json:"networks"`
 	Volumes  map[string]resolvedResource `json:"volumes"`
@@ -95,7 +102,7 @@ func (c Controller) preflightRemote(ctx context.Context, root, source string, r 
 	infra := filepath.Join(source, "deploy", "infrastructure", "compose.yml")
 	provided := map[string]map[string]bool{"network": {}, "volume": {}}
 	if _, err := os.Stat(infra); err == nil {
-		model, err := c.resolveComposeModel(ctx, root, infra, r, "blue")
+		model, err := c.resolveComposeModel(ctx, root, infra, r, "blue", "preflight")
 		if err != nil { return err }
 		if err := c.checkResolvedCompose(ctx, root, source, infra, r, "blue", p, model, nil); err != nil { return err }
 		for _, group := range []struct{kind string; resources map[string]resolvedResource}{
@@ -109,19 +116,19 @@ func (c Controller) preflightRemote(ctx context.Context, root, source string, r 
 		return safeFailure(ctx, "preflight", "compose_file", "configuration", "required Compose file is unavailable", err)
 	}
 	app := filepath.Join(source, "deploy", "compose.yml")
-	model, err := c.resolveComposeModel(ctx, root, app, r, slot)
+	model, err := c.resolveComposeModel(ctx, root, app, r, slot, "preflight")
 	if err != nil { return err }
 	return c.checkResolvedCompose(ctx, root, source, app, r, slot, p, model, provided)
 }
 
-func (c Controller) resolveComposeModel(ctx context.Context, root, compose string, r Release, slot string) (resolvedCompose, error) {
+func (c Controller) resolveComposeModel(ctx context.Context, root, compose string, r Release, slot, phase string) (resolvedCompose, error) {
 	var model resolvedCompose
 	raw, err := c.Runner.Output(ctx, root, c.environment(r, slot), "docker", c.composeArgs(compose, "config", "--format", "json")...)
 	if err != nil {
-		return model, safeFailure(ctx, "preflight", "compose_config", "configuration", "Compose could not resolve the remote configuration", err)
+		return model, safeFailure(ctx, phase, "compose_config", "configuration", "Compose could not resolve the configuration", err)
 	}
 	if err := json.Unmarshal([]byte(raw), &model); err != nil || model.Services == nil {
-		return model, safeFailure(ctx, "preflight", "compose_config", "configuration", "resolved Compose configuration is invalid", err)
+		return model, safeFailure(ctx, phase, "compose_config", "configuration", "resolved Compose configuration is invalid", err)
 	}
 	return model, nil
 }

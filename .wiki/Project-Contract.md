@@ -49,7 +49,7 @@ When a build context lives in a Git submodule, set `submodules: true` in the cal
 
 Lifecycle hooks are declared as service, entrypoint, argv and a bounded timeout. They run through Compose rather than through an application-specific host script. Operations can execute before application startup or before traffic switching. They must be idempotent and safe to retry; database and external effects are not reverted by slot rollback.
 
-Infrastructure services are persistent unless explicitly listed in `lifecycle.one_off_services`. A persistent service may also run a lifecycle hook without being excluded from normal startup. A one-off service must belong to built, release-managed infrastructure and have at least one declared lifecycle operation.
+Release-managed infrastructure must resolve to Compose project `${PROJECT_NAME}-infrastructure` and its release-supplied image reference. Persistent release-managed containers are checked for matching image identity, project and service labels, running state, and health. A declared healthcheck must succeed; services without a probe may report no health status. Infrastructure services are persistent unless explicitly listed in `lifecycle.one_off_services`. A persistent service may also run a lifecycle hook without being excluded from normal startup. A one-off service must belong to built, release-managed infrastructure and have at least one declared lifecycle operation.
 
 ```yaml
 lifecycle:

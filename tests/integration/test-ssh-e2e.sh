@@ -207,7 +207,10 @@ deploy_release v1 "$V1_IMAGE"
 assert_route v1 blue
 # A persistent built service with a hook must remain running. A declared
 # one-off service must not leave a persistent or exited task container.
-test -n "$(docker ps -q --filter label=com.docker.compose.project=bge2e-infrastructure --filter label=com.docker.compose.service=file-reader)"
+reader_id="$(docker ps -q --filter label=com.docker.compose.project=bge2e-infrastructure --filter label=com.docker.compose.service=file-reader)"
+test -n "$reader_id"
+test "$(docker inspect --format '{{.Image}}' "$reader_id")" = "$(docker image inspect --format '{{.Id}}' "$FILE_READER_IMAGE")"
+test "$(docker inspect --format '{{.State.Running}}' "$reader_id")" = true
 test -z "$(docker ps -aq --filter label=com.docker.compose.project=bge2e-infrastructure --filter label=com.docker.compose.service=file-check)"
 ssh "${SSH_ARGS[@]}" "$SSH_TARGET" \
   "cd '$REMOTE_REL' && test ! -e deploy && test \$(stat -c %a .bluegreen/bundles/$bundle_id/deploy/bundle-readable.txt) = 644 && test \$(stat -c %a .bluegreen/bundles/$bundle_id/deploy/infrastructure/copy-readable.txt) = 644"

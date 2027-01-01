@@ -15,11 +15,13 @@ flowchart TD
     Preflight -->|Reject| Stop
     Preflight -->|Accept| Prepare[Persist intent and prepare inactive slot]
     Prepare --> Infra[Prepare shared infrastructure]
-    Infra --> Pull[Pull inactive application images]
+    Infra --> VerifyInfra[Verify persistent infrastructure identity and health]
+    VerifyInfra --> Pull[Pull inactive application images]
     Pull --> Before[Before-start hooks]
-    Before --> Start[Start inactive application]
-    Start --> Check[Verify application identity and health]
-    Check --> Hooks[Before-switch hooks and recheck]
+    Before --> VerifyAfter[Recheck persistent infrastructure]
+    VerifyAfter --> Start[Start inactive application]
+    Start --> Check[Verify application and persistent infrastructure]
+    Check --> Hooks[Before-switch hooks and final identity checks]
     Hooks --> Ready{Ready?}
     Ready -->|No| Keep[Keep committed traffic]
     Ready -->|Yes| Switch[Validate and reload Edge routes]
@@ -37,7 +39,7 @@ The Go archive receiver uses a private preparation directory, rejects unsafe ent
 
 Remote preflight checks the received contract, local Docker and Compose availability, storage, required resources, declared mounts where permissions can be established and the configured secret references. Resources owned by infrastructure or Edge are distinguished from resources that must already exist. Checks do not start containers or run migrations.
 
-A validated deployment retains its bundle under content-addressed storage. Shared infrastructure is prepared outside the slots from the validated execution plan: persistent services start, while explicitly declared one-off services run only through their lifecycle operations. The application slot runs immutable image references; lifecycle hooks run at their declared stages. Actual container identity and application health are checked before cutover. Infrastructure readiness is checked through Compose; application verification is distinct from shared infrastructure rollback.
+A validated deployment retains its bundle under content-addressed storage. Shared infrastructure is prepared outside the slots from the validated execution plan: persistent services start, while explicitly declared one-off services run only through their lifecycle operations. The application slot runs immutable image references; lifecycle hooks run at their declared stages. The engine verifies the effective Compose project and immutable image references of release-managed infrastructure before startup. After startup, the same runtime verifier used for application slots checks the local image ID, Compose project and service labels, running state and health of persistent release-managed infrastructure. A declared probe must be healthy; infrastructure without one may have no health status, but an unhealthy or indeterminate state is rejected. Checks precede dependent lifecycle operations and are repeated after hooks and before cutover. Before each hook, the resolved Compose image reference must match the release and resolve to a local immutable image ID. The hook runs synchronously with pulling disabled and is automatically removed; success requires exit zero and an unchanged local image identity. Rollback and secret-only automatic reconciliation do not apply historical image expectations to shared infrastructure.
 
 ## Commit and failure
 

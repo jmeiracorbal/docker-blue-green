@@ -24,7 +24,7 @@ func (r *remoteTestRunner) Output(ctx context.Context, dir string, env []string,
 		return "2.30.0",nil
 	case strings.HasSuffix(command,"config --format json"):
 		if r.model != "" { return r.model,nil }
-		return "{\"services\":{\"api\":{}}}",nil
+		return r.fakeRunner.Output(ctx,dir,env,bin,args...)
 	case strings.HasPrefix(command,"network inspect ") || strings.HasPrefix(command,"volume inspect "):
 		r.calls = append(r.calls,command)
 		if r.failExternal { return "",errors.New("SYNTHETIC_SECRET_MUST_NOT_LEAK") }
@@ -53,7 +53,7 @@ func TestRemotePreflightResourcesAndPermissions(t *testing.T) {
 		raw,err:=json.Marshal(model)
 		if err!=nil{t.Fatal(err)}
 		runner.model=string(raw)
-		resolved, err := c.resolveComposeModel(context.Background(),root,filepath.Join(root,"compose.yml"),release("v1"),"blue")
+		resolved, err := c.resolveComposeModel(context.Background(),root,filepath.Join(root,"compose.yml"),release("v1"),"blue","preflight")
 		if err != nil { return err }
 		return c.checkResolvedCompose(context.Background(),root,root,filepath.Join(root,"compose.yml"),release("v1"),"blue",p,resolved,nil)
 	}
