@@ -72,6 +72,7 @@ type Deployment struct {
 // Lifecycle is a sequence of explicit, container-local one-off operations.
 // Blue-Green does not interpret shell scripts or run database migrations itself.
 type Lifecycle struct {
+    OneOffServices []string `yaml:"one_off_services,omitempty" json:",omitempty"`
     BeforeStart []LifecycleStep `yaml:"before_start,omitempty"`
     BeforeSwitch []LifecycleStep `yaml:"before_switch,omitempty"`
 }
@@ -301,6 +302,16 @@ func (cfg Document) Validate(complete bool) error {
         }
     }
     if cfg.Lifecycle != nil {
+        if cfg.Version == historicalVersion && len(cfg.Lifecycle.OneOffServices) != 0 {
+            return errors.New("one_off_services requires the current contract version")
+        }
+        seen := map[string]bool{}
+        for _, name := range cfg.Lifecycle.OneOffServices {
+            if !servicePattern.MatchString(name) || seen[name] {
+                return fmt.Errorf("invalid or duplicate one-off infrastructure service %q", name)
+            }
+            seen[name] = true
+        }
         if len(cfg.Lifecycle.BeforeStart)>12 || len(cfg.Lifecycle.BeforeSwitch)>12 {
             return errors.New("lifecycle permits at most 12 operations per stage")
         }
@@ -411,15 +422,7 @@ func (cfg Document) validateApplicationServices(data,infrastructure []byte) erro
             if err:=validateApplicationIngressNetwork(data,route.Service);err!=nil{return err}
         }
     }
-    if cfg.Lifecycle!=nil {
-        built,err:=infrastructureBuildServices(infrastructure)
-        if err!=nil{return err}
-        for _,step:=range append(append([]LifecycleStep(nil),cfg.Lifecycle.BeforeStart...),cfg.Lifecycle.BeforeSwitch...) {
-            if _,ok:=model.Services[step.Service];!ok && !built[step.Service] {
-                return fmt.Errorf("lifecycle refers to unknown application Compose service %q, and no infrastructure service with that name declares a build",step.Service)
-            }
-        }
-    }
+    if _,err:=cfg.executionPlan(data,infrastructure);err!=nil{return err}
     if cfg.OpenBao!=nil{
         infra,err:=infrastructureServiceNames(infrastructure)
         if err!=nil{return err}

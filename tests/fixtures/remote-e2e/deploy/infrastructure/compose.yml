@@ -11,3 +11,10 @@ services:
       interval: 2s
       timeout: 3s
       retries: 10
+  file-check:
+    image: "${FILE_CHECK_IMAGE}"
+    build:
+      context: .
+      dockerfile: Dockerfile
+    user: "65532:65532"
+    depends_on: [file-reader]

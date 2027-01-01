@@ -44,10 +44,10 @@ func Configure(args []string, input io.Reader, output io.Writer, revision string
 
     edit,err:=config.ReadProjectEdit(*dir)
     if err!=nil{return err}
+    // Upgrade the working-tree contract explicitly; ambiguous historical
+    // infrastructure execution modes must be declared by the project.
+    if err:=edit.UpgradeContract();err!=nil{return err}
     cfg,compose:=edit.Document,edit.Compose
-    // Explicit configuration prepares the current contract and its workflow pins
-    // together. The original is unchanged if validation or persistence fails.
-    cfg.Version = config.CurrentVersion
     reader:=bufio.NewReader(input)
     ask:=func(question string)(string,error){
         if _,err:=fmt.Fprint(output,question);err!=nil{return "",err}

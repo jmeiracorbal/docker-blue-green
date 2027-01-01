@@ -354,3 +354,28 @@ func TestConfigureUpgradesVersionOnlyAfterCurrentContractValidation(t *testing.T
     if err!=nil||updated.Version!=config.CurrentVersion{t.Fatalf("configuration was not upgraded: %+v %v",updated,err)}
     if err:=Config([]string{"check","--dir",root},io.Discard);err!=nil{t.Fatal(err)}
 }
+
+func TestConfigureRequiresExplicitHistoricalInfrastructureMode(t *testing.T) {
+    root:=t.TempDir()
+    prepareProject(t,root,"api")
+    cfg:=config.Document{Version:1,Project:"demo",Routes:[]config.Route{
+        {Host:"api.example.com",Service:"api",Port:8000}},
+        Registry:&config.Registry{Host:"ghcr.io",Repository:"team/demo",Username:"publisher"},
+        Lifecycle:&config.Lifecycle{BeforeStart:[]config.LifecycleStep{{Service:"task",Entrypoint:"/task",TimeoutSeconds:30}}},
+    }
+    if err:=saveConfigured(root,cfg);err!=nil{t.Fatal(err)}
+    infra:=filepath.Join(root,"deploy","infrastructure")
+    if err:=os.MkdirAll(infra,0755);err!=nil{t.Fatal(err)}
+    if err:=os.WriteFile(filepath.Join(infra,"compose.yml"),[]byte("services:\n  task:\n    build: ../..\n    image: ${TASK_IMAGE}\n"),0644);err!=nil{t.Fatal(err)}
+    before,err:=os.ReadFile(config.Path(root))
+    if err!=nil{t.Fatal(err)}
+    args:=[]string{"--dir",root,"--deploy-disabled"}
+    if err:=configureTest(args,strings.NewReader(""),io.Discard);err==nil||!strings.Contains(err.Error(),"review infrastructure service"){t.Fatalf("ambiguous migration: %v",err)}
+    after,err:=os.ReadFile(config.Path(root))
+    if err!=nil||!bytes.Equal(before,after){t.Fatal("failed upgrade changed configuration")}
+    cfg.Version=config.CurrentVersion
+    cfg.Lifecycle.OneOffServices=[]string{"task"}
+    if err:=saveConfigured(root,cfg);err!=nil{t.Fatal(err)}
+    if err:=configureTest(args,strings.NewReader(""),io.Discard);err!=nil{t.Fatal(err)}
+    if err:=Config([]string{"check","--dir",root},io.Discard);err!=nil{t.Fatal(err)}
+}

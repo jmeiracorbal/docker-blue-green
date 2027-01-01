@@ -3,6 +3,7 @@ package config
 import (
     "os"
     "path/filepath"
+    "strings"
     "testing"
 )
 
@@ -63,4 +64,44 @@ func TestLifecycleValidatesComposeServicesAndReleaseImages(t *testing.T) {
     }
     cfg.Lifecycle.BeforeSwitch[0].Service="missing"
     if err:=cfg.ValidateApplicationServices(root);err==nil{t.Fatal("accepted undefined service")}
+}
+
+func TestExplicitInfrastructureExecutionPlan(t *testing.T) {
+    app:=[]byte("services:\n  api:\n    image: ${API_IMAGE}\n")
+    base:="services:\n  worker:\n    build: ../..\n    image: ${WORKER_IMAGE}\n  task:\n    build: ../..\n    image: ${TASK_IMAGE}\n"
+    cfg:=Document{Version:CurrentVersion,Lifecycle:&Lifecycle{
+        OneOffServices:[]string{"task"},
+        BeforeStart:[]LifecycleStep{{Service:"task",Entrypoint:"/task",TimeoutSeconds:30},{Service:"worker",Entrypoint:"/check",TimeoutSeconds:30}},
+    }}
+    plan,err:=cfg.executionPlan(app,[]byte(base+"    depends_on: [worker]\n"))
+    if err!=nil{t.Fatal(err)}
+    if strings.Join(plan.PersistentInfrastructure,",")!="worker"||strings.Join(plan.OneOffInfrastructure,",")!="task"||strings.Join(plan.InfrastructureImages,",")!="task,worker" {
+        t.Fatalf("incorrect plan: %+v",plan)
+    }
+    for _,field:=range []string{"depends_on: [task]","depends_on: {task: {condition: service_completed_successfully}}","links: [task:alias]","volumes_from: [task]","network_mode: service:task","ipc: service:task","pid: service:task"} {
+        t.Run(field,func(t *testing.T){
+            raw:=strings.Replace(base,"    image: ${WORKER_IMAGE}\n","    image: ${WORKER_IMAGE}\n    "+field+"\n",1)
+            if _,err:=cfg.executionPlan(app,[]byte(raw));err==nil||!strings.Contains(err.Error(),"depends on one-off"){t.Fatalf("accepted implicit startup: %v",err)}
+        })
+    }
+    for _,names:=range [][]string{{"task","task"},{"missing"},{"api"}} {
+        bad:=cfg
+        lifecycle:=*cfg.Lifecycle
+        lifecycle.OneOffServices=names
+        bad.Lifecycle=&lifecycle
+        if _,err:=bad.executionPlan(app,[]byte(base));err==nil{t.Fatalf("accepted invalid one-off declaration: %v",names)}
+    }
+    bad:=cfg
+    lifecycle:=*cfg.Lifecycle
+    lifecycle.BeforeStart=[]LifecycleStep{{Service:"worker",Entrypoint:"/check",TimeoutSeconds:30}}
+    bad.Lifecycle=&lifecycle
+    if _,err:=bad.executionPlan(app,[]byte(base));err==nil{t.Fatal("accepted one-off without a hook")}
+    bad=cfg
+    bad.Routes=[]Route{{Service:"task",Shared:true}}
+    if _,err:=bad.executionPlan(app,[]byte(base));err==nil{t.Fatal("accepted persistent ingress for one-off")}
+}
+
+func TestHistoricalLifecycleCannotDeclareNewExecutionModes(t *testing.T) {
+    cfg:=Document{Version:historicalVersion,Lifecycle:&Lifecycle{OneOffServices:[]string{"task"}}}
+    if err:=cfg.Validate(false);err==nil{t.Fatal("accepted new declaration in historical contract")}
 }

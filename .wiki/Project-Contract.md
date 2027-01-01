@@ -41,11 +41,28 @@ services:
 
 This illustrates only an infrastructure service declaration, not a complete Compose file. Service names participating in release publication must not collide across application and built infrastructure.
 
+## Git submodules
+
+When a build context lives in a Git submodule, set `submodules: true` in the calls to the reusable validation, image publication and remote deployment workflows. Only direct submodules are checked out. For private submodules, provide `GIT_SUBMODULE_PULL_TOKEN` as a workflow secret with read access to the project and the submodule repository. Checkout does not persist Git credentials. See the [integration guide](https://github.com/jmeiracorbal/docker-blue-green/blob/main/docs/README.md#git-submodules).
+
 ## Lifecycle
 
 Lifecycle hooks are declared as service, entrypoint, argv and a bounded timeout. They run through Compose rather than through an application-specific host script. Operations can execute before application startup or before traffic switching. They must be idempotent and safe to retry; database and external effects are not reverted by slot rollback.
 
-In the current release, built infrastructure services referenced by lifecycle hooks are excluded from the initial infrastructure startup selection. When modeling a workload, distinguish persistent services from tasks that exit; do not assume that a hook on a built infrastructure service also leaves that service running.
+Infrastructure services are persistent unless explicitly listed in `lifecycle.one_off_services`. A persistent service may also run a lifecycle hook without being excluded from normal startup. A one-off service must belong to built, release-managed infrastructure and have at least one declared lifecycle operation.
+
+```yaml
+lifecycle:
+  one_off_services: [schema]
+  before_start:
+    - service: schema
+      entrypoint: /app/migrate
+      timeout_seconds: 300
+```
+
+The engine validates the execution plan before deployment mutation. It pulls release images, removes any previously persistent containers of explicitly reclassified one-off services without deleting their volumes, starts persistent infrastructure and runs hooks in their declared order using ephemeral containers. A service cannot depend on a one-off service through Compose startup dependencies; one-off services cannot expose persistent ingress. Includes and extends in infrastructure are rejected when one-off declarations prevent the engine from establishing the complete dependency graph locally. Tasks that need persistent services can depend on them, but tasks are scheduled only through explicit lifecycle stages.
+
+When upgrading a version 1 working tree containing infrastructure hooks, review the intended execution mode, set `version: 2` and explicitly list the one-off services before running `bluegreen configure`. No historical mode is inferred. Existing retained bundles are not rewritten.
 
 ## Validation
 

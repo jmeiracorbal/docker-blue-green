@@ -198,7 +198,7 @@ func infrastructureMigrationFixture(t *testing.T, root string) Release {
     if err:=os.WriteFile(filepath.Join(root,"Dockerfile"),[]byte("FROM scratch\n"),0644);err!=nil{t.Fatal(err)}
     cfg,err:=config.Load(root)
     if err!=nil{t.Fatal(err)}
-    cfg.Lifecycle=&config.Lifecycle{BeforeStart:[]config.LifecycleStep{{
+    cfg.Lifecycle=&config.Lifecycle{OneOffServices:[]string{"migrate"},BeforeStart:[]config.LifecycleStep{{
         Service:"migrate",Entrypoint:"alembic",Args:[]string{"upgrade","head"},TimeoutSeconds:120,
     }}}
     if err:=testfixture.WriteDocument(root,cfg);err!=nil{t.Fatal(err)}
@@ -266,11 +266,60 @@ func TestInfrastructureWithOnlyARunOnceServiceStartsNothing(t *testing.T) {
 
 func TestInfrastructureWithoutLifecycleStartsEveryService(t *testing.T) {
     root:=testRoot(t)
+    infra:=filepath.Join(root,"deploy","infrastructure","compose.yml")
+    if err:=os.WriteFile(infra,[]byte("services:\n  db:\n    image: postgres:17-alpine\n  cache:\n    image: redis:7-alpine\n"),0644);err!=nil{t.Fatal(err)}
     runner:=&fakeRunner{}
     if err:=(Controller{Root:root,Runner:runner}).Deploy(context.Background(),release("v1"));err!=nil{t.Fatal(err)}
-    if callIndex(runner.calls,"infrastructure/compose.yml up -d --no-build --wait --wait-timeout 120")<0 {
-        t.Fatalf("infrastructure must start without naming services or building: %v",runner.calls)
+    if callIndex(runner.calls,"infrastructure/compose.yml up -d --no-build --wait --wait-timeout 120 cache db")<0 {
+        t.Fatalf("every persistent service must start: %v",runner.calls)
     }
+}
+
+func TestPersistentBuiltInfrastructureWithHookStillStarts(t *testing.T) {
+    root:=testRoot(t)
+    r:=infrastructureMigrationFixture(t,root)
+    cfg,err:=config.Load(root)
+    if err!=nil{t.Fatal(err)}
+    cfg.Lifecycle.OneOffServices=nil
+    if err:=testfixture.WriteDocument(root,cfg);err!=nil{t.Fatal(err)}
+    runner:=&fakeRunner{}
+    if err:=(Controller{Root:root,Runner:runner}).Deploy(context.Background(),r);err!=nil{t.Fatal(err)}
+    up:=callIndex(runner.calls,"infrastructure/compose.yml up -d --no-build --wait --wait-timeout 120 migrate postgres")
+    hook:=callIndex(runner.calls,"infrastructure/compose.yml run --rm --no-deps")
+    if up<0||hook<=up||callIndex(runner.calls,"infrastructure/compose.yml rm --stop --force")>=0 {
+        t.Fatalf("a hook changed the persistent mode: %v",runner.calls)
+    }
+}
+
+func TestOneOffDependencyRejectedBeforeDeploymentMutation(t *testing.T) {
+    root:=testRoot(t)
+    r:=infrastructureMigrationFixture(t,root)
+    path:=filepath.Join(root,"deploy","infrastructure","compose.yml")
+    raw,err:=os.ReadFile(path)
+    if err!=nil{t.Fatal(err)}
+    raw=[]byte(strings.Replace(string(raw),"image: postgres:17-alpine","image: postgres:17-alpine\n    depends_on: [migrate]",1))
+    if err:=os.WriteFile(path,raw,0644);err!=nil{t.Fatal(err)}
+    runner:=&fakeRunner{}
+    err=(Controller{Root:root,Runner:runner}).Deploy(context.Background(),r)
+    if err==nil||!strings.Contains(err.Error(),"depends on one-off service"){t.Fatalf("expected dependency rejection: %v",err)}
+    if len(runner.calls)!=0{t.Fatalf("invalid contract reached Docker: %v",runner.calls)}
+    if _,err:=os.Stat(filepath.Join(root,".bluegreen","state.json"));!os.IsNotExist(err){t.Fatal("invalid contract persisted state")}
+}
+
+func TestOneOffCleanupFailureCanRetryWithoutStartingTheTaskEarly(t *testing.T) {
+    root:=testRoot(t)
+    r:=infrastructureMigrationFixture(t,root)
+    runner:=&fakeRunner{failOn:"rm --stop --force migrate"}
+    c:=Controller{Root:root,Runner:runner}
+    if err:=c.Deploy(context.Background(),r);err==nil{t.Fatal("cleanup failure ignored")}
+    if callIndex(runner.calls,"infrastructure/compose.yml up")>=0||callIndex(runner.calls,"--entrypoint alembic migrate")>=0{t.Fatal("started infrastructure after failed cleanup")}
+    runner.failOn=""
+    runner.calls=nil
+    if err:=c.Deploy(context.Background(),r);err!=nil{t.Fatal(err)}
+    cleanup:=callIndex(runner.calls,"infrastructure/compose.yml rm --stop --force migrate")
+    up:=callIndex(runner.calls,"infrastructure/compose.yml up -d")
+    hook:=callIndex(runner.calls,"--entrypoint alembic migrate")
+    if cleanup<0||up<=cleanup||hook<=up{t.Fatalf("incorrect retry order: %v",runner.calls)}
 }
 
 func TestInfrastructureStepRunsWithItsOwnOpenBaoEnvironmentAndIsNotVerifiedAsAnApplication(t *testing.T) {

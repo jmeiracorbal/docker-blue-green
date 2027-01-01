@@ -31,7 +31,7 @@ func composeOf(t *testing.T, root string) string {
 // routable reports whether the real route validation accepts the service.
 func routable(t *testing.T, root, service string) error {
 	t.Helper()
-	cfg := Document{Routes: []Route{{Host: "app.example.org", Service: service, Port: 8000}}}
+	cfg := Document{Version: CurrentVersion, Routes: []Route{{Host: "app.example.org", Service: service, Port: 8000}}}
 	return cfg.ValidateApplicationServices(root)
 }
 

@@ -14,6 +14,7 @@ REMOTE_REL=".local/share/docker-blue-green/bge2e"
 REMOTE_DIR="$HOME/$REMOTE_REL"
 APP_REPO="localhost:$REGISTRY_PORT/bge2e-app"
 INFRA_REPO="localhost:$REGISTRY_PORT/bge2e-file-reader"
+TASK_REPO="localhost:$REGISTRY_PORT/bge2e-file-check"
 ENGINE=/usr/local/bin/bluegreen
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted ]] || {
   echo "This test requires a disposable GitHub-hosted runner" >&2
@@ -109,16 +110,18 @@ build_release() {
 
 # Infrastructure services built from the repository are released as images too.
 build_infrastructure_image() {
-  docker build --quiet -t "$INFRA_REPO:v1" "$FIXTURE/deploy/infrastructure" >/dev/null
-  docker push "$INFRA_REPO:v1" >/dev/null
+  local repository="$1"
+  docker build --quiet -t "$repository:v1" "$FIXTURE/deploy/infrastructure" >/dev/null
+  docker push "$repository:v1" >/dev/null
   local digest
-  digest="$(docker image inspect --format '{{index .RepoDigests 0}}' "$INFRA_REPO:v1")"
+  digest="$(docker image inspect --format '{{index .RepoDigests 0}}' "$repository:v1")"
   [[ "$digest" =~ @sha256:[a-f0-9]{64}$ ]] || { echo "Missing OCI digest: $digest" >&2; exit 1; }
   printf '%s\n' "$digest"
 }
 
 echo "Building and publishing immutable fixture releases..."
-FILE_READER_IMAGE="$(build_infrastructure_image)"
+FILE_READER_IMAGE="$(build_infrastructure_image "$INFRA_REPO")"
+FILE_CHECK_IMAGE="$(build_infrastructure_image "$TASK_REPO")"
 V1_IMAGE="$(build_release v1)"
 V2_IMAGE="$(build_release v2)"
 V3_IMAGE="$(build_release v3)"
@@ -152,8 +155,8 @@ scp "${SCP_ARGS[@]}" "$TMP/deploy.tgz" "$SSH_TARGET:$REMOTE_REL/.incoming/"
 
 deploy_release() {
   local version="$1" image="$2"
-  jq -n --arg version "$version" --arg image "$image" --arg reader "$FILE_READER_IMAGE" \
-    '{project:"bge2e", version:$version, images:{app:$image, "file-reader":$reader}, routes:[{host:"e2e.localhost",service:"app",port:8080}]}' \
+  jq -n --arg version "$version" --arg image "$image" --arg reader "$FILE_READER_IMAGE" --arg task "$FILE_CHECK_IMAGE" \
+    '{project:"bge2e", version:$version, images:{app:$image, "file-reader":$reader, "file-check":$task}, routes:[{host:"e2e.localhost",service:"app",port:8080}]}' \
     > "$TMP/release.json"
   scp "${SCP_ARGS[@]}" "$TMP/release.json" "$SSH_TARGET:$REMOTE_REL/.incoming/release.json"
   ssh "${SSH_ARGS[@]}" "$SSH_TARGET" \
@@ -202,6 +205,10 @@ expect_failed_hook() {
 echo "Verifying SSH deployment, failed hooks, recovery and rollback..."
 deploy_release v1 "$V1_IMAGE"
 assert_route v1 blue
+# A persistent built service with a hook must remain running. A declared
+# one-off service must not leave a persistent or exited task container.
+test -n "$(docker ps -q --filter label=com.docker.compose.project=bge2e-infrastructure --filter label=com.docker.compose.service=file-reader)"
+test -z "$(docker ps -aq --filter label=com.docker.compose.project=bge2e-infrastructure --filter label=com.docker.compose.service=file-check)"
 ssh "${SSH_ARGS[@]}" "$SSH_TARGET" \
   "cd '$REMOTE_REL' && test ! -e deploy && test \$(stat -c %a .bluegreen/bundles/$bundle_id/deploy/bundle-readable.txt) = 644 && test \$(stat -c %a .bluegreen/bundles/$bundle_id/deploy/infrastructure/copy-readable.txt) = 644"
 

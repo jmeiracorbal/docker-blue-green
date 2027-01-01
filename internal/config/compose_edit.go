@@ -81,6 +81,25 @@ func ReadProjectEdit(root string) (*ProjectEdit, error) {
 	return &ProjectEdit{Document: document, Compose: compose, originalDocument: data}, nil
 }
 
+// UpgradeContract prepares an explicit working-tree upgrade. Older releases
+// inferred infrastructure execution mode from hooks; that intent cannot be
+// recovered from a historical working tree without an operator decision.
+func (e *ProjectEdit) UpgradeContract() error {
+	if e.Document.Version == CurrentVersion { return nil }
+	if e.Document.Version != historicalVersion { return e.Document.RequireCurrentVersion() }
+	if lifecycle := e.Document.Lifecycle; lifecycle != nil {
+		names, err := infrastructureServiceNames(e.Compose.infrastructure)
+		if err != nil { return err }
+		for _, step := range append(append([]LifecycleStep(nil), lifecycle.BeforeStart...), lifecycle.BeforeSwitch...) {
+			if names[step.Service] {
+				return fmt.Errorf("review infrastructure service %q execution mode, set version: %d and declare lifecycle.one_off_services for one-off tasks before configure", step.Service, CurrentVersion)
+			}
+		}
+	}
+	e.Document.Version = CurrentVersion
+	return nil
+}
+
 func (e *ProjectEdit) Updates() ([]FileUpdate, error) {
 	if err := e.Document.RequireCurrentVersion(); err != nil { return nil, err }
 	if err := e.Document.Validate(false); err != nil { return nil, err }
