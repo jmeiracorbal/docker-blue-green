@@ -38,13 +38,14 @@ type imageRunner struct{
     fakeRunner
     local map[string]string
     runtime map[string]string
+    tags map[string]string
     failRemoval string
     inspectFailure bool
     listingFailure bool
 }
 
 func newImageRunner()*imageRunner{
-    return &imageRunner{local:map[string]string{},runtime:map[string]string{}}
+    return &imageRunner{local:map[string]string{},runtime:map[string]string{},tags:map[string]string{}}
 }
 func (r *imageRunner) add(ref string){
     key,digest,err:=parseImageReference(ref)
@@ -82,7 +83,12 @@ func (r *imageRunner) Output(ctx context.Context,dir string,env []string,bin str
         r.calls=append(r.calls,bin+" "+strings.Join(args," "))
         if r.listingFailure{return "",errors.New("synthetic listing failure")}
         var lines []string
-        for _,ref:=range sortedKeys(r.local){lines=append(lines,ref+"\t"+r.local[ref])}
+        for _,ref:=range sortedKeys(r.local){lines=append(lines,ref+"\t"+r.local[ref]+"\t<none>")}
+        for _,ref:=range sortedKeys(r.tags){
+            // A separately tagged repository can protect the same local ID
+            // without having the candidate's RepoDigest.
+            lines=append(lines,ref+"@<none>\t"+r.tags[ref]+"\tkeep")
+        }
         return strings.Join(lines,"\n"),nil
     }
     if strings.Join(args," ")=="ps -aq --no-trunc"{
@@ -649,4 +655,19 @@ func TestRecoveredSecretRotationDoesNotDuplicateActiveResolution(t *testing.T){
     if after.ActiveHash!=before.ActiveHash||after.ActiveExternalImages["database"]!=before.ActiveExternalImages["database"]{
         t.Fatal("recovery changed the active resolution")
     }
+}
+
+func TestRetentionProtectsIndependentTagUntilRemoved(t *testing.T){
+    root:=testRoot(t)
+    runner:=newImageRunner()
+    c:=Controller{Root:root,Runner:runner}
+    old:=deployImageVersion(t,c,runner,"v1","1").Images["api"]
+    runner.tags["other.example.com/independent"]=runner.local[old]
+    deployImageVersion(t,c,runner,"v2","2")
+    deployImageVersion(t,c,runner,"v3","3")
+    if _,present:=runner.local[old];!present{t.Fatal("removed an independently tagged image")}
+    if len(readTestState(t,root).ImageInventory.Candidates)!=1{t.Fatal("protected candidate was lost")}
+    delete(runner.tags,"other.example.com/independent")
+    if err:=c.Recover(context.Background(),"demo");err!=nil{t.Fatal(err)}
+    if _,present:=runner.local[old];present{t.Fatal("retention did not reconcile after tag removal")}
 }

@@ -39,7 +39,7 @@ func (c Controller) pullReleaseImages(ctx context.Context,root,dir string,s *Sta
     for _,target:=range targets{
         key,_,err:=parseImageReference(target.reference)
         if err!=nil{return err}
-        if _,present:=before[key];!present{absent[key]=true}
+        if _,present:=before.references[key];!present{absent[key]=true}
     }
     s.Pending.PullIntent=sortedKeys(absent)
     if err:=validatePullEvidence(s.ImageInventory,s.Pending);err!=nil{return err}
@@ -72,7 +72,7 @@ func (c Controller) observePull(ctx context.Context,root,dir string,s *State)err
     acquired:=map[string]bool{}
     for _,ref:=range p.AcquiredImages{acquired[ref]=true}
     for _,ref:=range p.PullIntent{
-        if _,present:=local[ref];present{acquired[ref]=true}
+        if _,present:=local.references[ref];present{acquired[ref]=true}
     }
     p.AcquiredImages=sortedKeys(acquired)
     p.PullIntent=nil

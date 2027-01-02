@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -504,12 +503,8 @@ func (c Controller) deploy(ctx context.Context, r Release, incoming *archiveInpu
 	if err:=validateTransition(s,r.Project);err!=nil{return err}
 	if err:=c.verifyHost(ctx,root,s);err!=nil{return err}
 	if err := c.recoverTransition(ctx, root, dir, r.Project, &s, prepared); err != nil { return err }
-	if s.ActiveVersion != "" {
-		if _, err := retainedSlotRoot(root, s.active(r.Project)); err != nil { return err }
-	}
-	if s.PreviousVersion != "" {
-		if _, err := retainedSlotRoot(root, s.previous(r.Project)); err != nil { return err }
-	}
+	retained:=imageProject{root:root,project:r.Project,state:s}
+	if _,err:=retained.verifySlots();err!=nil{return err}
 	// Prune only using persisted stable state, never an in-memory transition.
 	defer func() {
 		if result == nil { return }
@@ -530,6 +525,13 @@ func (c Controller) deploy(ctx context.Context, r Release, incoming *archiveInpu
 	if err!=nil{return err}
 	plan,err:=cfg.ExecutionPlan(sourceRoot)
 	if err!=nil{return err}
+	if !c.Automatic{
+		for _,service:=range plan.OneOffInfrastructure{
+			if retained.persistentServices[service]{
+				return fmt.Errorf("cannot reclassify infrastructure service %s as one-off while a retained slot requires it",service)
+			}
+		}
+	}
 	externalImages,recorded,err:=s.externalResolution(root,r,bundleID)
 	if err!=nil{return err}
 	if !recorded&&len(plan.ExternalInfrastructureImages)>0{
@@ -590,6 +592,16 @@ func (c Controller) deploy(ctx context.Context, r Release, incoming *archiveInpu
 		infraTargets,err=c.resolvedRuntimeTargets(ctx,root,infra,r,infraScope,infraReferences,true)
 		if err!=nil{return err}
 	}
+	appScope:=applicationScope(r,slot)
+	appTargets,err:=c.resolvedRuntimeTargets(ctx,root,app,r,appScope,selectImageReferences(r.Images,plan.ApplicationImages),true)
+	if err!=nil{return err}
+	// A leftover container of an earlier abandoned task must be retired
+	// through the same verified maintenance operation used after commit.
+	// Protect both retained slots and every persistent target of this release.
+	if !c.Automatic&&len(plan.OneOffInfrastructure)>0{
+		for _,service:=range plan.PersistentInfrastructure{retained.persistentServices[service]=true}
+		if err:=c.reconcileInfrastructureContainers(ctx,retained);err!=nil{return err}
+	}
 	if err := beginDeployment(dir, &s, target,c.daemonID); err != nil { return err }
 	for _,service:=range plan.PersistentInfrastructure {
 		if target,ok:=infraTargets[service];ok{persistentTargets[service]=target}
@@ -607,14 +619,6 @@ func (c Controller) deploy(ctx context.Context, r Release, incoming *archiveInpu
 				return fmt.Errorf("pull infrastructure images: %w", err)
 			}
 		}
-		// A service explicitly reclassified as one-off must not retain an
-		// earlier persistent container. This targets only declared services;
-		// Compose volumes are not removed.
-		if len(plan.OneOffInfrastructure)>0 {
-			if err=c.run(ctx,root,infra,r,"blue",append([]string{"rm","--stop","--force"},plan.OneOffInfrastructure...)...);err!=nil{
-				return fmt.Errorf("remove persistent containers for one-off infrastructure: %w",err)
-			}
-		}
 		if len(plan.PersistentInfrastructure)>0 {
 			upArgs:=append([]string{"up","-d","--no-build","--wait","--wait-timeout",strconv.Itoa(int(c.WaitTimeout.Seconds())),"--pull","never"},plan.PersistentInfrastructure...)
 			if err = c.run(ctx, root, infra, r, "blue", upArgs...); err != nil {
@@ -623,12 +627,11 @@ func (c Controller) deploy(ctx context.Context, r Release, incoming *archiveInpu
 		}
 		if err:=verifyInfrastructure();err!=nil{return fmt.Errorf("validate shared infrastructure: %w",err)}
 	}
-	secretOnly := s.ActiveVersion == r.Version && maps.Equal(s.ActiveImages, r.Images) && s.ActiveBundle==bundleID
+	// externalResolution has already verified that any matching release
+	// version has exactly the same manifest, bundle and image resolution.
+	secretOnly:=s.ActiveVersion==r.Version
 	if !secretOnly {
-		scope:=applicationScope(r,slot)
-		targets,err:=c.resolvedRuntimeTargets(ctx,root,app,r,scope,selectImageReferences(r.Images,plan.ApplicationImages),true)
-		if err!=nil{return err}
-		if err = c.pullReleaseImages(ctx,root,dir,&s,app,r,scope,targets); err != nil {
+		if err = c.pullReleaseImages(ctx,root,dir,&s,app,r,appScope,appTargets); err != nil {
 			return fmt.Errorf("pull release images: %w", err)
 		}
 	}
@@ -639,11 +642,15 @@ func (c Controller) deploy(ctx context.Context, r Release, incoming *archiveInpu
 		}
 	}
 	upArgs := []string{"up", "-d", "--no-build", "--wait", "--wait-timeout", strconv.Itoa(int(c.WaitTimeout.Seconds())), "--remove-orphans", "--pull", "never"}
-	if secretOnly { upArgs = append(upArgs, "--force-recreate") }
+	// Every actual deployment replaces the inactive slot. Compose can
+	// otherwise reuse a container whose service hash is unchanged even
+	// though a top-level bind-mounted secret now points at another snapshot.
+	// Exact unchanged releases returned earlier, before any recreation.
+	upArgs=append(upArgs,"--force-recreate")
 	if err = c.run(ctx, root, app, r, slot, upArgs...); err != nil {
 		return fmt.Errorf("start inactive slot: %w", err)
 	}
-	if err = c.verifyApplicationContainers(ctx, root, app, r, slot); err != nil {
+	if err = c.verifyRunningContainers(ctx,root,r,appScope,appTargets); err != nil {
 		return fmt.Errorf("validate inactive slot: %w", err)
 	}
 	if err:=verifyInfrastructure();err!=nil{return fmt.Errorf("validate shared infrastructure before cutover: %w",err)}
@@ -651,7 +658,7 @@ func (c Controller) deploy(ctx context.Context, r Release, incoming *archiveInpu
 		if err=c.runLifecycle(ctx,root,app,infra,infraReferences,r,slot,"before_switch",cfg.Lifecycle.BeforeSwitch);err!=nil{return err}
 		// Recheck after the last lifecycle hook, before switching.
 		if len(cfg.Lifecycle.BeforeSwitch)>0 {
-			if err = c.verifyApplicationContainers(ctx, root, app, r, slot); err != nil {
+			if err = c.verifyRunningContainers(ctx,root,r,appScope,appTargets); err != nil {
 				return fmt.Errorf("validate inactive slot: %w", err)
 			}
 			if err:=verifyInfrastructure();err!=nil{return fmt.Errorf("validate shared infrastructure after before_switch: %w",err)}

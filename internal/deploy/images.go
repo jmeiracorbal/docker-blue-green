@@ -219,23 +219,8 @@ func (p *imageProject) verifyAndTrim(daemonID string)error{
     if err:=syncDirectory(filepath.Join(p.root,".bluegreen"));err!=nil{return err}
     if err:=validateTransition(*s,p.project);err!=nil{return err}
     if err:=s.verifyImageDaemon(daemonID);err!=nil{return err}
-    records:=[]slotRecord{s.active(p.project),s.previous(p.project)}
-    if s.Pending!=nil{records=append(records,s.Pending.Target)}
-    retain:=0
-    p.persistentServices=map[string]bool{}
-    for i,record:=range records{
-        if record.Release.Version==""{continue}
-        source,err:=retainedSlotRoot(p.root,record)
-        if err!=nil{return err}
-        cfg,err:=config.Load(source)
-        if err!=nil{return err}
-        if i==0{retain=cfg.ImageRetention()}
-        if i<2 {
-            plan,err:=cfg.ExecutionPlan(source)
-            if err!=nil{return err}
-            for _,service:=range plan.PersistentInfrastructure{p.persistentServices[service]=true}
-        }
-    }
+    retain,err:=p.verifySlots()
+    if err!=nil{return err}
     if s.ImageInventory!=nil&&s.ImageInventory.Recovered!=nil{
         if err:=s.ImageInventory.Recovered.verify(p.root,p.project);err!=nil{return err}
     }
@@ -247,6 +232,31 @@ func (p *imageProject) verifyAndTrim(daemonID string)error{
     if err:=s.applyImageRetention(p.project,retain);err!=nil{return err}
     if reflect.DeepEqual(before,s.ImageInventory){return nil}
     return saveState(filepath.Join(p.root,".bluegreen"),*s)
+}
+
+// Verify the retained contracts and derive persistent infrastructure from
+// their actual immutable plans. Preparation and stable maintenance share
+// this rule; neither infers ownership from the incoming Compose file.
+func (p *imageProject) verifySlots()(int,error){
+    s:=&p.state
+    records:=[]slotRecord{s.active(p.project),s.previous(p.project)}
+    if s.Pending!=nil{records=append(records,s.Pending.Target)}
+    retain:=0
+    p.persistentServices=map[string]bool{}
+    for i,record:=range records{
+        if record.Release.Version==""{continue}
+        source,err:=retainedSlotRoot(p.root,record)
+        if err!=nil{return 0,err}
+        cfg,err:=config.Load(source)
+        if err!=nil{return 0,err}
+        if i==0{retain=cfg.ImageRetention()}
+        if i<2 {
+            plan,err:=cfg.ExecutionPlan(source)
+            if err!=nil{return 0,err}
+            for _,service:=range plan.PersistentInfrastructure{p.persistentServices[service]=true}
+        }
+    }
+    return retain,nil
 }
 
 func (p imageProject) protectedImages()([]string,error){
@@ -267,19 +277,29 @@ func (p imageProject) protectedImages()([]string,error){
     return sortedKeys(set),nil
 }
 
-func (c Controller) listLocalImages(ctx context.Context,root string,env []string)(map[string]string,error){
-    raw,err:=c.Runner.Output(ctx,root,env,"docker","image","ls","--all","--no-trunc","--digests","--format","{{.Repository}}@{{.Digest}}\t{{.ID}}")
-    if err!=nil{return nil,safeFailure(ctx,"maintenance","list_images","indeterminate","cannot verify local image inventory",err)}
-    images:=map[string]string{}
+type localImageInventory struct{
+    references map[string]string
+    taggedIDs map[string]bool
+}
+
+// The same Docker snapshot supplies acquisition evidence and deletion
+// protection. Tags are not owned by a digest-only deployment; protect their
+// local image IDs rather than assuming an unrelated tag may be removed.
+func (c Controller) listLocalImages(ctx context.Context,root string,env []string)(localImageInventory,error){
+    raw,err:=c.Runner.Output(ctx,root,env,"docker","image","ls","--all","--no-trunc","--digests","--format","{{.Repository}}@{{.Digest}}\t{{.ID}}\t{{.Tag}}")
+    if err!=nil{return localImageInventory{},safeFailure(ctx,"maintenance","list_images","indeterminate","cannot verify local image inventory",err)}
+    images:=localImageInventory{references:map[string]string{},taggedIDs:map[string]bool{}}
     for _,line:=range strings.Split(strings.TrimSpace(raw),"\n"){
         if line==""{continue}
-        ref,id,ok:=strings.Cut(line,"\t")
-        if !ok||!validLocalImageID(id){return nil,errors.New("invalid local image inventory evidence")}
+        fields:=strings.Split(line,"\t")
+        if len(fields)!=3||!validLocalImageID(fields[1])||fields[2]==""{return localImageInventory{},errors.New("invalid local image inventory evidence")}
+        ref,id,tag:=fields[0],fields[1],fields[2]
+        if tag!="<none>"{images.taggedIDs[id]=true}
         if strings.HasSuffix(ref,"@<none>"){continue}
         key,_,err:=parseImageReference(ref)
-        if err!=nil{return nil,err}
-        if existing,ok:=images[key];ok&&existing!=id{return nil,errors.New("ambiguous local image reference")}
-        images[key]=id
+        if err!=nil{return localImageInventory{},err}
+        if existing,ok:=images.references[key];ok&&existing!=id{return localImageInventory{},errors.New("ambiguous local image reference")}
+        images.references[key]=id
     }
     return images,nil
 }
@@ -331,16 +351,16 @@ func (c Controller) reconcileImages(ctx context.Context,root string,s State,proj
         key,digest,err:=parseImageReference(ref)
         if err!=nil{return err}
         protectedDigests[digest]=true
-        if id,ok:=local[key];ok{protectedIDs[id]=true}
+        if id,ok:=local.references[key];ok{protectedIDs[id]=true}
     }
     eligible:=map[string]string{}
     done:=map[string]bool{}
     for ref:=range candidates{
         key,digest,err:=parseImageReference(ref)
         if err!=nil{return err}
-        id,ok:=local[key]
+        id,ok:=local.references[key]
         if !ok{done[ref]=true;continue}
-        if protectedDigests[digest]||protectedIDs[id]{continue}
+        if protectedDigests[digest]||protectedIDs[id]||local.taggedIDs[id]{continue}
         eligible[key]=id
     }
     var failures []error
@@ -361,12 +381,12 @@ func (c Controller) reconcileImages(ctx context.Context,root string,s State,proj
                 return errors.Join(append(failures,err)...)
             }
             for ref:=range candidates{
-                if _,ok:=after[ref];!ok{done[ref]=true}
+                if _,ok:=after.references[ref];!ok{done[ref]=true}
             }
             // Confirm absence, even when Docker returned an error: another
             // exact alias removed earlier may already have removed the image.
             for _,key:=range sortedKeys(attempted){
-                if _,present:=after[key];!present{continue}
+                if _,present:=after.references[key];!present{continue}
                 failure:=attempted[key]
                 if failure==nil{failure=errors.New("removed image reference is still present in Docker")}
                 failures=append(failures,failure)

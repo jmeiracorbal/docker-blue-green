@@ -225,6 +225,9 @@ x-bluegreen:
 	secretVersion=2
 	release.Version="v3"
 	if err:=c.Deploy(ctx,release);err!=nil{t.Fatalf("deploy current contract: %v",err)}
+	// Reusing blue with the same application image must mount v2, not
+	// the original v1 snapshot. Check before automatic rotation as well.
+	checkSlotSecret("blue","password-v2")
 	secretVersion=3
 	if err := c.ReconcileSecrets(ctx, name); err != nil {
 		t.Fatalf("reconcile changed credentials: %v", err)

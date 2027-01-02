@@ -186,3 +186,24 @@ func TestAutomaticInfrastructureEnvironmentRequiresExplicitDeployment(t *testing
 	if err:=os.WriteFile(filepath.Join(filepath.Dir(next),"infrastructure.json"),[]byte("changed"),0600);err!=nil{t.Fatal(err)}
 	if err:=checkAutomaticInfrastructureEnvironment(active,next);err==nil{t.Fatal("automatic infrastructure environment change accepted")}
 }
+
+func TestNewReleaseWithSameImageRecreatesInactiveSlot(t *testing.T){
+    root:=testRoot(t)
+    openbaoFixture(t,root)
+    runner:=&fakeRunner{}
+    c:=Controller{Root:root,Runner:runner,SecretResolver:secretResolver(1)}
+    ctx:=context.Background()
+    if err:=c.Deploy(ctx,release("v1"));err!=nil{t.Fatal(err)}
+    c.SecretResolver=secretResolver(2)
+    if err:=c.Deploy(ctx,release("v2"));err!=nil{t.Fatal(err)}
+    runner.calls=nil
+    if err:=c.Deploy(ctx,release("v3"));err!=nil{t.Fatal(err)}
+    if callIndex(runner.calls,"/deploy/compose.yml"," up -d ","--force-recreate")<0{
+        t.Fatal("inactive slot can reuse the previous container and secret mount")
+    }
+    state:=readTestState(t,root)
+    if state.ActiveSlot!="blue"||state.ActiveSecretRevision==""{t.Fatal("replacement did not commit the inactive slot")}
+    runner.calls=nil
+    if err:=c.Deploy(ctx,release("v3"));err!=nil{t.Fatal(err)}
+    if callIndex(runner.calls,"/deploy/compose.yml"," up -d ")>=0{t.Fatal("unchanged release recreated its container")}
+}

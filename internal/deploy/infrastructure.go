@@ -13,9 +13,9 @@ import (
 // Recovery and same-release retries run this same stable maintenance path.
 func (c Controller) reconcileInfrastructureContainers(ctx context.Context,p imageProject)error{
     if p.state.Pending!=nil||p.state.Phase!=""{return errors.New("cannot retire infrastructure of an incomplete transaction")}
-    if p.state.ActiveVersion==""&&p.state.ImageInventory==nil{return nil}
-    scope:=p.project+"-infrastructure"
-    env:=c.environment(p.state.active(p.project).Release,p.state.ActiveSlot)
+    release:=p.state.active(p.project).Release
+    scope:=infrastructureScope(release).project
+    env:=c.environment(release,infrastructureScope(release).slot)
     list:=func()(string,error){
         value,err:=c.Runner.Output(ctx,p.root,env,"docker","ps","-aq","--no-trunc","--filter","label=com.docker.compose.project="+scope)
         if err!=nil{return "",safeFailure(ctx,"maintenance","list_infrastructure","indeterminate","cannot verify infrastructure container inventory",err)}

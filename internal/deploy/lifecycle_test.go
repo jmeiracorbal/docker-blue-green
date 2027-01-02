@@ -106,7 +106,7 @@ func TestLifecycleChangeRequiresNewRelease(t *testing.T) {
     cfg.Lifecycle.BeforeStart[0].Args=append(cfg.Lifecycle.BeforeStart[0].Args,"--changed")
     if err:=testfixture.WriteDocument(root,cfg);err!=nil{t.Fatal(err)}
     count:=len(runner.calls)
-    if err:=c.Deploy(context.Background(),release("v1"));err==nil || !strings.Contains(err.Error(),"lifecycle changed"){
+    if err:=c.Deploy(context.Background(),release("v1"));err==nil || !strings.Contains(err.Error(),"publish a new version"){
         t.Fatalf("accepted altered migration with same release: %v",err)
     }
     if len(runner.calls)!=count{t.Fatal("Docker ran after refusing changed lifecycle")}
@@ -315,17 +315,39 @@ func TestOneOffDependencyRejectedBeforeDeploymentMutation(t *testing.T) {
 func TestOneOffCleanupFailureCanRetryWithoutStartingTheTaskEarly(t *testing.T) {
     root:=testRoot(t)
     r:=infrastructureMigrationFixture(t,root)
-    runner:=&fakeRunner{failOn:"rm --stop --force migrate"}
+    runner:=&fakeRunner{failOn:"ps -aq --no-trunc --filter label=com.docker.compose.project=demo-infrastructure"}
     c:=Controller{Root:root,Runner:runner}
     if err:=c.Deploy(context.Background(),r);err==nil{t.Fatal("cleanup failure ignored")}
     if callIndex(runner.calls,"infrastructure/compose.yml"," up -d ")>=0||callIndex(runner.calls,"--entrypoint alembic migrate")>=0{t.Fatal("started infrastructure after failed cleanup")}
     runner.failOn=""
     runner.calls=nil
     if err:=c.Deploy(context.Background(),r);err!=nil{t.Fatal(err)}
-    cleanup:=callIndex(runner.calls,"infrastructure/compose.yml"," rm --stop --force migrate")
+    cleanup:=callIndex(runner.calls,"ps -aq --no-trunc --filter label=com.docker.compose.project=demo-infrastructure")
     up:=callIndex(runner.calls,"infrastructure/compose.yml"," up -d")
     hook:=callIndex(runner.calls,"--entrypoint alembic migrate")
     if cleanup<0||up<=cleanup||hook<=up{t.Fatalf("incorrect retry order: %v",runner.calls)}
+    if callIndex(runner.calls,"rm --stop --force")>=0{t.Fatal("used the retired cleanup mechanism")}
+}
+
+func TestOneOffReclassificationCannotRemoveRetainedPersistentService(t *testing.T){
+    root:=testRoot(t)
+    r:=infrastructureMigrationFixture(t,root)
+    cfg,err:=config.Load(root)
+    if err!=nil{t.Fatal(err)}
+    cfg.Lifecycle.OneOffServices=nil
+    if err:=testfixture.WriteDocument(root,cfg);err!=nil{t.Fatal(err)}
+    runner:=&fakeRunner{}
+    c:=Controller{Root:root,Runner:runner}
+    if err:=c.Deploy(context.Background(),r);err!=nil{t.Fatal(err)}
+    before:=stateBytes(t,root)
+    cfg.Lifecycle.OneOffServices=[]string{"migrate"}
+    if err:=testfixture.WriteDocument(root,cfg);err!=nil{t.Fatal(err)}
+    r.Version="v2"
+    runner.calls=nil
+    if err:=c.Deploy(context.Background(),r);err==nil||!strings.Contains(err.Error(),"retained slot requires it"){t.Fatalf("unsafe reclassification: %v",err)}
+    if stateBytes(t,root)!=before||callIndex(runner.calls," up -d ")>=0||callIndex(runner.calls,"container stop")>=0||callIndex(runner.calls,"rm --stop --force")>=0{
+        t.Fatal("reclassification mutated a retained service")
+    }
 }
 
 func TestInfrastructureStepRunsWithItsOwnOpenBaoEnvironmentAndIsNotVerifiedAsAnApplication(t *testing.T) {
