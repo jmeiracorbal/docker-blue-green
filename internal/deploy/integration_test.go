@@ -194,6 +194,9 @@ x-bluegreen:
 	historical.ActiveHash = releaseHashForRevision(Release{Project:name, Version:historical.ActiveVersion, Images:historical.ActiveImages, Routes:historical.ActiveRoutes}, historical.ActiveSecretRevision)
 	historical.PreviousHash = releaseHashForRevision(Release{Project:name, Version:historical.PreviousVersion, Images:historical.PreviousImages, Routes:historical.PreviousRoutes}, historical.PreviousSecretRevision)
 	historical.ActiveBundle, historical.PreviousBundle = "", ""
+	historical.ActiveImageEvidenceVersion,historical.PreviousImageEvidenceVersion=historicalImageEvidenceVersion,historicalImageEvidenceVersion
+	historical.ActiveExternalImages,historical.PreviousExternalImages=nil,nil
+	historical.ImageInventory=nil
 	if err := saveState(stateDir, historical); err != nil { t.Fatal(err) }
 	if err := removePreparedBundle(filepath.Join(stateDir, "bundles")); err != nil { t.Fatal(err) }
 	containerIDs := func() string {
@@ -214,16 +217,25 @@ x-bluegreen:
 	checkSlotSecret("blue", "password-v1")
 	checkSlotSecret("green", "password-v2")
 	secretVersion=3
+	if err:=c.ReconcileSecrets(ctx,name);err==nil||!strings.Contains(err.Error(),"historical release requires a new deployment"){
+		t.Fatalf("historical contract was executed during secret reconciliation: %v",err)
+	}
+	checkSlotSecret("green","password-v2")
+	// Publish a current release before permitting automatic execution.
+	secretVersion=2
+	release.Version="v3"
+	if err:=c.Deploy(ctx,release);err!=nil{t.Fatalf("deploy current contract: %v",err)}
+	secretVersion=3
 	if err := c.ReconcileSecrets(ctx, name); err != nil {
 		t.Fatalf("reconcile changed credentials: %v", err)
 	}
 	probe()
-	checkSlotSecret("blue", "password-v3")
+	checkSlotSecret("green", "password-v3")
 	if err := c.Rollback(ctx, name); err != nil {
 		t.Fatalf("rollback: %v", err)
 	}
 	probe()
-	checkSlotSecret("green", "password-v2")
+	checkSlotSecret("blue", "password-v2")
 
 	// Simulate a process interrupted after a real rollback reload but before
 	// state confirmation. Also model a restored file whose content already
@@ -264,7 +276,7 @@ x-bluegreen:
 	badConfig:=strings.Replace(configYAML,"entrypoint: nginx\n      args: [-t]","entrypoint: /bin/false\n      args: []",1)
 	if badConfig==configYAML { t.Fatal("missing lifecycle hook fixture") }
 	if err:=os.WriteFile(filepath.Join(root,"deploy","bluegreen.yml"),[]byte(badConfig),0644);err!=nil{t.Fatal(err)}
-	release.Version="v3"
+	release.Version="v4"
 	if err:=c.Deploy(ctx,release);err==nil || !strings.Contains(err.Error(),"before_switch") { t.Fatalf("expected failed final lifecycle hook: %v",err) }
 	failed,err:=readState(stateDir)
 	if err!=nil || failed.Pending==nil || failed.PreviousVersion!="" || failed.ActiveHash!=committed.ActiveHash {t.Fatalf("invalid failed preparation state: %+v %v",failed,err)}

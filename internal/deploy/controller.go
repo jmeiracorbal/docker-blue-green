@@ -530,17 +530,6 @@ func (c Controller) deploy(ctx context.Context, r Release, incoming *archiveInpu
 	if err!=nil{return err}
 	plan,err:=cfg.ExecutionPlan(sourceRoot)
 	if err!=nil{return err}
-	if s.ActiveVersion==r.Version {
-		if !maps.Equal(s.ActiveImages,r.Images) {
-			return errors.New("release version already active with different OCI digests; publish a new version")
-		}
-		if s.ActiveLifecycleHash!=lifecycleHash {
-			return errors.New("lifecycle changed for the active release; publish a new version before deployment")
-		}
-		if s.ActiveBundle!=bundleID {
-			return errors.New("active release Compose changed; publish a new version before deployment")
-		}
-	}
 	externalImages,recorded,err:=s.externalResolution(root,r,bundleID)
 	if err!=nil{return err}
 	if !recorded&&len(plan.ExternalInfrastructureImages)>0{
@@ -551,6 +540,12 @@ func (c Controller) deploy(ctx context.Context, r Release, incoming *archiveInpu
 	if snapshot != nil { revision = snapshot.revision }
 	currentHash := deploymentIdentity(r,revision,bundleID,currentImageEvidenceVersion,externalImages)
 	unchanged:=s.ActiveVersion==r.Version&&s.ActiveHash==deploymentIdentity(r,revision,bundleID,s.ActiveImageEvidenceVersion,externalImages)
+	if !unchanged{
+		if c.Automatic&&evidenceVersion!=currentImageEvidenceVersion{
+			return errors.New("historical release requires a new deployment before secret reconciliation")
+		}
+		if err:=requireExternalImages(plan,externalImages);err!=nil{return err}
+	}
 	if err := c.edge(root).Ensure(ctx); err != nil {
 		return fmt.Errorf("reconcile shared Edge: %w",err)
 	}
@@ -568,10 +563,6 @@ func (c Controller) deploy(ctx context.Context, r Release, incoming *archiveInpu
 		return c.reconcileImages(ctx,root,s,r.Project)
 	}
 
-	if c.Automatic&&evidenceVersion!=currentImageEvidenceVersion{
-		return errors.New("historical release requires a new deployment before secret reconciliation")
-	}
-	if err:=requireExternalImages(plan,externalImages);err!=nil{return err}
 	// Reconcile the single native lock artifact from a previously committed
 	// operation before preparing another one. The journal owns its contents.
 	if err:=removeInfrastructureImageLock(root);err!=nil{return err}

@@ -86,8 +86,8 @@ func releaseReferences(record slotRecord)([]string,error){
 
 // Secret revisions and slot changes do not create new image generations.
 func generationIdentity(record slotRecord)string{
-    // A format upgrade alone is not a new retained generation.
-    if len(record.ExternalImages)==0{return bundleReleaseHash(hash(record.Release),record.Bundle)}
+    // Use one generation identity, independent of slot, secrets and the
+    // historical serialization format.
     return deploymentIdentity(record.Release,"",record.Bundle,currentImageEvidenceVersion,record.ExternalImages)
 }
 

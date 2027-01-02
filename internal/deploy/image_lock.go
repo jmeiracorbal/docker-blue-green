@@ -7,6 +7,7 @@ import (
     "encoding/json"
     "errors"
     "fmt"
+    "maps"
     "os"
     "path/filepath"
 
@@ -26,6 +27,9 @@ const (
 func deploymentIdentity(r Release,revision,bundle string,version int,external map[string]string)string{
     base:=bundleReleaseHash(releaseHashForRevision(r,revision),bundle)
     if version==historicalImageEvidenceVersion{return base}
+    // The empty map and its omitted persisted representation are the same
+    // complete evidence set, not distinct deployment identities.
+    if len(external)==0{external=nil}
     data,_:=json.Marshal(external) // string map: deterministic and infallible
     digest:=sha256.Sum256(append([]byte(fmt.Sprintf("%s:image-evidence:%d:",base,version)),data...))
     return hex.EncodeToString(digest[:])
@@ -72,12 +76,15 @@ func requireExternalImages(plan config.ExecutionPlan,images map[string]string)er
 // Historical retained contracts are authenticated using their recorded hash.
 // They protect their recorded release images and live container references;
 // they cannot retroactively claim images for which no digest was recorded.
-func validateRetainedExternalImages(source string,cfg config.Document,version int,images map[string]string)error{
-    if err:=validateImageEvidence(version,images);err!=nil{return err}
-    if version==historicalImageEvidenceVersion{return nil}
+func validateResolvedContract(source string,r Release,version int,images map[string]string)(config.Document,error){
+    if err:=validateImageEvidence(version,images);err!=nil{return config.Document{},err}
+    cfg,err:=validateReleaseContract(source,r,version)
+    if err!=nil{return config.Document{},err}
+    if version==historicalImageEvidenceVersion{return cfg,nil}
     plan,err:=cfg.ExecutionPlan(source)
-    if err!=nil{return err}
-    return requireExternalImages(plan,images)
+    if err!=nil{return config.Document{},err}
+    if err:=requireExternalImages(plan,images);err!=nil{return config.Document{},err}
+    return cfg,nil
 }
 
 // recoveredImageResolution retains only the latest recovered deployment's
@@ -107,30 +114,32 @@ func (r recoveredImageResolution) verify(root,project string)error{
     if err:=r.validate(project);err!=nil{return err}
     source,err:=bundleDirectory(root,r.Bundle)
     if err!=nil{return err}
-    cfg,err:=validateReleaseContract(source,r.Release,currentImageEvidenceVersion)
-    if err!=nil{return err}
-    return validateRetainedExternalImages(source,cfg,currentImageEvidenceVersion,r.ExternalImages)
+    _,err=validateResolvedContract(source,r.Release,currentImageEvidenceVersion,r.ExternalImages)
+    return err
 }
 
+// Match every retained resolution through the same contract. Multiple slots
+// may refer to a release after secret rotation, but must agree on its images.
 func (s State) externalResolution(root string,r Release,bundle string)(map[string]string,bool,error){
+    var images map[string]string
+    found:=false
+    match:=func(release Release,recordedBundle string,external map[string]string)error{
+        if release.Version!=r.Version{return nil}
+        if !maps.Equal(release.Images,r.Images){return errors.New("release version already retained with different OCI digests; publish a new version")}
+        if hash(release)!=hash(r)||recordedBundle!=bundle{return errors.New("release version already retained with a different manifest or bundle; publish a new version")}
+        if found&&!maps.Equal(images,external){return errors.New("conflicting image resolutions for the same retained release")}
+        images,found=external,true
+        return nil
+    }
     for _,record:=range []slotRecord{s.active(r.Project),s.previous(r.Project)}{
-        if record.Release.Version!=r.Version{continue}
-        if hash(record.Release)!=hash(r)||record.Bundle!=bundle{
-            return nil,false,errors.New("release version already retained with a different manifest or bundle")
-        }
-        return record.ExternalImages,true,nil
+        if err:=match(record.Release,record.Bundle,record.ExternalImages);err!=nil{return nil,false,err}
     }
     if s.ImageInventory!=nil&&s.ImageInventory.Recovered!=nil{
         recovered:=s.ImageInventory.Recovered
         if err:=recovered.verify(root,r.Project);err!=nil{return nil,false,err}
-        if recovered.Release.Version==r.Version{
-            if hash(recovered.Release)!=hash(r)||recovered.Bundle!=bundle{
-                return nil,false,errors.New("recovered release version differs from its recorded manifest or bundle")
-            }
-            return recovered.ExternalImages,true,nil
-        }
+        if err:=match(recovered.Release,recovered.Bundle,recovered.ExternalImages);err!=nil{return nil,false,err}
     }
-    return nil,false,nil
+    return images,found,nil
 }
 
 // resolveExternalImages uses the native Compose registry digest resolver.

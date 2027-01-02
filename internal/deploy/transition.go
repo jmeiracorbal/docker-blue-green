@@ -95,22 +95,19 @@ func retainedSlotRoot(root string, record slotRecord) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	cfg, err := validateReleaseContract(source, record.Release,record.ImageEvidenceVersion)
-	if err != nil {
-		return "", err
-	}
-	if err:=validateRetainedExternalImages(source,cfg,record.ImageEvidenceVersion,record.ExternalImages);err!=nil{return "",err}
-	fingerprint, err := lifecycleFingerprint(cfg.Lifecycle)
-	if err != nil {
-		return "", err
-	}
-	if fingerprint != record.LifecycleHash {
-		return "", errors.New("retained lifecycle differs from persisted hash")
-	}
-	if err := validateRetainedSecrets(root, source, cfg, record.Release, record.Slot, record.SecretRevision, record.SecretOverlay); err != nil {
-		return "", err
-	}
-	return source, nil
+	if err:=record.verifyContract(root,source);err!=nil{return "",err}
+	return source,nil
+}
+
+// verifyContract is shared by retained slots and explicit historical
+// adoption. The caller must first verify the release identity and archive.
+func (record slotRecord) verifyContract(root,source string)error{
+    cfg,err:=validateResolvedContract(source,record.Release,record.ImageEvidenceVersion,record.ExternalImages)
+    if err!=nil{return err}
+    fingerprint,err:=lifecycleFingerprint(cfg.Lifecycle)
+    if err!=nil{return err}
+    if fingerprint!=record.LifecycleHash{return errors.New("retained lifecycle differs from persisted hash")}
+    return validateRetainedSecrets(root,source,cfg,record.Release,record.Slot,record.SecretRevision,record.SecretOverlay)
 }
 
 func validateTransition(s State, project string) error {
@@ -252,7 +249,9 @@ func (c Controller) recoverTransition(ctx context.Context, root, dir, project st
 			// Only observed acquisitions become deletion candidates.
 			s.ImageInventory.queue(p.AcquiredImages)
 		}
-        if len(p.Target.ExternalImages)>0{
+        // An exact active release already owns its resolved references;
+        // secret-only failure must not create another resolution record.
+        if len(p.Target.ExternalImages)>0&&p.Target.Release.Version!=active.Release.Version{
             target:=p.Target
             s.ImageInventory.Recovered=&recoveredImageResolution{
                 Release:target.Release,Bundle:target.Bundle,ExternalImages:target.ExternalImages,

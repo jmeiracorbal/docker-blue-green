@@ -606,3 +606,47 @@ func TestObsoleteInfrastructureWithoutOwnershipEvidenceFailsClosed(t *testing.T)
         t.Fatal("unverified container was mutated")
     }
 }
+
+func TestIdenticalSlotResolutionsAreOneGeneration(t *testing.T){
+    r:=release("v1")
+    digest:="docker.io/library/postgres@sha256:"+strings.Repeat("a",64)
+    bundle:=strings.Repeat("b",64)
+    first:=slotRecord{Release:r,Bundle:bundle,Slot:"blue",ImageEvidenceVersion:currentImageEvidenceVersion,ExternalImages:map[string]string{"database":digest}}
+    second:=first
+    second.Slot="green"
+    second.SecretRevision=strings.Repeat("c",64)
+    if generationIdentity(first)!=generationIdentity(second){t.Fatal("secret rotation created another image generation")}
+    if deploymentIdentity(r,"",bundle,currentImageEvidenceVersion,nil)!=deploymentIdentity(r,"",bundle,currentImageEvidenceVersion,map[string]string{}){
+        t.Fatal("empty resolved map changed the persisted identity")
+    }
+    state:=State{
+        ActiveVersion:r.Version,ActiveImages:r.Images,ActiveRoutes:r.Routes,ActiveBundle:bundle,ActiveExternalImages:first.ExternalImages,
+        PreviousVersion:r.Version,PreviousImages:r.Images,PreviousRoutes:r.Routes,PreviousBundle:bundle,PreviousExternalImages:map[string]string{"database":digest},
+    }
+    refs,found,err:=state.externalResolution("",r,bundle)
+    if err!=nil||!found||refs["database"]!=digest{t.Fatalf("identical slots did not share a resolution: %v",err)}
+    state.PreviousExternalImages["database"]="docker.io/library/postgres@sha256:"+strings.Repeat("d",64)
+    if _,_,err:=state.externalResolution("",r,bundle);err==nil{t.Fatal("accepted conflicting resolutions for the same release")}
+}
+
+func TestRecoveredSecretRotationDoesNotDuplicateActiveResolution(t *testing.T){
+    root:=testRoot(t)
+    raw:="name: \"${PROJECT_NAME}-infrastructure\"\nservices:\n  database:\n    image: postgres:17-alpine\n"
+    if err:=os.WriteFile(filepath.Join(root,"deploy","infrastructure","compose.yml"),[]byte(raw),0644);err!=nil{t.Fatal(err)}
+    openbaoFixture(t,root)
+    runner:=newImageRunner()
+    c:=Controller{Root:root,Runner:runner,SecretResolver:secretResolver(1)}
+    r:=deployImageVersion(t,c,runner,"v1","1")
+    before:=readTestState(t,root)
+    c.SecretResolver=secretResolver(2)
+    // Fail actual startup, rather than read-only contract resolution.
+    runner.failOn=" up -d --no-build"
+    if err:=c.ReconcileSecrets(context.Background(),r.Project);err==nil{t.Fatal("expected interrupted secret rotation")}
+    runner.failOn=""
+    if err:=c.Recover(context.Background(),r.Project);err!=nil{t.Fatal(err)}
+    after:=readTestState(t,root)
+    if after.ImageInventory.Recovered!=nil{t.Fatal("duplicated the active release's external resolution")}
+    if after.ActiveHash!=before.ActiveHash||after.ActiveExternalImages["database"]!=before.ActiveExternalImages["database"]{
+        t.Fatal("recovery changed the active resolution")
+    }
+}
