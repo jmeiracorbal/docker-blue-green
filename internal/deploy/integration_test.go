@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+    "github.com/jmeiracorbal/docker-blue-green/internal/hostscope"
     "github.com/jmeiracorbal/docker-blue-green/internal/openbao"
 )
 
@@ -37,7 +38,7 @@ func TestLiveBlueGreen(t *testing.T) {
 		t.Fatal(err)
 	}
 	appImage := strings.TrimSpace(string(dig))
-	if !digestPattern.MatchString(appImage) {
+	if _,_,err:=parseImageReference(appImage);err!=nil {
 		t.Fatalf("expected a pinned image digest: %s", appImage)
 	}
 	root := t.TempDir()
@@ -72,7 +73,7 @@ func TestLiveBlueGreen(t *testing.T) {
 		"deploy/compose.yml": `name: "${PROJECT_NAME}-${DEPLOYMENT_SLOT}"
 services:
   app:
-    image: "${APPLICATION_IMAGE}"
+    image: "${APP_IMAGE}"
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:80/"]
       interval: 2s
@@ -116,6 +117,9 @@ x-bluegreen:
 	}
 	release := Release{Project: name, Version: "v1", Images: map[string]string{"app": appImage}, Routes: []Route{{Host: "app.localhost", Service: "app", Port: 80}}}
 	t.Cleanup(func() {
+        // Never tear down a foreign Edge if provisioning was rejected.
+        if _,err:=hostscope.Verify(context.Background(),filepath.Dir(root),ExecRunner{});err!=nil{return}
+        defer removeTestHostBinding(t,root)
 		for _, slot := range []string{"blue", "green"} {
 			env := c.environment(release, slot)
 			_ = ExecRunner{}.Run(context.Background(), root, env, "docker", "compose", "--env-file", c.EnvFile, "-f", filepath.Join(root, "deploy/compose.yml"), "down", "--remove-orphans")
@@ -190,6 +194,9 @@ x-bluegreen:
 	historical.ActiveHash = releaseHashForRevision(Release{Project:name, Version:historical.ActiveVersion, Images:historical.ActiveImages, Routes:historical.ActiveRoutes}, historical.ActiveSecretRevision)
 	historical.PreviousHash = releaseHashForRevision(Release{Project:name, Version:historical.PreviousVersion, Images:historical.PreviousImages, Routes:historical.PreviousRoutes}, historical.PreviousSecretRevision)
 	historical.ActiveBundle, historical.PreviousBundle = "", ""
+	historical.ActiveImageEvidenceVersion,historical.PreviousImageEvidenceVersion=historicalImageEvidenceVersion,historicalImageEvidenceVersion
+	historical.ActiveExternalImages,historical.PreviousExternalImages=nil,nil
+	historical.ImageInventory=nil
 	if err := saveState(stateDir, historical); err != nil { t.Fatal(err) }
 	if err := removePreparedBundle(filepath.Join(stateDir, "bundles")); err != nil { t.Fatal(err) }
 	containerIDs := func() string {
@@ -210,16 +217,28 @@ x-bluegreen:
 	checkSlotSecret("blue", "password-v1")
 	checkSlotSecret("green", "password-v2")
 	secretVersion=3
+	if err:=c.ReconcileSecrets(ctx,name);err==nil||!strings.Contains(err.Error(),"historical release requires a new deployment"){
+		t.Fatalf("historical contract was executed during secret reconciliation: %v",err)
+	}
+	checkSlotSecret("green","password-v2")
+	// Publish a current release before permitting automatic execution.
+	secretVersion=2
+	release.Version="v3"
+	if err:=c.Deploy(ctx,release);err!=nil{t.Fatalf("deploy current contract: %v",err)}
+	// Reusing blue with the same application image must mount v2, not
+	// the original v1 snapshot. Check before automatic rotation as well.
+	checkSlotSecret("blue","password-v2")
+	secretVersion=3
 	if err := c.ReconcileSecrets(ctx, name); err != nil {
 		t.Fatalf("reconcile changed credentials: %v", err)
 	}
 	probe()
-	checkSlotSecret("blue", "password-v3")
+	checkSlotSecret("green", "password-v3")
 	if err := c.Rollback(ctx, name); err != nil {
 		t.Fatalf("rollback: %v", err)
 	}
 	probe()
-	checkSlotSecret("green", "password-v2")
+	checkSlotSecret("blue", "password-v2")
 
 	// Simulate a process interrupted after a real rollback reload but before
 	// state confirmation. Also model a restored file whose content already
@@ -260,7 +279,7 @@ x-bluegreen:
 	badConfig:=strings.Replace(configYAML,"entrypoint: nginx\n      args: [-t]","entrypoint: /bin/false\n      args: []",1)
 	if badConfig==configYAML { t.Fatal("missing lifecycle hook fixture") }
 	if err:=os.WriteFile(filepath.Join(root,"deploy","bluegreen.yml"),[]byte(badConfig),0644);err!=nil{t.Fatal(err)}
-	release.Version="v3"
+	release.Version="v4"
 	if err:=c.Deploy(ctx,release);err==nil || !strings.Contains(err.Error(),"before_switch") { t.Fatalf("expected failed final lifecycle hook: %v",err) }
 	failed,err:=readState(stateDir)
 	if err!=nil || failed.Pending==nil || failed.PreviousVersion!="" || failed.ActiveHash!=committed.ActiveHash {t.Fatalf("invalid failed preparation state: %+v %v",failed,err)}
@@ -271,4 +290,18 @@ x-bluegreen:
 	remaining,err:=exec.CommandContext(ctx,"docker","ps","-aq","--filter","label=com.docker.compose.project="+name+"-"+committed.PreviousSlot).Output()
 	if err!=nil || strings.TrimSpace(string(remaining))!="" {t.Fatalf("abandoned application containers remain: %s %v",remaining,err)}
 	if err:=c.Rollback(ctx,name);err==nil || !strings.Contains(err.Error(),"no previous release"){t.Fatalf("unsafe rollback after failed replacement: %v",err)}
+}
+
+// removeTestHostBinding removes only the verified disposable fixture's
+// daemon metadata, after its Compose resources have been removed.
+func removeTestHostBinding(t *testing.T,root string){
+    t.Helper()
+    runner:=ExecRunner{}
+    if _,err:=hostscope.Verify(context.Background(),filepath.Dir(root),runner);err!=nil{
+        t.Errorf("verify fixture scope before cleanup: %v",err)
+        return
+    }
+    if err:=runner.Run(context.Background(),root,os.Environ(),"docker","volume","rm",hostscope.VolumeName);err!=nil{
+        t.Errorf("remove fixture scope: %v",err)
+    }
 }

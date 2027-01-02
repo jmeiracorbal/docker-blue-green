@@ -10,6 +10,8 @@ import (
  "path/filepath"
  "strings"
  "testing"
+
+ "github.com/jmeiracorbal/docker-blue-green/internal/testfixture"
 )
 type fakeRunner struct { calls []string; fail string }
 func (f *fakeRunner) Run(_ context.Context,_ string,_ []string,bin string,args ...string)error {
@@ -17,6 +19,10 @@ func (f *fakeRunner) Run(_ context.Context,_ string,_ []string,bin string,args .
  f.calls=append(f.calls,s)
  if f.fail!=""&&strings.Contains(s,f.fail){return errors.New("simulated failure")}
  return nil
+}
+func (f *fakeRunner) Output(_ context.Context,dir string,_ []string,_ string,args ...string)(string,error){
+    if value,err,handled:=testfixture.HostScopeOutput(dir,args);handled{return value,err}
+    return "",errors.New("unexpected host scope query")
 }
 func testManager(t *testing.T)*Manager{
  t.Helper()

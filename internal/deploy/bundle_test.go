@@ -70,10 +70,11 @@ func TestRollbackUsesRetainedComposeAfterApplicationContractChange(t *testing.T)
     before:=len(runner.calls)
     if err:=c.Rollback(context.Background(),"demo");err!=nil{t.Fatal(err)}
     calls:=strings.Join(runner.calls[before:],"\n")
-    previousCompose:=filepath.Join(root,".bluegreen","bundles",previousState.ActiveBundle,"deploy","compose.yml")
-    if !strings.Contains(calls,previousCompose) {
-        t.Fatalf("rollback did not inspect the previous Compose: %s",calls)
+    if !strings.Contains(calls,"label=com.docker.compose.project=demo-"+previousState.ActiveSlot)||!strings.Contains(calls,"label=com.docker.compose.service=api") {
+        t.Fatalf("rollback did not inspect the previous slot identity: %s",calls)
     }
+    if strings.Contains(calls," compose ")&&strings.Contains(calls,"/bundles/"){t.Fatal("rollback executed historical Compose")}
+    if _,err:=retainedSlotRoot(root,previousState.active("demo"));err!=nil{t.Fatalf("previous contract not authenticated: %v",err)}
     state,err:=readState(filepath.Join(root,".bluegreen"))
     if err!=nil{t.Fatal(err)}
     if state.ActiveBundle!=previousState.ActiveBundle || !state.AutoReconcilePaused {

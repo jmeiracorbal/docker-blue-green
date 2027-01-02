@@ -185,6 +185,7 @@ func pruneDeploymentBundles(root string,s State,protected string)error{
     if errors.Is(err,os.ErrNotExist){return nil}
     if err!=nil{return err}
     keep:=map[string]bool{s.ActiveBundle:true,s.PreviousBundle:true}
+    if s.ImageInventory!=nil&&s.ImageInventory.Recovered!=nil{keep[s.ImageInventory.Recovered.Bundle]=true}
     var obsolete []string
     for _,entry:=range entries{
         if !bundleIDPattern.MatchString(entry.Name()) && !strings.HasPrefix(entry.Name(),".bundle-"){continue}

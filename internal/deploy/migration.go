@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"strings"
 )
 
@@ -25,17 +26,6 @@ type Migration struct {
 	Previous HistoricalBundle
 }
 
-type historicalSlot struct {
-	release   Release
-	slot      string
-	hash      string
-	lifecycle string
-	revision  string
-	overlay   string
-	bundle    string
-	evidence  HistoricalBundle
-}
-
 type preparedMigration struct {
 	temp string
 	id   string
@@ -51,7 +41,7 @@ func (c Controller) Migrate(ctx context.Context, m Migration) (result error) {
 	if err != nil {
 		return err
 	}
-	unlock, err := c.lock(dir)
+	unlock, err := c.lockDeployment(root,dir)
 	if err != nil {
 		return err
 	}
@@ -66,34 +56,25 @@ func (c Controller) Migrate(ctx context.Context, m Migration) (result error) {
 	if state.ActiveVersion == "" {
 		return errors.New("cannot migrate before an initial deployment")
 	}
+	if err:=c.verifyHost(ctx,root,state);err!=nil{return err}
 
-	active := historicalSlot{
-		release: Release{Project: m.Project, Version: state.ActiveVersion, Images: state.ActiveImages, Routes: state.ActiveRoutes},
-		slot: state.ActiveSlot, hash: state.ActiveHash, lifecycle: state.ActiveLifecycleHash,
-		revision: state.ActiveSecretRevision, overlay: state.ActiveSecretOverlay, bundle: state.ActiveBundle, evidence: m.Active,
-	}
-	previous := historicalSlot{
-		release: Release{Project: m.Project, Version: state.PreviousVersion, Images: state.PreviousImages, Routes: state.PreviousRoutes},
-		slot: state.PreviousSlot, hash: state.PreviousHash, lifecycle: state.PreviousLifecycleHash,
-		revision: state.PreviousSecretRevision, overlay: state.PreviousSecretOverlay, bundle: state.PreviousBundle, evidence: m.Previous,
-	}
-	hasPrevious := previous.release.Version != ""
-	if !hasPrevious {
-		if previous.slot != "" || previous.hash != "" || previous.lifecycle != "" || previous.revision != "" ||
-			previous.overlay != "" || previous.bundle != "" || len(previous.release.Images) != 0 ||
-			len(previous.release.Routes) != 0 || m.Previous != (HistoricalBundle{}) {
+	active,previous:=state.active(m.Project),state.previous(m.Project)
+	hasPrevious:=previous.Release.Version!=""
+	if !hasPrevious{
+		if !reflect.DeepEqual(previous,(State{}).previous(m.Project))||m.Previous!=(HistoricalBundle{}){
 			return errors.New("previous release state or evidence is incomplete")
 		}
-	} else if previous.slot == active.slot {
+	}else if previous.Slot==active.Slot{
 		return errors.New("active and previous releases must occupy different slots")
 	}
-	if hasPrevious && (active.bundle == "") != (previous.bundle == "") {
+	if hasPrevious&&(active.Bundle=="")!=(previous.Bundle==""){
 		return errors.New("partially migrated deployment state; refusing to rewrite history")
 	}
-
-	slots := []historicalSlot{active}
-	if hasPrevious {
-		slots = append(slots, previous)
+	slots:=[]slotRecord{active}
+	evidence:=[]HistoricalBundle{m.Active}
+	if hasPrevious{
+		slots=append(slots,previous)
+		evidence=append(evidence,m.Previous)
 	}
 	prepared := make([]preparedMigration, 0, len(slots))
 	defer func() {
@@ -101,10 +82,10 @@ func (c Controller) Migrate(ctx context.Context, m Migration) (result error) {
 			result = errors.Join(result, removePreparedBundle(p.temp))
 		}
 	}()
-	for _, slot := range slots {
-		p, err := c.prepareHistoricalSlot(ctx, root, slot)
+	for i,slot:=range slots{
+		p,err:=c.prepareHistoricalSlot(ctx,root,slot,evidence[i])
 		if err != nil {
-			return fmt.Errorf("release %s in slot %s: %w", slot.release.Version, slot.slot, err)
+			return fmt.Errorf("release %s in slot %s: %w", slot.Release.Version, slot.Slot, err)
 		}
 		prepared = append(prepared, p)
 	}
@@ -142,36 +123,36 @@ func (c Controller) Migrate(ctx context.Context, m Migration) (result error) {
 	return nil
 }
 
-func (c Controller) prepareHistoricalSlot(ctx context.Context, root string, slot historicalSlot) (prepared preparedMigration, result error) {
+func (c Controller) prepareHistoricalSlot(ctx context.Context, root string, slot slotRecord,e HistoricalBundle) (prepared preparedMigration, result error) {
 	var p preparedMigration
-	if err := Validate(slot.release); err != nil {
+	if err := Validate(slot.Release); err != nil {
 		return p, err
 	}
-	if slot.slot != "blue" && slot.slot != "green" {
+	if slot.Slot != "blue" && slot.Slot != "green" {
 		return p, errors.New("invalid persisted slot")
 	}
-	e := slot.evidence
-	if e.Root == "" || e.Version != slot.release.Version || !bundleIDPattern.MatchString(e.SHA256) {
+	if e.Root == "" || e.Version != slot.Release.Version || !bundleIDPattern.MatchString(e.SHA256) {
 		return p, errors.New("historical archive, exact persisted version and expected SHA-256 are required")
 	}
 	source, err := historicalSource(root, e.Root)
 	if err != nil {
 		return p, err
 	}
-	if slot.revision != "" && !bundleIDPattern.MatchString(slot.revision) {
+	if slot.SecretRevision != "" && !bundleIDPattern.MatchString(slot.SecretRevision) {
 		return p, errors.New("invalid persisted secret revision")
 	}
-	oldHash := releaseHashForRevision(slot.release, slot.revision)
-	newHash := bundleReleaseHash(oldHash, e.SHA256)
-	if slot.bundle == "" {
-		if slot.hash != oldHash {
+	oldHash := releaseHashForRevision(slot.Release, slot.SecretRevision)
+	if err:=validateImageEvidence(slot.ImageEvidenceVersion,slot.ExternalImages);err!=nil{return p,err}
+	newHash := deploymentIdentity(slot.Release,slot.SecretRevision,e.SHA256,slot.ImageEvidenceVersion,slot.ExternalImages)
+	if slot.Bundle == "" {
+		if slot.ImageEvidenceVersion!=historicalImageEvidenceVersion||slot.Hash != oldHash {
 			return p, errors.New("persisted legacy release hash does not match its manifest")
 		}
 	} else {
-		if slot.bundle != e.SHA256 || slot.hash != newHash {
+		if slot.Bundle != e.SHA256 || slot.Hash != newHash {
 			return p, errors.New("evidence differs from the adopted release identity")
 		}
-		if _, err := bundleDirectory(root, slot.bundle); err != nil {
+		if _, err := bundleDirectory(root, slot.Bundle); err != nil {
 			return p, err
 		}
 	}
@@ -185,21 +166,8 @@ func (c Controller) prepareHistoricalSlot(ctx context.Context, root string, slot
 			result = errors.Join(result, removePreparedBundle(temp))
 		}
 	}()
-	cfg, err := validateReleaseContract(temp, slot.release)
-	if err != nil {
-		return p, err
-	}
-	fingerprint, err := lifecycleFingerprint(cfg.Lifecycle)
-	if err != nil {
-		return p, err
-	}
-	if fingerprint != slot.lifecycle {
-		return p, errors.New("historical lifecycle differs from persisted release")
-	}
-	if err := validateRetainedSecrets(root, temp, cfg, slot.release, slot.slot, slot.revision, slot.overlay); err != nil {
-		return p, err
-	}
-	if err := c.verifyApplicationContainers(ctx, root, filepath.Join(temp, "deploy", "compose.yml"), slot.release, slot.slot, slot.overlay); err != nil {
+	if err:=slot.verifyContract(root,temp);err!=nil{return p,err}
+	if err := c.verifyApplicationContainers(ctx, root, filepath.Join(temp, "deploy", "compose.yml"), slot.Release, slot.Slot); err != nil {
 		return p, err
 	}
 	complete = true

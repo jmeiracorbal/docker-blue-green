@@ -88,7 +88,7 @@ func TestMigrateLegacySlotsAndRollback(t *testing.T) {
 		t.Fatalf("migration changed slot state or lost historical identity: %+v", state)
 	}
 	for _, call := range runner.calls {
-		if !strings.Contains(call, " ps -q ") && !strings.Contains(call, " inspect --format ") {
+		if !strings.HasPrefix(call,"docker ps -aq --no-trunc --filter ") && !strings.Contains(call, " inspect --format ") {
 			t.Fatalf("migration executed a non-read-only command: %s", call)
 		}
 	}

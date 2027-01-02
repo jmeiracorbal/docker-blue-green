@@ -33,6 +33,7 @@ var networkName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
 
 type Runner interface {
     Run(context.Context, string, []string, string, ...string) error
+    Output(context.Context, string, []string, string, ...string) (string,error)
 }
 type Route struct {
     Host string

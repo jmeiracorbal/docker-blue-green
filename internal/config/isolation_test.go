@@ -62,3 +62,13 @@ func TestImmutableImageSetMustCoverEveryApplicationService(t *testing.T) {
     if err:=cfg.ValidateReleaseImages(root,map[string]string{"missing":"sha256"});err==nil{t.Fatal("accepted missing app digest")}
     if err:=cfg.ValidateReleaseImages(root,map[string]string{"app":"sha256","extra":"sha256"});err==nil{t.Fatal("accepted extra image")}
 }
+
+func TestLegacyImageVariableIsOnlyHistoricalEvidence(t *testing.T){
+    root:=t.TempDir()
+    if err:=os.MkdirAll(filepath.Join(root,"deploy"),0755);err!=nil{t.Fatal(err)}
+    raw:=strings.ReplaceAll(isolatedCompose,"${APP_IMAGE:?}","${APPLICATION_IMAGE:?}")
+    if err:=os.WriteFile(filepath.Join(root,"deploy","compose.yml"),[]byte(raw),0644);err!=nil{t.Fatal(err)}
+    cfg:=Document{Version:CurrentVersion,Project:"demo"}
+    if err:=cfg.ValidateSlotIsolation(root);err==nil{t.Fatal("current admission accepts legacy alias")}
+    if err:=cfg.ValidateHistoricalSlotIsolation(root);err!=nil{t.Fatal(err)}
+}

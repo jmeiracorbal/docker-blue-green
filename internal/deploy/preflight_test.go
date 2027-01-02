@@ -18,14 +18,14 @@ type remoteTestRunner struct {
 func (r *remoteTestRunner) Output(ctx context.Context, dir string, env []string, bin string, args ...string) (string,error) {
 	command := strings.Join(args," ")
 	switch {
-	case strings.HasPrefix(command,"info "):
+	case command=="info --format {{json .SecurityOptions}}":
 		return "[]",nil
 	case command == "compose version --short":
 		return "2.30.0",nil
 	case strings.HasSuffix(command,"config --format json"):
 		if r.model != "" { return r.model,nil }
 		return r.fakeRunner.Output(ctx,dir,env,bin,args...)
-	case strings.HasPrefix(command,"network inspect ") || strings.HasPrefix(command,"volume inspect "):
+	case strings.HasPrefix(command,"network inspect --format {{.Name}} -- ") || strings.HasPrefix(command,"volume inspect --format {{.Name}} -- "):
 		r.calls = append(r.calls,command)
 		if r.failExternal { return "",errors.New("SYNTHETIC_SECRET_MUST_NOT_LEAK") }
 		return "resource",nil

@@ -247,3 +247,22 @@ func TestContractVersionAdmission(t *testing.T) {
         if err:=(Document{Version:version}).Validate(false);err==nil {t.Fatalf("accepted version %d",version)}
     }
 }
+
+func TestImageRetentionContract(t *testing.T) {
+    for _,tc:=range []struct{body string;want int}{
+        {"",0},{"retention: {}\n",0},{"retention:\n  images: 0\n",0},{"retention:\n  images: 2\n",2},
+    } {
+        parsed,err:=Parse([]byte("version: 2\nproject: demo\n"+tc.body))
+        if err!=nil||parsed.ImageRetention()!=tc.want{t.Fatalf("invalid retention %q: %+v %v",tc.body,parsed,err)}
+    }
+    for _,body:=range []string{"images: -1","images: 1.5","images: 1.0","images: \"2\"","images: true","images: null","images: 99999999999999999999999999999999","unknown: 1","images: 1\n  images: 2"} {
+        if _,err:=Parse([]byte("version: 2\nretention:\n  "+body+"\n"));err==nil{t.Fatalf("accepted invalid retention %q",body)}
+    }
+    if _,err:=Parse([]byte("version: 1\nretention:\n  images: 2\n"));err==nil{t.Fatal("accepted retention in historical contract")}
+}
+
+func TestNullRetentionIsNotAnOmittedPolicy(t *testing.T){
+    for _,body:=range []string{"retention: null","retention: ~","retention:","retention: !!null null","retention: []","retention: false"}{
+        if _,err:=Parse([]byte("version: 2\n"+body+"\n"));err==nil{t.Fatalf("accepted invalid retention declaration %q",body)}
+    }
+}

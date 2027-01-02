@@ -37,6 +37,35 @@ type Document struct {
     Deployment *Deployment `yaml:"deployment,omitempty"`
     OpenBao *OpenBao `yaml:"openbao,omitempty"`
     Lifecycle *Lifecycle `yaml:"lifecycle,omitempty"`
+    Retention *Retention `yaml:"retention,omitempty"`
+}
+
+// Retention counts committed release generations beyond the two slots.
+// Zero is the declared default, not an alternate cleanup implementation.
+type Retention struct {
+    Images int `yaml:"images"`
+}
+
+// UnmarshalYAML requires an actual nonnegative integer (not a quoted
+// number, fractional value, boolean or null).
+func (r *Retention) UnmarshalYAML(node *yaml.Node) error {
+    if node.Kind!=yaml.MappingNode{return errors.New("retention must be a mapping")}
+    for i:=0;i<len(node.Content);i+=2{
+        if node.Content[i].Value!="images"{return errors.New("unknown retention field")}
+        value:=node.Content[i+1]
+        if value.Kind!=yaml.ScalarNode||value.Tag!="!!int"{return errors.New("retention.images must be a non-negative integer")}
+    }
+    type plain Retention
+    var value plain
+    if err:=node.Decode(&value);err!=nil{return err}
+    if value.Images<0{return errors.New("retention.images must be a non-negative integer")}
+    *r=Retention(value)
+    return nil
+}
+
+func (cfg Document) ImageRetention() int {
+    if cfg.Retention==nil{return 0}
+    return cfg.Retention.Images
 }
 
 type Route struct {
@@ -128,6 +157,15 @@ func Parse(data []byte) (Document, error) {
     var trailing any
     if err := d.Decode(&trailing); err != io.EOF {
         return Document{}, errors.New("deploy/bluegreen.yml must contain exactly one YAML document")
+    }
+    // yaml.v3 does not invoke a pointer's UnmarshalYAML for null. Check
+    // declaration presence explicitly before accepting the typed contract.
+    var declaration struct {
+        Retention yaml.Node `yaml:"retention"`
+    }
+    if err:=yaml.Unmarshal(data,&declaration);err!=nil{return Document{},err}
+    if !declaration.Retention.IsZero()&&declaration.Retention.Kind!=yaml.MappingNode{
+        return Document{},errors.New("retention must be a mapping")
     }
     if err := cfg.Validate(false); err != nil {
         return Document{}, err
@@ -222,6 +260,9 @@ func withIngress(b []byte,routes []Route)([]byte,error){
 func (cfg Document) Validate(complete bool) error {
     if cfg.Version != historicalVersion && cfg.Version != CurrentVersion {
         return fmt.Errorf("unsupported bluegreen configuration version %d", cfg.Version)
+    }
+    if cfg.Retention!=nil&&(cfg.Retention.Images<0||cfg.Version==historicalVersion){
+        return errors.New("retention.images requires the current contract and a non-negative integer")
     }
     if cfg.Project == "" {
         if complete { return errors.New("configure the project with 'bluegreen configure'") }
@@ -436,19 +477,6 @@ func (cfg Document) validateApplicationServices(data,infrastructure []byte) erro
     return nil
 }
 
-// ValidateLifecycleServices requires the hook service to be part of the
-// immutable release image set. This prevents unpinned auxiliary services from
-// being executed as deployment hooks.
-func (cfg Document) ValidateLifecycleServices(images map[string]string) error {
-    if cfg.Lifecycle==nil{return nil}
-    for _,step:=range append(append([]LifecycleStep(nil),cfg.Lifecycle.BeforeStart...),cfg.Lifecycle.BeforeSwitch...) {
-        if _,ok:=images[step.Service];!ok{
-            return fmt.Errorf("lifecycle service %q has no immutable release image",step.Service)
-        }
-    }
-    return nil
-}
-
 // InfrastructureServiceNames returns the declared shared services, never
 // application release images. A project may have no shared Compose file.
 func readInfrastructure(root string)([]byte,error){
@@ -520,13 +548,11 @@ func (cfg Document) declaredReleaseServices(application, infrastructure []byte) 
     sort.Strings(names)
     for _, name := range names {
         service := infra.Services[name]
+        if _,exists:=services[name];exists{return nil,fmt.Errorf("infrastructure service %q has the same name as an application service; rename one of them",name)}
         if service.Build.IsZero() || service.Build.Tag == "!!null" { continue }
         if !slotImageReference(name, service.Image) {
             if cfg.Version == historicalVersion { continue }
             return nil, fmt.Errorf("infrastructure service %q declares a build, so its image must be ${%s_IMAGE}, supplied by the immutable release digest", name, strings.ToUpper(strings.ReplaceAll(name, "-", "_")))
-        }
-        if _, exists := services[name]; exists {
-            return nil, fmt.Errorf("infrastructure service %q has the same name as an application service; rename one of them", name)
         }
         services[name] = "infrastructure"
     }

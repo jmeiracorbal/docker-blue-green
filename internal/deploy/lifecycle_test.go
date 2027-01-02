@@ -28,8 +28,12 @@ func lifecycleFixture(t *testing.T, root string) {
     if err:=testfixture.WriteDocument(root,cfg);err!=nil{t.Fatal(err)}
 }
 
-func callIndex(calls []string, fragment string) int {
-    for i,call:=range calls {if strings.Contains(call,fragment){return i}}
+func callIndex(calls []string, fragments ...string) int {
+    for i,call:=range calls {
+        match:=true
+        for _,fragment:=range fragments{if !strings.Contains(call,fragment){match=false;break}}
+        if match{return i}
+    }
     return -1
 }
 
@@ -102,7 +106,7 @@ func TestLifecycleChangeRequiresNewRelease(t *testing.T) {
     cfg.Lifecycle.BeforeStart[0].Args=append(cfg.Lifecycle.BeforeStart[0].Args,"--changed")
     if err:=testfixture.WriteDocument(root,cfg);err!=nil{t.Fatal(err)}
     count:=len(runner.calls)
-    if err:=c.Deploy(context.Background(),release("v1"));err==nil || !strings.Contains(err.Error(),"lifecycle changed"){
+    if err:=c.Deploy(context.Background(),release("v1"));err==nil || !strings.Contains(err.Error(),"publish a new version"){
         t.Fatalf("accepted altered migration with same release: %v",err)
     }
     if len(runner.calls)!=count{t.Fatal("Docker ran after refusing changed lifecycle")}
@@ -212,9 +216,9 @@ func TestInfrastructureImageRunsOnceBeforeTheNewSlotStarts(t *testing.T) {
     r:=infrastructureMigrationFixture(t,root)
     runner:=&fakeRunner{}
     if err:=(Controller{Root:root,Runner:runner}).Deploy(context.Background(),r);err!=nil{t.Fatal(err)}
-    pull:=callIndex(runner.calls,"infrastructure/compose.yml pull migrate")
-    infra:=callIndex(runner.calls,"infrastructure/compose.yml up -d --no-build --wait --wait-timeout 120 postgres")
-    run:=callIndex(runner.calls,"infrastructure/compose.yml run --rm --no-deps -T --pull never --entrypoint alembic migrate upgrade head")
+    pull:=callIndex(runner.calls,"infrastructure/compose.yml"," pull --policy missing migrate postgres")
+    infra:=callIndex(runner.calls,"infrastructure/compose.yml"," up -d --no-build --wait --wait-timeout 120 --pull never postgres")
+    run:=callIndex(runner.calls,"infrastructure/compose.yml"," run --rm --no-deps -T --pull never --entrypoint alembic migrate upgrade head")
     up:=callIndex(runner.calls,"deploy/compose.yml up -d --no-build")
     if infra<0||pull<0||run<0||up<0||!(pull<infra&&infra<run&&run<up) {
         t.Fatalf("infrastructure image must be pulled, the infrastructure started, then the step run, all before the slot: %v",runner.calls)
@@ -247,7 +251,7 @@ func TestInfrastructureStartLeavesOutServicesThatLifecycleRunsOnce(t *testing.T)
     runner:=&fakeRunner{}
     if err:=(Controller{Root:root,Runner:runner}).Deploy(context.Background(),r);err!=nil{t.Fatal(err)}
     for _,call:=range runner.calls {
-        if strings.Contains(call,"infrastructure/compose.yml up") && strings.Contains(call,"migrate") {
+        if strings.Contains(call,"infrastructure/compose.yml") && strings.Contains(call," up ") && strings.Contains(call,"migrate") {
             t.Fatalf("a service run once by lifecycle must not be started with the infrastructure: %s",call)
         }
     }
@@ -260,17 +264,19 @@ func TestInfrastructureWithOnlyARunOnceServiceStartsNothing(t *testing.T) {
     if err:=os.WriteFile(filepath.Join(root,"deploy","infrastructure","compose.yml"),[]byte(compose),0644);err!=nil{t.Fatal(err)}
     runner:=&fakeRunner{}
     if err:=(Controller{Root:root,Runner:runner}).Deploy(context.Background(),r);err!=nil{t.Fatal(err)}
-    if callIndex(runner.calls,"infrastructure/compose.yml up")>=0 {t.Fatalf("nothing should start: %v",runner.calls)}
-    if callIndex(runner.calls,"infrastructure/compose.yml run --rm --no-deps")<0 {t.Fatalf("the step must still run: %v",runner.calls)}
+    if callIndex(runner.calls,"infrastructure/compose.yml"," up -d ")>=0 {t.Fatalf("nothing should start: %v",runner.calls)}
+    if callIndex(runner.calls,"infrastructure/compose.yml"," run --rm --no-deps")<0 {t.Fatalf("the step must still run: %v",runner.calls)}
 }
 
 func TestInfrastructureWithoutLifecycleStartsEveryService(t *testing.T) {
     root:=testRoot(t)
     infra:=filepath.Join(root,"deploy","infrastructure","compose.yml")
-    if err:=os.WriteFile(infra,[]byte("services:\n  db:\n    image: postgres:17-alpine\n  cache:\n    image: redis:7-alpine\n"),0644);err!=nil{t.Fatal(err)}
+    if err:=os.WriteFile(infra,[]byte("name: \"${PROJECT_NAME}-infrastructure\"\nservices:\n  db:\n    image: postgres:17-alpine\n  cache:\n    image: redis:7-alpine\n"),0644);err!=nil{t.Fatal(err)}
     runner:=&fakeRunner{}
     if err:=(Controller{Root:root,Runner:runner}).Deploy(context.Background(),release("v1"));err!=nil{t.Fatal(err)}
-    if callIndex(runner.calls,"infrastructure/compose.yml up -d --no-build --wait --wait-timeout 120 cache db")<0 {
+    pull:=callIndex(runner.calls,"infrastructure/compose.yml"," pull --policy missing cache db")
+    up:=callIndex(runner.calls,"infrastructure/compose.yml"," up -d --no-build --wait --wait-timeout 120 --pull never cache db")
+    if pull<0||up<=pull {
         t.Fatalf("every persistent service must start: %v",runner.calls)
     }
 }
@@ -284,9 +290,9 @@ func TestPersistentBuiltInfrastructureWithHookStillStarts(t *testing.T) {
     if err:=testfixture.WriteDocument(root,cfg);err!=nil{t.Fatal(err)}
     runner:=&fakeRunner{}
     if err:=(Controller{Root:root,Runner:runner}).Deploy(context.Background(),r);err!=nil{t.Fatal(err)}
-    up:=callIndex(runner.calls,"infrastructure/compose.yml up -d --no-build --wait --wait-timeout 120 migrate postgres")
-    hook:=callIndex(runner.calls,"infrastructure/compose.yml run --rm --no-deps")
-    if up<0||hook<=up||callIndex(runner.calls,"infrastructure/compose.yml rm --stop --force")>=0 {
+    up:=callIndex(runner.calls,"infrastructure/compose.yml"," up -d --no-build --wait --wait-timeout 120 --pull never migrate postgres")
+    hook:=callIndex(runner.calls,"infrastructure/compose.yml"," run --rm --no-deps")
+    if up<0||hook<=up||callIndex(runner.calls,"infrastructure/compose.yml"," rm --stop --force")>=0 {
         t.Fatalf("a hook changed the persistent mode: %v",runner.calls)
     }
 }
@@ -309,17 +315,39 @@ func TestOneOffDependencyRejectedBeforeDeploymentMutation(t *testing.T) {
 func TestOneOffCleanupFailureCanRetryWithoutStartingTheTaskEarly(t *testing.T) {
     root:=testRoot(t)
     r:=infrastructureMigrationFixture(t,root)
-    runner:=&fakeRunner{failOn:"rm --stop --force migrate"}
+    runner:=&fakeRunner{failOn:"ps -aq --no-trunc --filter label=com.docker.compose.project=demo-infrastructure"}
     c:=Controller{Root:root,Runner:runner}
     if err:=c.Deploy(context.Background(),r);err==nil{t.Fatal("cleanup failure ignored")}
-    if callIndex(runner.calls,"infrastructure/compose.yml up")>=0||callIndex(runner.calls,"--entrypoint alembic migrate")>=0{t.Fatal("started infrastructure after failed cleanup")}
+    if callIndex(runner.calls,"infrastructure/compose.yml"," up -d ")>=0||callIndex(runner.calls,"--entrypoint alembic migrate")>=0{t.Fatal("started infrastructure after failed cleanup")}
     runner.failOn=""
     runner.calls=nil
     if err:=c.Deploy(context.Background(),r);err!=nil{t.Fatal(err)}
-    cleanup:=callIndex(runner.calls,"infrastructure/compose.yml rm --stop --force migrate")
-    up:=callIndex(runner.calls,"infrastructure/compose.yml up -d")
+    cleanup:=callIndex(runner.calls,"ps -aq --no-trunc --filter label=com.docker.compose.project=demo-infrastructure")
+    up:=callIndex(runner.calls,"infrastructure/compose.yml"," up -d")
     hook:=callIndex(runner.calls,"--entrypoint alembic migrate")
     if cleanup<0||up<=cleanup||hook<=up{t.Fatalf("incorrect retry order: %v",runner.calls)}
+    if callIndex(runner.calls,"rm --stop --force")>=0{t.Fatal("used the retired cleanup mechanism")}
+}
+
+func TestOneOffReclassificationCannotRemoveRetainedPersistentService(t *testing.T){
+    root:=testRoot(t)
+    r:=infrastructureMigrationFixture(t,root)
+    cfg,err:=config.Load(root)
+    if err!=nil{t.Fatal(err)}
+    cfg.Lifecycle.OneOffServices=nil
+    if err:=testfixture.WriteDocument(root,cfg);err!=nil{t.Fatal(err)}
+    runner:=&fakeRunner{}
+    c:=Controller{Root:root,Runner:runner}
+    if err:=c.Deploy(context.Background(),r);err!=nil{t.Fatal(err)}
+    before:=stateBytes(t,root)
+    cfg.Lifecycle.OneOffServices=[]string{"migrate"}
+    if err:=testfixture.WriteDocument(root,cfg);err!=nil{t.Fatal(err)}
+    r.Version="v2"
+    runner.calls=nil
+    if err:=c.Deploy(context.Background(),r);err==nil||!strings.Contains(err.Error(),"retained slot requires it"){t.Fatalf("unsafe reclassification: %v",err)}
+    if stateBytes(t,root)!=before||callIndex(runner.calls," up -d ")>=0||callIndex(runner.calls,"container stop")>=0||callIndex(runner.calls,"rm --stop --force")>=0{
+        t.Fatal("reclassification mutated a retained service")
+    }
 }
 
 func TestInfrastructureStepRunsWithItsOwnOpenBaoEnvironmentAndIsNotVerifiedAsAnApplication(t *testing.T) {
@@ -345,7 +373,7 @@ func TestInfrastructureStepRunsWithItsOwnOpenBaoEnvironmentAndIsNotVerifiedAsAnA
     }
     app,err:=retainedEnvironment(state.ActiveSecretOverlay)
     if err!=nil||len(app)!=0 {t.Fatalf("the application overlay must not carry it: %v %v",app,err)}
-    if callIndex(runner.calls,"ps -q migrate")>=0 {
+    if callIndex(runner.calls,"label=com.docker.compose.service=migrate")>=0 {
         t.Fatalf("a built infrastructure service is not an application slot service: %v",runner.calls)
     }
     // Recovery and rollback re-validate the retained secrets with the same rule.
@@ -435,14 +463,14 @@ func TestRetainedReleaseRequiresExactDeclaredImageSet(t *testing.T) {
     infra:="services:\n  database:\n    build:\n      context: ../..\n    image: \"${DATABASE_IMAGE}\"\n"
     if err:=os.WriteFile(filepath.Join(root,"deploy","infrastructure","compose.yml"),[]byte(infra),0644);err!=nil{t.Fatal(err)}
     r:=release("v1")
-    if _,err:=validateReleaseContract(root,r);err==nil{t.Fatal("accepted missing declared historical infrastructure image")}
+    if _,err:=validateReleaseContract(root,r,historicalImageEvidenceVersion);err==nil{t.Fatal("accepted missing declared historical infrastructure image")}
     r.Images["database"]="ghcr.io/example/database@sha256:"+strings.Repeat("b",64)
-    if _,err:=validateReleaseContract(root,r);err!=nil{t.Fatal(err)}
+    if _,err:=validateReleaseContract(root,r,historicalImageEvidenceVersion);err!=nil{t.Fatal(err)}
     r.Images["unknown"]="ghcr.io/example/unknown@sha256:"+strings.Repeat("d",64)
-    if _,err:=validateReleaseContract(root,r);err==nil{t.Fatal("accepted unrelated historical image")}
+    if _,err:=validateReleaseContract(root,r,historicalImageEvidenceVersion);err==nil{t.Fatal("accepted unrelated historical image")}
     delete(r.Images,"unknown")
     delete(r.Images,"api")
-    if _,err:=validateReleaseContract(root,r);err==nil{t.Fatal("accepted missing historical application image")}
+    if _,err:=validateReleaseContract(root,r,historicalImageEvidenceVersion);err==nil{t.Fatal("accepted missing historical application image")}
 }
 
 func TestAutomaticReconciliationRejectsDifferentRelease(t *testing.T) {
@@ -458,4 +486,20 @@ func TestAutomaticReconciliationRejectsDifferentRelease(t *testing.T) {
     runner.calls=nil
     if err:=c.Deploy(context.Background(),release("v2"));err==nil{t.Fatal("automatic reconciliation accepted an uncommitted release")}
     if len(runner.calls)!=0{t.Fatalf("uncommitted release reached Docker: %v",runner.calls)}
+}
+
+
+func TestUnifiedInfrastructurePullFailureBlocksStartupAndCutover(t *testing.T){
+    root:=testRoot(t)
+    r:=infrastructureMigrationFixture(t,root)
+    runner:=&fakeRunner{failOn:"pull --policy missing migrate postgres"}
+    err:=(Controller{Root:root,Runner:runner}).Deploy(context.Background(),r)
+    if err==nil||!strings.Contains(err.Error(),"pull infrastructure images"){t.Fatalf("expected infrastructure pull failure: %v",err)}
+    if callIndex(runner.calls,"infrastructure/compose.yml"," up ")>=0||callIndex(runner.calls,"--entrypoint alembic")>=0||callIndex(runner.calls,"deploy/compose.yml up ")>=0{
+        t.Fatal("operation executed after failed unified pull")
+    }
+    s:=readTestState(t,root)
+    if s.ActiveVersion!=""||s.Pending==nil{t.Fatalf("failed pull lost deployment intent or committed traffic: %+v",s)}
+    if ref:=s.Pending.Target.ExternalImages["postgres"];ref==""{t.Fatal("external digest was not journaled before acquisition")}
+    if len(s.Pending.AcquiredImages)!=0{t.Fatal("failed acquisition claimed an image without evidence")}
 }

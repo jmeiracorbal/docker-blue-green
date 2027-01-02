@@ -2,6 +2,8 @@ package deploy
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"encoding/json"
 	"errors"
 	"os"
@@ -9,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/distribution/reference"
 	"gopkg.in/yaml.v3"
 
     "github.com/jmeiracorbal/docker-blue-green/internal/config"
@@ -18,10 +21,10 @@ import (
 
 type fakeRunner struct {
 	calls     []string
-	images    string
 	failOn    string
 	unhealthy bool
 	badIdentity bool
+	infrastructureImages map[string]string
 }
 
 func (f *fakeRunner) Run(_ context.Context, _ string, _ []string, bin string, args ...string) error {
@@ -30,9 +33,15 @@ func (f *fakeRunner) Run(_ context.Context, _ string, _ []string, bin string, ar
 	if f.failOn != "" && strings.Contains(c, f.failOn) {
 		return errors.New("simulated command failure")
 	}
+	if strings.Contains(c,"/infrastructure/compose.yml")&&strings.Contains(c," up -d "){
+		images,err:=fakeImageLock(args)
+		if err!=nil{return err}
+		f.infrastructureImages=images
+	}
 	return nil
 }
-func (f *fakeRunner) Output(_ context.Context, _ string, env []string, bin string, args ...string) (string, error) {
+func (f *fakeRunner) Output(_ context.Context, dir string, env []string, bin string, args ...string) (string, error) {
+	if value,err,handled:=testfixture.HostScopeOutput(dir,args);handled{return value,err}
 	c := bin + " " + strings.Join(args, " ")
 	f.calls = append(f.calls, c)
 	if f.failOn != "" && strings.Contains(c, f.failOn) {
@@ -43,16 +52,23 @@ func (f *fakeRunner) Output(_ context.Context, _ string, env []string, bin strin
 		key, value, ok := strings.Cut(entry, "=")
 		if ok { values[key] = value }
 	}
-	if strings.HasSuffix(c,"config --format json") {
+	if strings.HasSuffix(c,"config --format json")||strings.HasSuffix(c,"config --resolve-image-digests --format json") {
 		return fakeResolvedCompose(args,values)
 	}
-	if strings.Contains(c, "ps -q ") {
-		prefix:="fake-container-"
-		if strings.Contains(c,"/infrastructure/compose.yml"){prefix="fake-infrastructure-"}
-		return prefix+args[len(args)-1], nil
-	}
+	if len(args)>0&&args[0]=="ps"{
+        var project,service string
+        for _,arg:=range args{
+            if v,ok:=strings.CutPrefix(arg,"label=com.docker.compose.project=");ok{project=v}
+            if v,ok:=strings.CutPrefix(arg,"label=com.docker.compose.service=");ok{service=v}
+        }
+        if project!=""&&service!=""{
+            prefix:="fake-container-"
+            if strings.HasSuffix(project,"-infrastructure"){prefix="fake-infrastructure-"}
+            return prefix+service,nil
+        }
+    }
 	if len(args) >= 2 && args[0] == "image" && args[1] == "ls" {
-		return f.images, nil
+		return "", nil
 	}
 	if len(args) >= 2 && args[0] == "image" && args[1] == "inspect" {
 		_, id, ok := strings.Cut(args[len(args)-1], "@")
@@ -62,11 +78,14 @@ func (f *fakeRunner) Output(_ context.Context, _ string, env []string, bin strin
 	if strings.Contains(c, "inspect --format") {
 		service := strings.TrimPrefix(args[len(args)-1], "fake-container-")
 		project:=values["PROJECT_NAME"]+"-"+values["DEPLOYMENT_SLOT"]
+		image:=""
 		if strings.HasPrefix(service,"fake-infrastructure-"){
 			service=strings.TrimPrefix(service,"fake-infrastructure-")
 			project=values["PROJECT_NAME"]+"-infrastructure"
+			image=f.infrastructureImages[service]
 		}
-		_, id, ok := strings.Cut(values[strings.ToUpper(strings.ReplaceAll(service, "-", "_"))+"_IMAGE"], "@")
+		if image==""{image=values[strings.ToUpper(strings.ReplaceAll(service, "-", "_"))+"_IMAGE"]}
+		_, id, ok := strings.Cut(image, "@")
 		if !ok { return "", errors.New("missing image environment") }
 		if f.badIdentity { id = "sha256:"+strings.Repeat("f",64) }
 		health := "healthy"
@@ -75,6 +94,31 @@ func (f *fakeRunner) Output(_ context.Context, _ string, env []string, bin strin
 	}
 	return "", nil
 }
+// fakeImageLock interprets the real native Compose image override in tests.
+func fakeImageLock(args []string)(map[string]string,error){
+    for i,arg:=range args{
+        if arg!="-f"||i+1>=len(args)||filepath.Base(args[i+1])!=infrastructureImageLockName{continue}
+        raw,err:=os.ReadFile(args[i+1])
+        if err!=nil{return nil,err}
+        var lock struct{Services map[string]struct{Image string `json:"image"`} `json:"services"`}
+        if err:=json.Unmarshal(raw,&lock);err!=nil{return nil,err}
+        refs:=map[string]string{}
+        for service,image:=range lock.Services{refs[service]=image.Image}
+        return refs,nil
+    }
+    return nil,nil
+}
+
+// The test registry assigns deterministic immutable digests to tags.
+// Production resolves them using Compose against a real OCI registry.
+func fakeRegistryImage(raw string)(string,error){
+    if canonical,_,err:=parseImageReference(raw);err==nil{return canonical,nil}
+    named,err:=reference.ParseNormalizedNamed(raw)
+    if err!=nil{return "",err}
+    canonical,_,err:=parseImageReference(fmt.Sprintf("%s@sha256:%x",reference.TrimNamed(named).String(),sha256.Sum256([]byte(raw))))
+    return canonical,err
+}
+
 // fakeResolvedCompose models the image and project fields returned by
 // Compose in unit tests. Real normalization is exercised by Docker CI.
 func fakeResolvedCompose(args []string,values map[string]string)(string,error){
@@ -102,8 +146,17 @@ func fakeResolvedCompose(args []string,values map[string]string)(string,error){
         })
     }
     model:=resolvedCompose{Name:expand(declared.Name),Services:map[string]resolvedService{}}
+    locked,err:=fakeImageLock(args)
+    if err!=nil{return "",err}
+    resolve:=false
+    for _,arg:=range args{if arg=="--resolve-image-digests"{resolve=true}}
     for name,svc:=range declared.Services{
         resolved:=resolvedService{Image:expand(svc.Image)}
+        if image,ok:=locked[name];ok{resolved.Image=image}
+        if resolve{
+            resolved.Image,err=fakeRegistryImage(resolved.Image)
+            if err!=nil{return "",err}
+        }
         if svc.Healthcheck!=nil{
             h:=&resolvedHealthcheck{Disable:svc.Healthcheck.Disable}
             switch svc.Healthcheck.Test.Kind{
