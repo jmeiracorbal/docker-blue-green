@@ -23,15 +23,15 @@ func lifecycleFingerprint(lifecycle *config.Lifecycle) (string, error) {
 
 // runLifecycle executes commands as argv, not through a host or container
 // shell. A step targets the inactive application Compose project, or the
-// shared infrastructure Compose when its service is built from the repository.
+// shared infrastructure Compose for any resolved infrastructure image.
 // Each operation is at-least-once across retries; migrations must be idempotent.
 func (c Controller) runLifecycle(
-    ctx context.Context, root, app, infra string, infrastructureHooks map[string]bool, release Release, slot, stage string,
+    ctx context.Context, root, app, infra string, infrastructureImages map[string]string, release Release, slot, stage string,
     steps []config.LifecycleStep,
 ) error {
     for i,step:=range steps {
         stepCtx,cancel:=context.WithTimeout(ctx,time.Duration(step.TimeoutSeconds)*time.Second)
-        err:=c.runLifecycleStep(stepCtx,root,app,infra,infrastructureHooks,release,slot,step)
+        err:=c.runLifecycleStep(stepCtx,root,app,infra,infrastructureImages,release,slot,step)
         cancel()
         if err!=nil {
             return fmt.Errorf("lifecycle %s[%d] service %s: %w",stage,i,step.Service,err)
@@ -41,15 +41,17 @@ func (c Controller) runLifecycle(
 }
 
 func (c Controller) runLifecycleStep(
-    ctx context.Context, root, app, infra string, infrastructureHooks map[string]bool, release Release, slot string,
+    ctx context.Context, root, app, infra string, infrastructureImages map[string]string, release Release, slot string,
     step config.LifecycleStep,
 ) error {
     compose,scope:=app,applicationScope(release,slot)
-    if infrastructureHooks[step.Service] {
+    image:=release.Images[step.Service]
+    if ref,ok:=infrastructureImages[step.Service];ok{
+        image=ref
         if infra=="" { return fmt.Errorf("infrastructure Compose is missing")}
         compose,scope=infra,infrastructureScope(release)
     }
-    targets,err:=c.resolvedRuntimeTargets(ctx,root,compose,release,scope,map[string]string{step.Service:release.Images[step.Service]},false)
+    targets,err:=c.resolvedRuntimeTargets(ctx,root,compose,release,scope,map[string]string{step.Service:image},false)
     if err!=nil{return err}
     target:=targets[step.Service]
     before,err:=c.localImageID(ctx,root,release,scope,step.Service,target.reference)

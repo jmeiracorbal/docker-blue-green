@@ -55,11 +55,18 @@ func (f *fakeRunner) Output(_ context.Context, dir string, env []string, bin str
 	if strings.HasSuffix(c,"config --format json")||strings.HasSuffix(c,"config --resolve-image-digests --format json") {
 		return fakeResolvedCompose(args,values)
 	}
-	if strings.Contains(c, "ps -q ") {
-		prefix:="fake-container-"
-		if strings.Contains(c,"/infrastructure/compose.yml"){prefix="fake-infrastructure-"}
-		return prefix+args[len(args)-1], nil
-	}
+	if len(args)>0&&args[0]=="ps"{
+        var project,service string
+        for _,arg:=range args{
+            if v,ok:=strings.CutPrefix(arg,"label=com.docker.compose.project=");ok{project=v}
+            if v,ok:=strings.CutPrefix(arg,"label=com.docker.compose.service=");ok{service=v}
+        }
+        if project!=""&&service!=""{
+            prefix:="fake-container-"
+            if strings.HasSuffix(project,"-infrastructure"){prefix="fake-infrastructure-"}
+            return prefix+service,nil
+        }
+    }
 	if len(args) >= 2 && args[0] == "image" && args[1] == "ls" {
 		return "", nil
 	}

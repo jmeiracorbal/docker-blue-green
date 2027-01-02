@@ -21,6 +21,7 @@ type imageInventory struct {
     DaemonID string `json:"daemon_id"`
     History []imageGeneration `json:"history,omitempty"`
     Candidates []string `json:"candidates,omitempty"`
+    Recovered *recoveredImageResolution `json:"recovered,omitempty"`
 }
 
 type imageGeneration struct {
@@ -52,6 +53,7 @@ func validateImageInventory(inventory *imageInventory,project string)error{
         seen[generation.Identity]=true
         if err:=validateImageReferences(generation.Images);err!=nil{return err}
     }
+    if inventory.Recovered!=nil{if err:=inventory.Recovered.validate(project);err!=nil{return err}}
     return validateImageReferences(inventory.Candidates)
 }
 
@@ -84,7 +86,9 @@ func releaseReferences(record slotRecord)([]string,error){
 
 // Secret revisions and slot changes do not create new image generations.
 func generationIdentity(record slotRecord)string{
-    return deploymentIdentity(record.Release,"",record.Bundle,record.ExternalImages)
+    // A format upgrade alone is not a new retained generation.
+    if len(record.ExternalImages)==0{return bundleReleaseHash(hash(record.Release),record.Bundle)}
+    return deploymentIdentity(record.Release,"",record.Bundle,currentImageEvidenceVersion,record.ExternalImages)
 }
 
 func (s *State) rememberEvictedGeneration(project,daemonID string)error{
@@ -150,6 +154,7 @@ func (s *State) applyImageRetention(project string,retain int)error{
 type imageProject struct {
     root,project string
     state State
+    persistentServices map[string]bool
 }
 
 // Older installations have no inventory. Derive only their slot identities
@@ -174,7 +179,7 @@ func imageStateProject(root string,s State)(string,error){
 func imageProjects(root,project string,s State)([]imageProject,error){
     entries,err:=os.ReadDir(filepath.Dir(root))
     if err!=nil{return nil,err}
-    projects:=[]imageProject{{root,project,s}}
+    projects:=[]imageProject{{root:root,project:project,state:s}}
     seen:=map[string]bool{project:true}
     for _,entry:=range entries{
         path:=filepath.Join(filepath.Dir(root),entry.Name())
@@ -199,7 +204,7 @@ func imageProjects(root,project string,s State)([]imageProject,error){
         if name==""{continue}
         if seen[name]{return nil,errors.New("duplicate project identity in managed server")}
         seen[name]=true
-        projects=append(projects,imageProject{path,name,state})
+        projects=append(projects,imageProject{root:path,project:name,state:state})
     }
     return projects,nil
 }
@@ -217,15 +222,22 @@ func (p *imageProject) verifyAndTrim(daemonID string)error{
     records:=[]slotRecord{s.active(p.project),s.previous(p.project)}
     if s.Pending!=nil{records=append(records,s.Pending.Target)}
     retain:=0
+    p.persistentServices=map[string]bool{}
     for i,record:=range records{
         if record.Release.Version==""{continue}
         source,err:=retainedSlotRoot(p.root,record)
         if err!=nil{return err}
-        if i==0{
-            cfg,err:=config.Load(source)
+        cfg,err:=config.Load(source)
+        if err!=nil{return err}
+        if i==0{retain=cfg.ImageRetention()}
+        if i<2 {
+            plan,err:=cfg.ExecutionPlan(source)
             if err!=nil{return err}
-            retain=cfg.ImageRetention()
+            for _,service:=range plan.PersistentInfrastructure{p.persistentServices[service]=true}
         }
+    }
+    if s.ImageInventory!=nil&&s.ImageInventory.Recovered!=nil{
+        if err:=s.ImageInventory.Recovered.verify(p.root,p.project);err!=nil{return err}
     }
     if s.Pending!=nil{return nil}
     before:=s.ImageInventory
@@ -297,6 +309,9 @@ func (c Controller) reconcileImages(ctx context.Context,root string,s State,proj
     for i:=range projects{
         if err:=projects[i].verifyAndTrim(c.daemonID);err!=nil{return fmt.Errorf("verify managed image references: %w",err)}
     }
+    // Retire only engine-owned, no-longer-declared infrastructure
+    // containers in this stable project, before evaluating image references.
+    if err:=c.reconcileInfrastructureContainers(ctx,projects[0]);err!=nil{return err}
     protected:=map[string]bool{}
     candidates:=map[string]bool{}
     for _,p:=range projects{

@@ -477,19 +477,6 @@ func (cfg Document) validateApplicationServices(data,infrastructure []byte) erro
     return nil
 }
 
-// ValidateLifecycleServices requires the hook service to be part of the
-// immutable release image set. This prevents unpinned auxiliary services from
-// being executed as deployment hooks.
-func (cfg Document) ValidateLifecycleServices(images map[string]string) error {
-    if cfg.Lifecycle==nil{return nil}
-    for _,step:=range append(append([]LifecycleStep(nil),cfg.Lifecycle.BeforeStart...),cfg.Lifecycle.BeforeSwitch...) {
-        if _,ok:=images[step.Service];!ok{
-            return fmt.Errorf("lifecycle service %q has no immutable release image",step.Service)
-        }
-    }
-    return nil
-}
-
 // InfrastructureServiceNames returns the declared shared services, never
 // application release images. A project may have no shared Compose file.
 func readInfrastructure(root string)([]byte,error){
@@ -561,13 +548,11 @@ func (cfg Document) declaredReleaseServices(application, infrastructure []byte) 
     sort.Strings(names)
     for _, name := range names {
         service := infra.Services[name]
+        if _,exists:=services[name];exists{return nil,fmt.Errorf("infrastructure service %q has the same name as an application service; rename one of them",name)}
         if service.Build.IsZero() || service.Build.Tag == "!!null" { continue }
         if !slotImageReference(name, service.Image) {
             if cfg.Version == historicalVersion { continue }
             return nil, fmt.Errorf("infrastructure service %q declares a build, so its image must be ${%s_IMAGE}, supplied by the immutable release digest", name, strings.ToUpper(strings.ReplaceAll(name, "-", "_")))
-        }
-        if _, exists := services[name]; exists {
-            return nil, fmt.Errorf("infrastructure service %q has the same name as an application service; rename one of them", name)
         }
         services[name] = "infrastructure"
     }

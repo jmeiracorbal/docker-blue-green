@@ -52,6 +52,8 @@ type State struct {
 	PreviousRoutes  []Route           `json:"previous_routes,omitempty"`
 	ActiveImages    map[string]string `json:"active_images,omitempty"`
 	PreviousImages  map[string]string `json:"previous_images,omitempty"`
+	ActiveImageEvidenceVersion int `json:"active_image_evidence_version,omitempty"`
+	PreviousImageEvidenceVersion int `json:"previous_image_evidence_version,omitempty"`
 	ActiveExternalImages map[string]string `json:"active_external_images,omitempty"`
 	PreviousExternalImages map[string]string `json:"previous_external_images,omitempty"`
 	ActiveSecretRevision string `json:"active_secret_revision,omitempty"`
@@ -186,7 +188,17 @@ func (c Controller) defaults() Controller {
 func (c Controller) rootAndState() (root, stateDir string, err error) {
     root,err=filepath.Abs(c.Root)
     if err!=nil{return "","",err}
-    return root,filepath.Join(root,".bluegreen"),nil
+    resolved,err:=filepath.EvalSymlinks(root)
+    if err!=nil{return "","",err}
+    if resolved!=root{return "","",errors.New("project root must not traverse symbolic links")}
+    info,err:=os.Lstat(root)
+    if err!=nil{return "","",err}
+    if !info.IsDir(){return "","",errors.New("project root is not a directory")}
+    stateDir=filepath.Join(root,".bluegreen")
+    if info,err:=os.Lstat(stateDir);err==nil{
+        if !info.IsDir(){return "","",errors.New("unsafe project state directory")}
+    }else if !errors.Is(err,os.ErrNotExist){return "","",err}
+    return root,stateDir,nil
 }
 func (c Controller) environment(r Release, slot string) []string {
 	env := append([]string{}, os.Environ()...)
@@ -205,9 +217,6 @@ func (c Controller) environment(r Release, slot string) []string {
 	sort.Strings(services)
 	for _, s := range services {
 		env = append(env, strings.ToUpper(strings.ReplaceAll(s, "-", "_"))+"_IMAGE="+r.Images[s])
-	}
-	if img, ok := r.Images["app"]; ok {
-		env = append(env, "APPLICATION_IMAGE="+img)
 	}
 	return env
 }
@@ -237,22 +246,20 @@ func (c Controller) run(ctx context.Context, root, path string, r Release, slot 
 	}
 	return nil
 }
-func (c Controller) output(ctx context.Context, root, path string, r Release, slot string, args ...string) (string, error) {
-	value,err:=c.Runner.Output(ctx, root, c.environment(r, slot), "docker", c.composeArgs(path, args...)...)
-	if err != nil {
-		return "", c.composeFailure(ctx, root, path, r, slot, args, err, false)
-	}
-	return value, nil
-}
 func (c Controller) lock(stateDir string) (func(), error) {
 	if err := os.MkdirAll(stateDir, 0700); err != nil {
 		return nil, err
 	}
 	if err := syncDirectory(filepath.Dir(stateDir)); err != nil { return nil, err }
-	f, err := os.OpenFile(filepath.Join(stateDir, "lock"), os.O_CREATE|os.O_RDWR, 0600)
+	info,err:=os.Lstat(stateDir)
+	if err!=nil{return nil,err}
+	if !info.IsDir(){return nil,errors.New("unsafe project state directory")}
+	f, err := os.OpenFile(filepath.Join(stateDir, "lock"), os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
 	if err != nil {
 		return nil, err
 	}
+	opened,err:=f.Stat()
+	if err!=nil||!opened.Mode().IsRegular(){f.Close();return nil,errors.New("unsafe project lock")}
 	if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		f.Close()
 		return nil, fmt.Errorf("another deployment is running: %w", err)
@@ -279,13 +286,18 @@ func (c *Controller) verifyHost(ctx context.Context,root string,s State)error{
 }
 
 func readState(dir string) (State, error) {
-	b, err := os.ReadFile(filepath.Join(dir, "state.json"))
-	if errors.Is(err, os.ErrNotExist) {
-		return State{}, nil
-	}
-	if err != nil {
-		return State{}, err
-	}
+	path:=filepath.Join(dir,"state.json")
+	info,err:=os.Lstat(path)
+	if errors.Is(err,os.ErrNotExist){return State{},nil}
+	if err!=nil{return State{},err}
+	if !info.Mode().IsRegular(){return State{},errors.New("unsafe persisted deployment state")}
+	f,err:=os.OpenFile(path,os.O_RDONLY|syscall.O_NOFOLLOW,0)
+	if err!=nil{return State{},err}
+	defer f.Close()
+	opened,err:=f.Stat()
+	if err!=nil||!os.SameFile(info,opened){return State{},errors.New("persisted deployment state changed while opening")}
+	b,err:=io.ReadAll(f)
+	if err!=nil{return State{},err}
 	var s *State
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
@@ -368,14 +380,21 @@ func otherSlot(active string) string {
 // validateReleaseContract applies the invariants of the declared contract.
 // New deployment admission separately requires the current version; retained
 // and explicitly adopted releases first prove their immutable identity.
-func validateReleaseContract(sourceRoot string, r Release) (config.Document, error) {
+func validateReleaseContract(sourceRoot string, r Release,evidenceVersion int) (config.Document, error) {
     cfg, err := config.Load(sourceRoot)
     if err != nil { return config.Document{}, err }
     if err := cfg.Validate(true); err != nil { return config.Document{}, err }
     if err := cfg.ValidateApplicationServices(sourceRoot); err != nil { return config.Document{}, err }
-    if err := cfg.ValidateSlotIsolation(sourceRoot);err!=nil{return config.Document{}, err}
+    switch evidenceVersion{
+    case historicalImageEvidenceVersion:
+        err=cfg.ValidateHistoricalSlotIsolation(sourceRoot)
+    case currentImageEvidenceVersion:
+        err=cfg.ValidateSlotIsolation(sourceRoot)
+    default:
+        return config.Document{},errors.New("unsupported image evidence version")
+    }
+    if err!=nil{return config.Document{},err}
     if err := cfg.ValidateReleaseImages(sourceRoot,r.Images);err!=nil{return config.Document{}, err}
-    if err := cfg.ValidateLifecycleServices(r.Images);err!=nil{return config.Document{}, err}
     if cfg.Project != r.Project { return config.Document{}, errors.New("release project differs from deploy/bluegreen.yml") }
     if len(cfg.Routes) != len(r.Routes) { return config.Document{}, errors.New("release routes differ from deploy/bluegreen.yml") }
     permitted := make(map[string]config.Route,len(cfg.Routes))
@@ -458,7 +477,9 @@ func (c Controller) deploy(ctx context.Context, r Release, incoming *archiveInpu
 			}
 		}()
 	}
-	cfg, err := validateReleaseContract(sourceRoot, r)
+	evidenceVersion:=currentImageEvidenceVersion
+	if c.Automatic{evidenceVersion=s.ActiveImageEvidenceVersion}
+	cfg, err := validateReleaseContract(sourceRoot, r,evidenceVersion)
 	if err == nil && !c.Automatic {
 		err = cfg.RequireCurrentVersion()
 	}
@@ -482,12 +503,6 @@ func (c Controller) deploy(ctx context.Context, r Release, incoming *archiveInpu
 	// checking the provisioned daemon and making any Docker mutation.
 	if err:=validateTransition(s,r.Project);err!=nil{return err}
 	if err:=c.verifyHost(ctx,root,s);err!=nil{return err}
-	// Reuse the authenticated pending resolution on an exact retry. Never
-	// resolve a moving tag again within an existing transaction.
-	var retryExternalImages map[string]string
-	if s.Pending!=nil&&s.Pending.Operation==operationDeploy&&s.Pending.Target.Bundle==bundleID&&hash(s.Pending.Target.Release)==hash(r){
-		retryExternalImages=s.Pending.Target.ExternalImages
-	}
 	if err := c.recoverTransition(ctx, root, dir, r.Project, &s, prepared); err != nil { return err }
 	if s.ActiveVersion != "" {
 		if _, err := retainedSlotRoot(root, s.active(r.Project)); err != nil { return err }
@@ -526,20 +541,16 @@ func (c Controller) deploy(ctx context.Context, r Release, incoming *archiveInpu
 			return errors.New("active release Compose changed; publish a new version before deployment")
 		}
 	}
-	var externalImages map[string]string
-	if s.ActiveVersion==r.Version {
-		externalImages=s.ActiveExternalImages
-	}else if len(plan.ExternalInfrastructureImages)>0 {
-		if len(retryExternalImages)>0{
-			externalImages=retryExternalImages
-		}else{
-			externalImages,err=c.resolveExternalImages(ctx,root,infra,r,plan)
-			if err!=nil{return err}
-		}
+	externalImages,recorded,err:=s.externalResolution(root,r,bundleID)
+	if err!=nil{return err}
+	if !recorded&&len(plan.ExternalInfrastructureImages)>0{
+		externalImages,err=c.resolveExternalImages(ctx,root,infra,r,plan)
+		if err!=nil{return err}
 	}
 	revision := ""
 	if snapshot != nil { revision = snapshot.revision }
-	currentHash := deploymentIdentity(r,revision,bundleID,externalImages)
+	currentHash := deploymentIdentity(r,revision,bundleID,currentImageEvidenceVersion,externalImages)
+	unchanged:=s.ActiveVersion==r.Version&&s.ActiveHash==deploymentIdentity(r,revision,bundleID,s.ActiveImageEvidenceVersion,externalImages)
 	if err := c.edge(root).Ensure(ctx); err != nil {
 		return fmt.Errorf("reconcile shared Edge: %w",err)
 	}
@@ -548,7 +559,7 @@ func (c Controller) deploy(ctx context.Context, r Release, incoming *archiveInpu
 			return fmt.Errorf("reconcile project Edge routes: %w",err)
 		}
 	}
-	if s.ActiveHash == currentHash && s.ActiveVersion == r.Version {
+	if unchanged {
 		if !c.Automatic && s.AutoReconcilePaused {
 			s.AutoReconcilePaused = false
 			if err := saveState(dir,s); err != nil { return err }
@@ -557,6 +568,9 @@ func (c Controller) deploy(ctx context.Context, r Release, incoming *archiveInpu
 		return c.reconcileImages(ctx,root,s,r.Project)
 	}
 
+	if c.Automatic&&evidenceVersion!=currentImageEvidenceVersion{
+		return errors.New("historical release requires a new deployment before secret reconciliation")
+	}
 	if err:=requireExternalImages(plan,externalImages);err!=nil{return err}
 	// Reconcile the single native lock artifact from a previously committed
 	// operation before preparing another one. The journal owns its contents.
@@ -572,7 +586,7 @@ func (c Controller) deploy(ctx context.Context, r Release, incoming *archiveInpu
 	infraReferences:=selectImageReferences(r.Images,plan.InfrastructureImages)
 	for service,ref:=range externalImages{infraReferences[service]=ref}
 	persistentTargets:=map[string]runtimeTarget{}
-	target := slotRecord{Release:r, Slot:slot, Hash:currentHash, LifecycleHash:lifecycleHash, Bundle:bundleID, SecretOverlay:overlay,ExternalImages:externalImages}
+	target := slotRecord{Release:r, Slot:slot, Hash:currentHash, LifecycleHash:lifecycleHash, Bundle:bundleID, SecretOverlay:overlay,ImageEvidenceVersion:currentImageEvidenceVersion,ExternalImages:externalImages}
 	target.SecretRevision = revision
 	// Validate the full effective image set before invalidating the rollback
 	// slot. The native image lock is a journal-owned execution artifact.
@@ -590,7 +604,7 @@ func (c Controller) deploy(ctx context.Context, r Release, incoming *archiveInpu
 		if target,ok:=infraTargets[service];ok{persistentTargets[service]=target}
 	}
 	verifyInfrastructure:=func()error{
-		return c.verifyRunningContainers(ctx,root,infra,r,infraScope,persistentTargets)
+		return c.verifyRunningContainers(ctx,root,r,infraScope,persistentTargets)
 	}
 
 	// Shared infrastructure is outside application rollback; its changes
@@ -628,7 +642,7 @@ func (c Controller) deploy(ctx context.Context, r Release, incoming *archiveInpu
 		}
 	}
 	if cfg.Lifecycle!=nil && !c.Automatic && !secretOnly {
-		if err=c.runLifecycle(ctx,root,app,infra,plan.InfrastructureHooks,r,slot,"before_start",cfg.Lifecycle.BeforeStart);err!=nil{return err}
+		if err=c.runLifecycle(ctx,root,app,infra,infraReferences,r,slot,"before_start",cfg.Lifecycle.BeforeStart);err!=nil{return err}
 		if len(cfg.Lifecycle.BeforeStart)>0 {
 			if err:=verifyInfrastructure();err!=nil{return fmt.Errorf("validate shared infrastructure after before_start: %w",err)}
 		}
@@ -638,15 +652,15 @@ func (c Controller) deploy(ctx context.Context, r Release, incoming *archiveInpu
 	if err = c.run(ctx, root, app, r, slot, upArgs...); err != nil {
 		return fmt.Errorf("start inactive slot: %w", err)
 	}
-	if err = c.verifyApplicationContainers(ctx, root, app, r, slot, overlay); err != nil {
+	if err = c.verifyApplicationContainers(ctx, root, app, r, slot); err != nil {
 		return fmt.Errorf("validate inactive slot: %w", err)
 	}
 	if err:=verifyInfrastructure();err!=nil{return fmt.Errorf("validate shared infrastructure before cutover: %w",err)}
 	if cfg.Lifecycle!=nil && !c.Automatic {
-		if err=c.runLifecycle(ctx,root,app,infra,plan.InfrastructureHooks,r,slot,"before_switch",cfg.Lifecycle.BeforeSwitch);err!=nil{return err}
+		if err=c.runLifecycle(ctx,root,app,infra,infraReferences,r,slot,"before_switch",cfg.Lifecycle.BeforeSwitch);err!=nil{return err}
 		// Recheck after the last lifecycle hook, before switching.
 		if len(cfg.Lifecycle.BeforeSwitch)>0 {
-			if err = c.verifyApplicationContainers(ctx, root, app, r, slot, overlay); err != nil {
+			if err = c.verifyApplicationContainers(ctx, root, app, r, slot); err != nil {
 				return fmt.Errorf("validate inactive slot: %w", err)
 			}
 			if err:=verifyInfrastructure();err!=nil{return fmt.Errorf("validate shared infrastructure after before_switch: %w",err)}
@@ -680,7 +694,7 @@ func (c Controller) Rollback(ctx context.Context, project string) error {
 	}
 	source, err := retainedSlotRoot(root, previous)
 	if err != nil { return err }
-	if err := c.verifyApplicationContainers(ctx, root, filepath.Join(source,"deploy","compose.yml"), previous.Release, previous.Slot, previous.SecretOverlay); err != nil {
+	if err := c.verifyApplicationContainers(ctx, root, filepath.Join(source,"deploy","compose.yml"), previous.Release, previous.Slot); err != nil {
 		return fmt.Errorf("previous release cannot safely receive traffic: %w", err)
 	}
 	if err = c.edge(root).Ensure(ctx); err != nil { return err }

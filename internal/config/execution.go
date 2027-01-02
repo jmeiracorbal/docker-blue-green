@@ -19,7 +19,6 @@ type ExecutionPlan struct {
     ExternalInfrastructureImages []string
     PersistentInfrastructure []string
     OneOffInfrastructure []string
-    InfrastructureHooks map[string]bool
 }
 
 func (cfg Document) ExecutionPlan(root string) (ExecutionPlan, error) {
@@ -36,11 +35,9 @@ func (cfg Document) executionPlan(app, infra []byte) (ExecutionPlan, error) {
     if err != nil { return plan, err }
     names, err := infrastructureServiceNames(infra)
     if err != nil { return plan, err }
-    plan.InfrastructureHooks = map[string]bool{}
     for name, kind := range owned {
         if kind == "infrastructure" {
             plan.InfrastructureImages = append(plan.InfrastructureImages, name)
-            plan.InfrastructureHooks[name] = true
         } else {
             plan.ApplicationImages=append(plan.ApplicationImages,name)
         }
@@ -51,14 +48,14 @@ func (cfg Document) executionPlan(app, infra []byte) (ExecutionPlan, error) {
     hooks := map[string]bool{}
     if cfg.Lifecycle != nil {
         for _, step := range append(append([]LifecycleStep(nil),cfg.Lifecycle.BeforeStart...),cfg.Lifecycle.BeforeSwitch...) {
-            if _, ok := owned[step.Service]; !ok {
-                return plan, fmt.Errorf("lifecycle service %q has no declared immutable release image", step.Service)
+            if _, ok := owned[step.Service]; !ok && !names[step.Service] {
+                return plan, fmt.Errorf("lifecycle service %q has no declared image service", step.Service)
             }
             hooks[step.Service] = true
         }
         for _, name := range cfg.Lifecycle.OneOffServices {
-            if once[name] || !plan.InfrastructureHooks[name] || !hooks[name] {
-                return plan, fmt.Errorf("one-off service %q must be unique, release-managed infrastructure with a lifecycle operation", name)
+            if once[name] || !names[name] || !hooks[name] {
+                return plan, fmt.Errorf("one-off service %q must be unique infrastructure with a lifecycle operation", name)
             }
             once[name] = true
         }
@@ -72,13 +69,11 @@ func (cfg Document) executionPlan(app, infra []byte) (ExecutionPlan, error) {
         if err := validateOneOffDependencies(infra, once); err != nil { return plan, err }
     }
     for name := range names {
+        if _,built:=owned[name];!built{plan.ExternalInfrastructureImages=append(plan.ExternalInfrastructureImages,name)}
         if once[name] {
             plan.OneOffInfrastructure = append(plan.OneOffInfrastructure,name)
         } else {
             plan.PersistentInfrastructure = append(plan.PersistentInfrastructure,name)
-            if !plan.InfrastructureHooks[name] {
-                plan.ExternalInfrastructureImages = append(plan.ExternalInfrastructureImages,name)
-            }
         }
     }
     sort.Strings(plan.ExternalInfrastructureImages)

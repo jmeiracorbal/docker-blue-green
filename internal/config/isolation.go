@@ -14,6 +14,17 @@ import (
 // just the output of init. A manually edited Compose must obey the same
 // isolation requirements before it can be released.
 func (cfg Document) ValidateSlotIsolation(root string) error {
+    return cfg.validateSlotIsolation(root,false)
+}
+
+// ValidateHistoricalSlotIsolation reads an authenticated historical bundle.
+// The original scaffold variable is accepted solely as historical evidence;
+// it is never injected into the environment of a new Compose execution.
+func (cfg Document) ValidateHistoricalSlotIsolation(root string) error {
+    return cfg.validateSlotIsolation(root,true)
+}
+
+func (cfg Document) validateSlotIsolation(root string,historical bool) error {
     data, err := os.ReadFile(filepath.Join(root, "deploy", "compose.yml"))
     if err != nil { return fmt.Errorf("read application Compose: %w", err) }
     var doc struct {
@@ -47,7 +58,9 @@ func (cfg Document) ValidateSlotIsolation(root string) error {
             return fmt.Errorf("service %s: privileged containers are not supported by slot isolation", serviceName)
         }
         image, ok := service["image"].(string)
-        if !ok || !slotImageReference(serviceName, image) {
+        validImage:=ok&&slotImageReference(serviceName,image)
+        if historical&&ok&&serviceName=="app"&&requiredImageVariable("APPLICATION_IMAGE",image){validImage=true}
+        if !validImage {
             return fmt.Errorf("service %s: image must be supplied by the immutable release digest variable", serviceName)
         }
         health, ok := service["healthcheck"].(map[string]any)
@@ -117,15 +130,12 @@ func (cfg Document) ValidateReleaseImages(root string, images map[string]string)
 
 func slotImageReference(service, value string) bool {
     name := strings.ToUpper(strings.ReplaceAll(service,"-","_")) + "_IMAGE"
-    valid := []string{name}
-    if service == "app" { valid = append(valid,"APPLICATION_IMAGE") } // CLI's no-source scaffold.
-    for _, v := range valid {
-        if value == "${"+v+"}" || value == "${"+v+":?}" { return true }
-        if strings.HasPrefix(value,"${"+v+":?") && strings.HasSuffix(value,"}") {
-            return !strings.ContainsAny(value, "\r\n")
-        }
-    }
-    return false
+    return requiredImageVariable(name,value)
+}
+
+func requiredImageVariable(name,value string)bool{
+    if value=="${"+name+"}"||value=="${"+name+":?}"{return true}
+    return strings.HasPrefix(value,"${"+name+":?")&&strings.HasSuffix(value,"}")&&!strings.ContainsAny(value,"\r\n")
 }
 
 func isBindSource(source string) bool {

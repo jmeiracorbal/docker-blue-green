@@ -56,10 +56,10 @@ func TestLifecycleValidatesComposeServicesAndReleaseImages(t *testing.T) {
         Lifecycle:&Lifecycle{BeforeSwitch:[]LifecycleStep{{Service:"worker",Entrypoint:"/app/validate",TimeoutSeconds:120}}},
     }
     if err:=cfg.ValidateApplicationServices(root);err!=nil{t.Fatal(err)}
-    if err:=cfg.ValidateLifecycleServices(map[string]string{"api":"pinned-image"});err==nil{
+    if err:=cfg.ValidateReleaseImages(root,map[string]string{"api":"pinned-image"});err==nil{
         t.Fatal("accepted hook service absent from release image set")
     }
-    if err:=cfg.ValidateLifecycleServices(map[string]string{"api":"pinned-image","worker":"pinned-worker"});err!=nil{
+    if err:=cfg.ValidateReleaseImages(root,map[string]string{"api":"pinned-image","worker":"pinned-worker"});err!=nil{
         t.Fatal(err)
     }
     cfg.Lifecycle.BeforeSwitch[0].Service="missing"
@@ -123,4 +123,14 @@ func TestExecutionPlanSeparatesExternalInfrastructureImages(t *testing.T) {
         strings.Join(plan.OneOffInfrastructure,",")!="task"{
         t.Fatalf("incorrect image acquisition partition: %+v",plan)
     }
+}
+
+func TestExternalOneOffUsesSameExecutionPlan(t *testing.T){
+    app:=[]byte("services:\n  api:\n    image: ${API_IMAGE}\n")
+    infra:=[]byte("services:\n  task:\n    image: busybox:1.36.1\n")
+    cfg:=Document{Version:CurrentVersion,Lifecycle:&Lifecycle{OneOffServices:[]string{"task"},BeforeStart:[]LifecycleStep{{Service:"task",Entrypoint:"true",TimeoutSeconds:30}}}}
+    plan,err:=cfg.executionPlan(app,infra)
+    if err!=nil{t.Fatal(err)}
+    if strings.Join(plan.ExternalInfrastructureImages,",")!="task"||strings.Join(plan.OneOffInfrastructure,",")!="task"||len(plan.PersistentInfrastructure)!=0||len(plan.InfrastructureImages)!=0{t.Fatalf("incorrect external task plan: %+v",plan)}
+    if _,err:=cfg.executionPlan(app,[]byte("services:\n  api:\n    image: busybox:1.36.1\n"));err==nil{t.Fatal("accepted conflicting application and external service names")}
 }

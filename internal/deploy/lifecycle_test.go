@@ -264,7 +264,7 @@ func TestInfrastructureWithOnlyARunOnceServiceStartsNothing(t *testing.T) {
     if err:=os.WriteFile(filepath.Join(root,"deploy","infrastructure","compose.yml"),[]byte(compose),0644);err!=nil{t.Fatal(err)}
     runner:=&fakeRunner{}
     if err:=(Controller{Root:root,Runner:runner}).Deploy(context.Background(),r);err!=nil{t.Fatal(err)}
-    if callIndex(runner.calls,"infrastructure/compose.yml"," up")>=0 {t.Fatalf("nothing should start: %v",runner.calls)}
+    if callIndex(runner.calls,"infrastructure/compose.yml"," up -d ")>=0 {t.Fatalf("nothing should start: %v",runner.calls)}
     if callIndex(runner.calls,"infrastructure/compose.yml"," run --rm --no-deps")<0 {t.Fatalf("the step must still run: %v",runner.calls)}
 }
 
@@ -318,7 +318,7 @@ func TestOneOffCleanupFailureCanRetryWithoutStartingTheTaskEarly(t *testing.T) {
     runner:=&fakeRunner{failOn:"rm --stop --force migrate"}
     c:=Controller{Root:root,Runner:runner}
     if err:=c.Deploy(context.Background(),r);err==nil{t.Fatal("cleanup failure ignored")}
-    if callIndex(runner.calls,"infrastructure/compose.yml"," up")>=0||callIndex(runner.calls,"--entrypoint alembic migrate")>=0{t.Fatal("started infrastructure after failed cleanup")}
+    if callIndex(runner.calls,"infrastructure/compose.yml"," up -d ")>=0||callIndex(runner.calls,"--entrypoint alembic migrate")>=0{t.Fatal("started infrastructure after failed cleanup")}
     runner.failOn=""
     runner.calls=nil
     if err:=c.Deploy(context.Background(),r);err!=nil{t.Fatal(err)}
@@ -351,7 +351,7 @@ func TestInfrastructureStepRunsWithItsOwnOpenBaoEnvironmentAndIsNotVerifiedAsAnA
     }
     app,err:=retainedEnvironment(state.ActiveSecretOverlay)
     if err!=nil||len(app)!=0 {t.Fatalf("the application overlay must not carry it: %v %v",app,err)}
-    if callIndex(runner.calls,"ps -q migrate")>=0 {
+    if callIndex(runner.calls,"label=com.docker.compose.service=migrate")>=0 {
         t.Fatalf("a built infrastructure service is not an application slot service: %v",runner.calls)
     }
     // Recovery and rollback re-validate the retained secrets with the same rule.
@@ -441,14 +441,14 @@ func TestRetainedReleaseRequiresExactDeclaredImageSet(t *testing.T) {
     infra:="services:\n  database:\n    build:\n      context: ../..\n    image: \"${DATABASE_IMAGE}\"\n"
     if err:=os.WriteFile(filepath.Join(root,"deploy","infrastructure","compose.yml"),[]byte(infra),0644);err!=nil{t.Fatal(err)}
     r:=release("v1")
-    if _,err:=validateReleaseContract(root,r);err==nil{t.Fatal("accepted missing declared historical infrastructure image")}
+    if _,err:=validateReleaseContract(root,r,historicalImageEvidenceVersion);err==nil{t.Fatal("accepted missing declared historical infrastructure image")}
     r.Images["database"]="ghcr.io/example/database@sha256:"+strings.Repeat("b",64)
-    if _,err:=validateReleaseContract(root,r);err!=nil{t.Fatal(err)}
+    if _,err:=validateReleaseContract(root,r,historicalImageEvidenceVersion);err!=nil{t.Fatal(err)}
     r.Images["unknown"]="ghcr.io/example/unknown@sha256:"+strings.Repeat("d",64)
-    if _,err:=validateReleaseContract(root,r);err==nil{t.Fatal("accepted unrelated historical image")}
+    if _,err:=validateReleaseContract(root,r,historicalImageEvidenceVersion);err==nil{t.Fatal("accepted unrelated historical image")}
     delete(r.Images,"unknown")
     delete(r.Images,"api")
-    if _,err:=validateReleaseContract(root,r);err==nil{t.Fatal("accepted missing historical application image")}
+    if _,err:=validateReleaseContract(root,r,historicalImageEvidenceVersion);err==nil{t.Fatal("accepted missing historical application image")}
 }
 
 func TestAutomaticReconciliationRejectsDifferentRelease(t *testing.T) {

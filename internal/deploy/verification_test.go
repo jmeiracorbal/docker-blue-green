@@ -62,7 +62,7 @@ func (r *runtimeFaultRunner) Output(ctx context.Context,dir string,env []string,
             if r.taskInspections>1{return "sha256:"+strings.Repeat("e",64),nil}
         }
     }
-    if strings.HasSuffix(command,"ps -q database")&&strings.Contains(command,"/infrastructure/compose.yml")&&r.fault=="missing container"{
+    if strings.HasPrefix(command,"ps -aq ")&&strings.Contains(command,"label=com.docker.compose.service=database")&&strings.Contains(command,"-infrastructure")&&r.fault=="missing container"{
         return "",nil
     }
     if strings.HasSuffix(command,"fake-infrastructure-database")&&strings.HasPrefix(command,"inspect --format "){
@@ -148,7 +148,7 @@ func TestPersistentInfrastructureWithoutProbeUsesRunningState(t *testing.T) {
     runner:=&runtimeFaultRunner{fault:"no health"}
     if err:=(Controller{Root:root,Runner:runner}).Deploy(context.Background(),release);err!=nil{t.Fatal(err)}
     if runner.hookRuns!=2{t.Fatalf("missing lifecycle operations: %v",runner.calls)}
-    if callIndex(runner.calls,"ps -q task")>=0{t.Fatal("one-off task was verified as a persistent container")}
+    if callIndex(runner.calls,"label=com.docker.compose.service=task")>=0{t.Fatal("one-off task was verified as a persistent container")}
     task:=callIndex(runner.calls,"--entrypoint /task task")
     up:=callIndex(runner.calls,"infrastructure/compose.yml up -d")
     inspect:=callIndex(runner.calls,"fake-infrastructure-database")

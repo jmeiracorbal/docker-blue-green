@@ -73,7 +73,7 @@ func TestLiveBlueGreen(t *testing.T) {
 		"deploy/compose.yml": `name: "${PROJECT_NAME}-${DEPLOYMENT_SLOT}"
 services:
   app:
-    image: "${APPLICATION_IMAGE}"
+    image: "${APP_IMAGE}"
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:80/"]
       interval: 2s

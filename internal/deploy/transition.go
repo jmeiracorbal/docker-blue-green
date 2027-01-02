@@ -25,6 +25,7 @@ type slotRecord struct {
 	SecretRevision string `json:"secret_revision,omitempty"`
 	SecretOverlay string `json:"secret_overlay,omitempty"`
 	Bundle string `json:"bundle"`
+	ImageEvidenceVersion int `json:"image_evidence_version,omitempty"`
 	ExternalImages map[string]string `json:"external_images,omitempty"`
 }
 
@@ -39,7 +40,7 @@ func (s State) active(project string) slotRecord {
 	return slotRecord{
 		Release: Release{Project: project, Version: s.ActiveVersion, Images: s.ActiveImages, Routes: s.ActiveRoutes},
 		Slot: s.ActiveSlot, Hash: s.ActiveHash, LifecycleHash: s.ActiveLifecycleHash,
-		SecretRevision: s.ActiveSecretRevision, SecretOverlay: s.ActiveSecretOverlay, Bundle: s.ActiveBundle, ExternalImages:s.ActiveExternalImages,
+		SecretRevision: s.ActiveSecretRevision, SecretOverlay: s.ActiveSecretOverlay, Bundle: s.ActiveBundle, ImageEvidenceVersion:s.ActiveImageEvidenceVersion,ExternalImages:s.ActiveExternalImages,
 	}
 }
 
@@ -47,7 +48,7 @@ func (s State) previous(project string) slotRecord {
 	return slotRecord{
 		Release: Release{Project: project, Version: s.PreviousVersion, Images: s.PreviousImages, Routes: s.PreviousRoutes},
 		Slot: s.PreviousSlot, Hash: s.PreviousHash, LifecycleHash: s.PreviousLifecycleHash,
-		SecretRevision: s.PreviousSecretRevision, SecretOverlay: s.PreviousSecretOverlay, Bundle: s.PreviousBundle, ExternalImages:s.PreviousExternalImages,
+		SecretRevision: s.PreviousSecretRevision, SecretOverlay: s.PreviousSecretOverlay, Bundle: s.PreviousBundle, ImageEvidenceVersion:s.PreviousImageEvidenceVersion,ExternalImages:s.PreviousExternalImages,
 	}
 }
 
@@ -55,6 +56,7 @@ func (s *State) setPrevious(p slotRecord) {
 	s.PreviousSlot, s.PreviousVersion, s.PreviousHash = p.Slot, p.Release.Version, p.Hash
 	s.PreviousImages, s.PreviousRoutes = p.Release.Images, p.Release.Routes
 	s.PreviousExternalImages=p.ExternalImages
+	s.PreviousImageEvidenceVersion=p.ImageEvidenceVersion
 	s.PreviousLifecycleHash, s.PreviousBundle = p.LifecycleHash, p.Bundle
 	s.PreviousSecretRevision, s.PreviousSecretOverlay = p.SecretRevision, p.SecretOverlay
 }
@@ -63,7 +65,7 @@ func (s State) committed(project string) State {
 	target := s.Pending.Target
 	next := State{
 		ActiveSlot: target.Slot, ActiveVersion: target.Release.Version, ActiveHash: target.Hash,
-		ActiveImages: target.Release.Images, ActiveRoutes: target.Release.Routes, ActiveExternalImages:target.ExternalImages,
+		ActiveImages: target.Release.Images, ActiveRoutes: target.Release.Routes, ActiveExternalImages:target.ExternalImages,ActiveImageEvidenceVersion:target.ImageEvidenceVersion,
 		ActiveLifecycleHash: target.LifecycleHash, ActiveBundle: target.Bundle,
 		ActiveSecretRevision: target.SecretRevision, ActiveSecretOverlay: target.SecretOverlay,
 		AutoReconcilePaused: s.Pending.Operation == operationRollback,
@@ -85,18 +87,19 @@ func retainedSlotRoot(root string, record slotRecord) (string, error) {
 	if record.SecretRevision != "" && !bundleIDPattern.MatchString(record.SecretRevision) {
 		return "", errors.New("invalid retained secret revision")
 	}
-	if record.Hash != deploymentIdentity(record.Release, record.SecretRevision, record.Bundle,record.ExternalImages) {
+	if err:=validateImageEvidence(record.ImageEvidenceVersion,record.ExternalImages);err!=nil{return "",err}
+	if record.Hash != deploymentIdentity(record.Release, record.SecretRevision, record.Bundle,record.ImageEvidenceVersion,record.ExternalImages) {
 		return "", errors.New("retained release identity differs from persisted hash")
 	}
 	source, err := bundleDirectory(root, record.Bundle)
 	if err != nil {
 		return "", err
 	}
-	cfg, err := validateReleaseContract(source, record.Release)
+	cfg, err := validateReleaseContract(source, record.Release,record.ImageEvidenceVersion)
 	if err != nil {
 		return "", err
 	}
-	if err:=validateRetainedExternalImages(source,cfg,record.ExternalImages);err!=nil{return "",err}
+	if err:=validateRetainedExternalImages(source,cfg,record.ImageEvidenceVersion,record.ExternalImages);err!=nil{return "",err}
 	fingerprint, err := lifecycleFingerprint(cfg.Lifecycle)
 	if err != nil {
 		return "", err
@@ -125,7 +128,8 @@ func validateTransition(s State, project string) error {
             return errors.New("invalid persisted slot")
         }
         if err := Validate(record.Release); err != nil { return err }
-        if err:=validateExternalImages(record.ExternalImages);err!=nil{return err}
+        if err:=validateImageEvidence(record.ImageEvidenceVersion,record.ExternalImages);err!=nil{return err}
+        if record.ImageEvidenceVersion==currentImageEvidenceVersion&&s.ImageInventory==nil{return errors.New("current slot has no image inventory")}
     }
     if previous.Release.Version != "" && (active.Release.Version == "" || previous.Slot == active.Slot) {
         return errors.New("previous release must occupy a distinct inactive slot")
@@ -137,13 +141,15 @@ func validateTransition(s State, project string) error {
 		return nil
 	}
 	p := s.Pending
-	if err:=validateExternalImages(p.Target.ExternalImages);err!=nil{return err}
+	if err:=validateImageEvidence(p.Target.ImageEvidenceVersion,p.Target.ExternalImages);err!=nil{return err}
 	if err:=validatePullEvidence(s.ImageInventory,p);err!=nil{return err}
 	if p.Target.Release.Project != project || p.Target.Slot != otherSlot(s.ActiveSlot) {
 		return errors.New("transaction target differs from the requested project or inactive slot")
 	}
 	switch p.Operation {
 	case operationDeploy:
+		if p.Target.ImageEvidenceVersion!=currentImageEvidenceVersion{return errors.New("historical incomplete deployment must be recovered with its original engine before upgrade")}
+        if s.ImageInventory==nil{return errors.New("current deployment has no image inventory")}
 		if s.Phase != phasePreparing && s.Phase != phaseSwitching {
 			return errors.New("invalid deployment transaction phase")
 		}
@@ -164,6 +170,7 @@ func validateTransition(s State, project string) error {
 // any command can mutate that slot. Two slots cannot retain three releases.
 func beginDeployment(dir string, s *State, target slotRecord,daemonID string) error {
 	if err:=s.rememberEvictedGeneration(target.Release.Project,daemonID);err!=nil{return err}
+	s.ImageInventory.Recovered=nil
 	s.setPrevious(slotRecord{})
 	s.Pending = &transition{Operation: operationDeploy, Target: target}
 	s.Phase = phasePreparing
@@ -219,7 +226,7 @@ func (c Controller) recoverTransition(ctx context.Context, root, dir, project st
 		if err != nil {
 			return fmt.Errorf("validate committed release: %w", err)
 		}
-		if err := c.verifyApplicationContainers(ctx, root, filepath.Join(activeRoot, "deploy", "compose.yml"), active.Release, active.Slot, active.SecretOverlay); err != nil {
+		if err := c.verifyApplicationContainers(ctx, root, filepath.Join(activeRoot, "deploy", "compose.yml"), active.Release, active.Slot); err != nil {
 			return fmt.Errorf("committed release cannot safely receive traffic: %w", err)
 		}
 	}
@@ -242,10 +249,16 @@ func (c Controller) recoverTransition(ctx context.Context, root, dir, project st
 			return fmt.Errorf("remove abandoned inactive slot: %w", err)
 		}
 		if len(p.AcquiredImages)>0 {
-			// Only images absent before a recorded pull and observed afterwards
-			// can be owned by an abandoned deployment.
+			// Only observed acquisitions become deletion candidates.
 			s.ImageInventory.queue(p.AcquiredImages)
 		}
+        if len(p.Target.ExternalImages)>0{
+            target:=p.Target
+            s.ImageInventory.Recovered=&recoveredImageResolution{
+                Release:target.Release,Bundle:target.Bundle,ExternalImages:target.ExternalImages,
+                Identity:deploymentIdentity(target.Release,"",target.Bundle,currentImageEvidenceVersion,target.ExternalImages),
+            }
+        }
 	}
 	s.Phase, s.Pending = "", nil
 	if err := saveState(dir, *s); err != nil {

@@ -467,10 +467,142 @@ func TestInterruptedExternalAcquisitionReusesResolvedDigest(t *testing.T){
     if state.Pending==nil{t.Fatal("missing durable acquisition intent")}
     digest:=state.Pending.Target.ExternalImages["database"]
     if digest==""{t.Fatal("missing resolved digest")}
+    runner.failOn=""
+    if err:=c.Recover(context.Background(),"demo");err!=nil{t.Fatal(err)}
+    recovered:=readTestState(t,root).ImageInventory.Recovered
+    if recovered==nil||recovered.ExternalImages["database"]!=digest{t.Fatal("explicit recovery discarded resolved digest")}
     runner.failOn="config --resolve-image-digests"
     runner.calls=nil
     if err:=c.Deploy(context.Background(),r);err!=nil{t.Fatal(err)}
     if callIndex(runner.calls,"--resolve-image-digests")>=0{t.Fatal("retry re-resolved external tag")}
     if readTestState(t,root).ActiveExternalImages["database"]!=digest{t.Fatal("retry changed the journaled digest")}
     if _,err:=os.Stat(filepath.Join(root,".bluegreen",infrastructureImageLockName));!os.IsNotExist(err){t.Fatal("recovery left an image lock")}
+}
+
+func TestCurrentImageEvidenceCannotBeInterpretedAsHistorical(t *testing.T){
+    root:=testRoot(t)
+    raw:="name: \"${PROJECT_NAME}-infrastructure\"\nservices:\n  database:\n    image: postgres:17-alpine\n"
+    if err:=os.WriteFile(filepath.Join(root,"deploy","infrastructure","compose.yml"),[]byte(raw),0644);err!=nil{t.Fatal(err)}
+    runner:=newImageRunner()
+    c:=Controller{Root:root,Runner:runner}
+    deployImageVersion(t,c,runner,"v1","1")
+    state:=readTestState(t,root)
+    if state.ActiveImageEvidenceVersion!=currentImageEvidenceVersion{t.Fatal("missing explicit evidence version")}
+    original:=state
+    state.ActiveExternalImages=nil
+    state.ActiveImageEvidenceVersion=historicalImageEvidenceVersion
+    if err:=saveState(filepath.Join(root,".bluegreen"),state);err!=nil{t.Fatal(err)}
+    if err:=c.Recover(context.Background(),"demo");err==nil{t.Fatal("stripped current evidence accepted as historical")}
+    state=original
+    state.ActiveExternalImages=nil
+    state.ActiveHash=deploymentIdentity(state.active("demo").Release,state.ActiveSecretRevision,state.ActiveBundle,currentImageEvidenceVersion,nil)
+    if err:=saveState(filepath.Join(root,".bluegreen"),state);err!=nil{t.Fatal(err)}
+    if err:=c.Recover(context.Background(),"demo");err==nil{t.Fatal("incomplete current image set accepted")}
+}
+
+func TestExternalOneOffUsesUnifiedInventoryAndNeverStartsPersistently(t *testing.T){
+    root:=testRoot(t)
+    raw:="name: \"${PROJECT_NAME}-infrastructure\"\nservices:\n  task:\n    image: busybox:1.36.1\n"
+    if err:=os.WriteFile(filepath.Join(root,"deploy","infrastructure","compose.yml"),[]byte(raw),0644);err!=nil{t.Fatal(err)}
+    cfg,err:=config.Load(root)
+    if err!=nil{t.Fatal(err)}
+    cfg.Lifecycle=&config.Lifecycle{OneOffServices:[]string{"task"},BeforeStart:[]config.LifecycleStep{{Service:"task",Entrypoint:"true",TimeoutSeconds:30}}}
+    if err:=testfixture.WriteDocument(root,cfg);err!=nil{t.Fatal(err)}
+    runner:=newImageRunner()
+    c:=Controller{Root:root,Runner:runner}
+    deployImageVersion(t,c,runner,"v1","1")
+    state:=readTestState(t,root)
+    ref:=state.ActiveExternalImages["task"]
+    if ref==""{t.Fatal("external task not inventoried")}
+    if _,ok:=runner.local[ref];!ok{t.Fatal("external task was not acquired")}
+    if callIndex(runner.calls,"infrastructure/compose.yml"," pull --policy missing task")<0||
+        callIndex(runner.calls,"infrastructure/compose.yml"," run --rm --no-deps -T --pull never --entrypoint true task")<0{
+        t.Fatal("missing unified acquisition or explicit one-off execution")
+    }
+    if callIndex(runner.calls,"infrastructure/compose.yml"," up -d ")>=0{t.Fatal("external one-off started persistently")}
+}
+
+func TestProjectAndStateDirectorySymlinksAreRejected(t *testing.T){
+    root:=testRoot(t)
+    alias:=filepath.Join(filepath.Dir(root),"alias")
+    if err:=os.Symlink(root,alias);err!=nil{t.Fatal(err)}
+    runner:=newImageRunner()
+    if err:=(Controller{Root:alias,Runner:runner}).Deploy(context.Background(),release("v1"));err==nil{t.Fatal("accepted a symbolic project root")}
+    target:=t.TempDir()
+    stateDir:=filepath.Join(root,".bluegreen")
+    if err:=os.Symlink(target,stateDir);err!=nil{t.Fatal(err)}
+    if err:=(Controller{Root:root,Runner:runner}).Deploy(context.Background(),release("v1"));err==nil{t.Fatal("accepted a symbolic state directory")}
+    if len(runner.calls)!=0{t.Fatal("unsafe root reached Docker")}
+}
+
+type orphanTestRunner struct{
+    *imageRunner
+    id,project,service,workingDir string
+    present,running bool
+}
+func (r *orphanTestRunner) Output(ctx context.Context,dir string,env []string,bin string,args ...string)(string,error){
+    command:=strings.Join(args," ")
+    if command=="ps -aq --no-trunc --filter label=com.docker.compose.project="+r.project{
+        r.calls=append(r.calls,"docker "+command)
+        if r.present{return r.id,nil}
+        return "",nil
+    }
+    if len(args)==6&&args[0]=="inspect"&&strings.Contains(args[4],"project.working_dir")&&args[5]==r.id{
+        r.calls=append(r.calls,"docker "+command)
+        return fmt.Sprintf("%s\t%s\t%s\tFalse\t%t",r.project,r.service,r.workingDir,r.running),nil
+    }
+    return r.imageRunner.Output(ctx,dir,env,bin,args...)
+}
+func (r *orphanTestRunner) Run(ctx context.Context,dir string,env []string,bin string,args ...string)error{
+    if err:=r.imageRunner.Run(ctx,dir,env,bin,args...);err!=nil{return err}
+    if strings.Join(args," ")=="container stop "+r.id{r.running=false}
+    if strings.Join(args," ")=="container rm "+r.id{
+        if r.running{return errors.New("attempted to remove a running container")}
+        r.present=false
+        delete(r.runtime,r.id)
+    }
+    return nil
+}
+
+func TestObsoleteInfrastructureRetiresOnlyAfterBothSlotsReleaseIt(t *testing.T){
+    root:=testRoot(t)
+    runner:=&orphanTestRunner{imageRunner:newImageRunner(),id:strings.Repeat("a",64),project:"demo-infrastructure",service:"database"}
+    c:=Controller{Root:root,Runner:runner}
+    raw:="name: \"${PROJECT_NAME}-infrastructure\"\nservices:\n  database:\n    image: postgres:17-alpine\n"
+    infra:=filepath.Join(root,"deploy","infrastructure","compose.yml")
+    if err:=os.WriteFile(infra,[]byte(raw),0644);err!=nil{t.Fatal(err)}
+    deployImageVersion(t,c,runner.imageRunner,"v1","1")
+    // The deploy helper uses the controller's actual runner.
+    state:=readTestState(t,root)
+    old:=state.ActiveExternalImages["database"]
+    runner.workingDir=filepath.Join(root,".bluegreen","bundles",state.ActiveBundle,"deploy","infrastructure")
+    runner.present,runner.running=true,true
+    runner.runtime[runner.id]=runner.local[old]
+    if err:=os.WriteFile(infra,[]byte("services: {}\n"),0644);err!=nil{t.Fatal(err)}
+    deployImageVersion(t,c,runner.imageRunner,"v2","2")
+    if !runner.present{t.Fatal("removed infrastructure needed by previous slot")}
+    deployImageVersion(t,c,runner.imageRunner,"v3","3")
+    if runner.present{t.Fatal("obsolete infrastructure was not retired")}
+    if _,ok:=runner.local[old];ok{t.Fatal("orphaned infrastructure prevented image cleanup")}
+}
+
+func TestEmptyDeclaredImageSetStillValidatesEffectiveCompose(t *testing.T){
+    root:=testRoot(t)
+    runner:=&remoteTestRunner{model:`{"name":"demo-infrastructure","services":{"hidden":{"image":"busybox:1.36.1"}}}`}
+    c:=Controller{Root:root,Runner:runner}
+    r:=release("v1")
+    if _,err:=c.resolvedRuntimeTargets(context.Background(),root,filepath.Join(root,"deploy","infrastructure","compose.yml"),r,infrastructureScope(r),nil,true);err==nil{
+        t.Fatal("accepted hidden service with empty declared image set")
+    }
+}
+
+func TestObsoleteInfrastructureWithoutOwnershipEvidenceFailsClosed(t *testing.T){
+    root:=testRoot(t)
+    runner:=&orphanTestRunner{imageRunner:newImageRunner(),id:strings.Repeat("a",64),project:"demo-infrastructure",service:"database",workingDir:filepath.Join(root,"deploy","infrastructure"),present:true,running:true}
+    c:=Controller{Root:root,Runner:runner}
+    p:=imageProject{root:root,project:"demo",state:State{ActiveVersion:"v1"},persistentServices:map[string]bool{}}
+    if err:=c.reconcileInfrastructureContainers(context.Background(),p);err==nil{t.Fatal("unverified container ownership accepted")}
+    if !runner.present||!runner.running||callIndex(runner.calls,"docker container stop")>=0||callIndex(runner.calls,"docker container rm")>=0{
+        t.Fatal("unverified container was mutated")
+    }
 }

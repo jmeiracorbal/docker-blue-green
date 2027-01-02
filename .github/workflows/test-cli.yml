@@ -40,7 +40,7 @@ jobs:
           import sys
           path = Path(sys.argv[1])
           lines = path.read_text().splitlines(keepends=True)
-          matches = [i for i, line in enumerate(lines) if line.strip() == 'image: "${APPLICATION_IMAGE}"']
+          matches = [i for i, line in enumerate(lines) if line.strip() == 'image: "${APP_IMAGE}"']
           assert len(matches) == 1
           index = matches[0]
           line = lines[index]

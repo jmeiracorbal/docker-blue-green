@@ -101,9 +101,14 @@ type runtimeTarget struct {
 // if Compose itself considers the configuration valid.
 func (c Controller) resolvedRuntimeTargets(ctx context.Context, root, compose string, release Release, scope runtimeScope, references map[string]string, complete bool) (map[string]runtimeTarget,error) {
     targets:=make(map[string]runtimeTarget,len(references))
-    if len(references)==0{return targets,nil}
+    if compose==""{
+        if len(references)!=0{return nil,errors.New("missing Compose source for declared images")}
+        return targets,nil
+    }
+    if len(references)==0&&!complete{return nil,errors.New("missing lifecycle image reference")}
     model,err:=c.resolveComposeModel(ctx,root,compose,release,scope.slot,scope.phase)
     if err!=nil{return nil,err}
+    if complete&&len(references)==0&&len(model.Services)==0{return targets,nil}
     if model.Name!=scope.project{
         return nil,fmt.Errorf("%s Compose project differs from the expected project identity",scope.phase)
     }
@@ -147,29 +152,31 @@ func (c Controller) localImageID(ctx context.Context,root string,release Release
 // verifyApplicationContainers is used also by historical adoption, rollback
 // and recovery. Their scope is the retained application slot, not the
 // infrastructure shared by subsequent releases.
-func (c Controller) verifyApplicationContainers(ctx context.Context, root, compose string, release Release, slot, overlay string) error {
-    c.SecretOverlay=overlay
+func (c Controller) verifyApplicationContainers(ctx context.Context, root, compose string, release Release, slot string) error {
     declared,err:=composeServices(compose)
     if err!=nil{return err}
     targets:=make(map[string]runtimeTarget,len(declared))
     for service:=range declared{
         targets[service]=runtimeTarget{release.Images[service],true}
     }
-    return c.verifyRunningContainers(ctx,root,compose,release,applicationScope(release,slot),targets)
+    return c.verifyRunningContainers(ctx,root,release,applicationScope(release,slot),targets)
 }
 
 // verifyRunningContainers shares the same identity and state checks for every
 // release-managed running service. A declared probe must report healthy.
 // Infrastructure with no declared probe may report none or healthy, never
 // unhealthy, starting, or an unknown state.
-func (c Controller) verifyRunningContainers(ctx context.Context,root,compose string,release Release,scope runtimeScope,targets map[string]runtimeTarget)error{
+func (c Controller) verifyRunningContainers(ctx context.Context,root string,release Release,scope runtimeScope,targets map[string]runtimeTarget)error{
     const inspection="{{.Image}}\t{{index .Config.Labels \"com.docker.compose.project\"}}\t{{index .Config.Labels \"com.docker.compose.service\"}}\t{{.State.Running}}\t{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}"
     for _,service:=range sortedKeys(targets){
         target:=targets[service]
         imageID,err:=c.localImageID(ctx,root,release,scope,service,target.reference)
         if err!=nil{return err}
-        ids,err:=c.output(ctx,root,compose,release,scope.slot,"ps","-q",service)
-        if err!=nil{return err}
+        // Query actual containers by Compose identity, not by interpolating
+        // a retained Compose file. This is the single verification path for
+        // new and historical slots, and includes stopped containers.
+        ids,err:=c.Runner.Output(ctx,root,c.environment(release,scope.slot),"docker","ps","-aq","--no-trunc","--filter","label=com.docker.compose.project="+scope.project,"--filter","label=com.docker.compose.service="+service,"--filter","label=com.docker.compose.oneoff=False")
+        if err!=nil{return safeFailure(ctx,scope.phase,"list_service_containers","indeterminate","cannot verify the service containers",err)}
         if strings.TrimSpace(ids)==""{return fmt.Errorf("%s service %s is not running",scope.phase,service)}
         for _,id:=range strings.Fields(ids){
             actual,err:=c.Runner.Output(ctx,root,c.environment(release,scope.slot),"docker","inspect","--format",inspection,id)
